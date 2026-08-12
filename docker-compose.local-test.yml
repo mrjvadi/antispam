@@ -1,0 +1,40 @@
+# Standalone infra-only compose file for a local manual test run — kept
+# separate from docker-compose.yml (not an override, since Compose merges
+# rather than replaces list fields like `ports`) so the tracked file's
+# documented default ports stay untouched. Ports are remapped to avoid
+# collisions with other unrelated docker workloads already running on this
+# host. Safe to delete once the test is done: `docker compose -f
+# docker-compose.local-test.yml -p antispam down -v`.
+services:
+  nats:
+    image: nats:2.10-alpine
+    command: ["-js", "-m=8222"]
+    ports: ["24222:4222", "28222:8222"]
+
+  redis:
+    image: redis:7.2-alpine
+    command:
+      - redis-server
+      - --appendonly yes
+    ports: ["26379:6379"]
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tgmod
+      POSTGRES_PASSWORD: localdev
+      POSTGRES_DB: tgmod
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports: ["25432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tgmod -d tgmod"]
+      interval: 5s
+      retries: 10
+
+  mongo:
+    image: mongo:7
+    ports: ["27018:27017"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      retries: 10

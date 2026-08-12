@@ -1,0 +1,9 @@
+bot_api_version=10.2
+bot_api_date=2026-07-14
+chatpermissions_sha256=5c69c6fad04dd6cdf5a558164650a1d6d7caffddc31604a016c4b4ad0d2673c9
+
+# Plan 018 §Phase E: the pinned Telegram Bot API version + a hash of each
+# vendored spec file this project checks code against. Updating a vendored
+# spec file (e.g. chatpermissions.json) without updating its hash here is a
+# CI failure by design — spec_test.go enforces it — so bumping the pinned
+# API version is always a conscious, reviewed PR, never a silent drift.

@@ -1,0 +1,228 @@
+{
+  "anti_spam": {
+    "fallback": "🛡",
+     "premium_id":"6226441181664906473"
+  },
+  "audio": {
+    "fallback": "🎵",
+    "premium_id":"5764960925828257912"
+  },
+  "back": {
+    "fallback": "🔙",
+    "style": "danger",
+    "premium_id":"5253997076169115797"
+  },
+  "book": {
+    "fallback": "📚"
+  },
+  "botadder": {
+    "fallback": "⚠️"
+  },
+  "botjoin": {
+    "fallback": "🚫"
+  },
+  "bullet": {
+    "fallback": "▫️",
+    "premium_id":"5255831662859660095"
+  },
+  "captcha": {
+    "fallback": "🤖"
+  },
+  "cash_exchange": {
+    "fallback": "💱"
+  },
+  "close": {
+    "fallback": "✖️",
+    "style": "danger",
+    "premium_id":"5256110225848543598"
+  },
+  "contact": {
+    "fallback": "👤"
+  },
+  "cross_group": {
+    "fallback": "🌐"
+  },
+  "cyrillic": {
+    "fallback": "🔤"
+  },
+  "denied": {
+    "fallback": "⛔"
+  },
+  "dry_run": {
+    "fallback": "🧪"
+  },
+  "dup_msg": {
+    "fallback": "🔁"
+  },
+  "english": {
+    "fallback": "🇬🇧"
+  },
+  "error": {
+    "fallback": "❌"
+  },
+  "excess_emoji": {
+    "fallback": "😀"
+  },
+  "exempt": {
+    "fallback": "✅"
+  },
+  "exempt_shield": {
+    "fallback": "🛡"
+  },
+  "files": {
+    "fallback": "📁"
+  },
+  "filters": {
+    "fallback": "🧹"
+  },
+  "folder": {
+    "fallback": "🗂"
+  },
+  "forced_add": {
+    "fallback": "➕"
+  },
+  "fun": {
+    "fallback": "🎉"
+  },
+  "fwd": {
+    "fallback": "↪️"
+  },
+  "gif": {
+    "fallback": "🎞"
+  },
+  "help": {
+    "fallback": "❓"
+  },
+  "idea": {
+    "fallback": "💡"
+  },
+  "inline": {
+    "fallback": "🤖"
+  },
+  "joingate": {
+    "fallback": "🚪"
+  },
+  "lists": {
+    "fallback": "📋"
+  },
+  "location": {
+    "fallback": "📍"
+  },
+  "lock": {
+    "fallback": "🔒"
+  },
+  "medal_bronze": {
+    "fallback": "🥉"
+  },
+  "medal_gold": {
+    "fallback": "🥇"
+  },
+  "medal_silver": {
+    "fallback": "🥈"
+  },
+  "megaphone": {
+    "fallback": "📢"
+  },
+  "mention": {
+    "fallback": "📣"
+  },
+  "mod": {
+    "fallback": "👮"
+  },
+  "money": {
+    "fallback": "💰"
+  },
+  "next_page": {
+    "fallback": "▶️",
+    "style": "danger",
+    "premium_id": "5253767677670862169"
+  },
+  "notes": {
+    "fallback": "📝"
+  },
+  "nsfw": {
+    "fallback": "🔞"
+  },
+  "owner": {
+    "fallback": "✚"
+  },
+  "panel": {
+    "fallback": "⚙️"
+  },
+  "persian": {
+    "fallback": "🇮🇷"
+  },
+  "photo": {
+    "fallback": "🖼"
+  },
+  "poll": {
+    "fallback": "📊"
+  },
+  "prev_page": {
+    "fallback": "◀️",
+    "style": "danger",
+    "premium_id":"5255703720078879038"
+  },
+  "pubcmd": {
+    "fallback": "🔒"
+  },
+  "rec_off": {
+    "fallback": "🔕"
+  },
+  "reload": {
+    "fallback": "🔄"
+  },
+  "review": {
+    "fallback": "📋"
+  },
+  "settings": {
+    "fallback": "⚙️"
+  },
+  "setup": {
+    "fallback": "🛠"
+  },
+  "shield_ok": {
+    "fallback": "🔰"
+  },
+  "sticker": {
+    "fallback": "🎭"
+  },
+  "success": {
+    "fallback": "✅"
+  },
+  "support": {
+    "fallback": "⛑"
+  },
+  "tgservice": {
+    "fallback": "🔔"
+  },
+  "toggle_off": {
+    "fallback": "🔴"
+  },
+  "toggle_on": {
+    "fallback": "🟢",
+    "premium_id": "5983064643633943612",
+    "style": "success"
+  },
+  "verify_button": {
+    "fallback": "✅"
+  },
+  "video": {
+    "fallback": "🎬"
+  },
+  "video_note": {
+    "fallback": "📹"
+  },
+  "voice": {
+    "fallback": "🎤"
+  },
+  "warn": {
+    "fallback": "⚠️"
+  },
+  "welcome": {
+    "fallback": "👋"
+  },
+  "zalgo": {
+    "fallback": "👾"
+  }
+}

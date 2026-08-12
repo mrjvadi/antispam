@@ -1,0 +1,55 @@
+{
+  "policy_version": "security-v1",
+  "required_controls": [
+    "validated_ingress",
+    "safe_observability",
+    "typed_output_encoding",
+    "event_validation"
+  ],
+  "field_policies": {
+    "message_text": {"limit_id": "telegram_message", "classification": "SENSITIVE_CONTENT"},
+    "name": {"limit_id": "profile_name", "classification": "PII"},
+    "username": {"limit_id": "profile_username", "classification": "PII"},
+    "title": {"limit_id": "profile_title", "classification": "SENSITIVE_CONTENT"},
+    "command_arg": {"limit_id": "command_arg", "classification": "SENSITIVE_CONTENT"},
+    "url": {"limit_id": "url", "classification": "SENSITIVE_CONTENT"},
+    "callback_data": {"limit_id": "callback_data", "classification": "SECURITY_METADATA"},
+    "reason": {"limit_id": "reason", "classification": "SENSITIVE_CONTENT"},
+    "trigger_word": {"limit_id": "trigger_word", "classification": "PUBLIC_CONFIG"}
+  },
+  "sink_policies": {
+    "log": {"raw_sensitive_content": false, "raw_secret": false},
+    "trace": {"raw_sensitive_content": false, "raw_secret": false},
+    "audit": {"raw_sensitive_content": false, "raw_secret": false, "allows_id_and_reason_code": true},
+    "dlq": {"raw_sensitive_content": false, "raw_secret": false, "requires_redaction_or_encryption": true},
+    "telegram_output": {"requires_typed_renderer": true, "raw_html_from_untrusted_source": false},
+    "redis": {"raw_user_component_in_key": false, "requires_typed_key_builder": true},
+    "mongo": {"user_value_as_bson_field_name": false},
+    "openrouter": {
+      "model_profile": "deepseek-v4-flash-baidu-fp8-v1",
+      "model": "deepseek/deepseek-v4-flash",
+      "endpoint": "baidu/fp8",
+      "quantization": "fp8",
+      "allow_fallbacks": false,
+      "data_collection": "deny",
+      "privacy_profile": "pending-owner-decision",
+      "requires_minimized_provider_text": true,
+      "no_tools": true
+    }
+  },
+  "reason_codes": [
+    "input_rejected_invalid_utf8",
+    "input_rejected_over_length",
+    "input_rejected_control_char",
+    "input_rejected_bidi_control",
+    "input_rejected_secret_like",
+    "event_rejected_schema_invalid",
+    "event_rejected_subject_mismatch",
+    "provider_output_rejected_schema_invalid",
+    "provider_output_rejected_route_mismatch"
+  ],
+  "mandatory_middleware": [
+    "shared/inputguard.ValidateText for every untrusted text field before use",
+    "shared/logger safe field API for every log call touching a classified field"
+  ]
+}

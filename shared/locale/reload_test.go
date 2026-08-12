@@ -1,0 +1,144 @@
+package locale
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// resetCatalogForTest snapshots the current catalog and restores it after
+// the test — Configure mutates package-level state shared by every test in
+// this (and the external tests/unit/locale) package, so any test that
+// calls it must leave things exactly as it found them.
+func resetCatalogForTest(t *testing.T) {
+	t.Helper()
+	before := snapshotCatalog()
+	t.Cleanup(func() { swapCatalog(before) })
+}
+
+func writeJSON(t *testing.T, path string, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConfigureEmptyDirIsNoop(t *testing.T) {
+	resetCatalogForTest(t)
+	before := T(Fa, "cmd.panel_close")
+
+	Configure(t.Context(), "", time.Hour, nil)
+
+	if got := T(Fa, "cmd.panel_close"); got != before {
+		t.Fatalf("Configure(\"\") changed the catalog: got %q, want unchanged %q", got, before)
+	}
+}
+
+func TestConfigureOverridesExistingKeyOnly(t *testing.T) {
+	resetCatalogForTest(t)
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "fa.json"), `{"cmd.panel_close":"OVERRIDDEN"}`)
+
+	untouchedBefore := T(Fa, "cmd.panel_no_permission")
+
+	Configure(t.Context(), dir, time.Hour, nil)
+
+	if got := T(Fa, "cmd.panel_close"); got != "OVERRIDDEN" {
+		t.Fatalf("overridden key = %q, want %q", got, "OVERRIDDEN")
+	}
+	if got := T(Fa, "cmd.panel_no_permission"); got != untouchedBefore {
+		t.Fatalf("a key the override file never mentioned changed: got %q, want unchanged %q", got, untouchedBefore)
+	}
+}
+
+func TestConfigureAutoDetectsExtraLanguage(t *testing.T) {
+	resetCatalogForTest(t)
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "extra", "tr.json"), `{"cmd.panel_close":"Kapat"}`)
+
+	Configure(t.Context(), dir, time.Hour, nil)
+
+	if got := T(Lang("tr"), "cmd.panel_close"); got != "Kapat" {
+		t.Fatalf("auto-detected language key = %q, want %q", got, "Kapat")
+	}
+	// A key the new language never defines still falls back to
+	// DefaultLang, exactly like any other unrecognized-language lookup —
+	// dropping a file must not create a half-broken language.
+	if got := T(Lang("tr"), "cmd.panel_no_permission"); got != T(DefaultLang, "cmd.panel_no_permission") {
+		t.Fatalf("undefined key in new language = %q, want fallback to default lang", got)
+	}
+}
+
+func TestConfigureMissingDirDegradesGracefully(t *testing.T) {
+	resetCatalogForTest(t)
+	before := T(Fa, "cmd.panel_close")
+
+	Configure(t.Context(), filepath.Join(t.TempDir(), "does-not-exist"), time.Hour, nil)
+
+	if got := T(Fa, "cmd.panel_close"); got != before {
+		t.Fatalf("a missing dir changed the catalog: got %q, want unchanged %q", got, before)
+	}
+}
+
+func TestConfigureMalformedFileKeepsPreviousCatalog(t *testing.T) {
+	resetCatalogForTest(t)
+	before := T(Fa, "cmd.panel_close")
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "fa.json"), `{not valid json`)
+
+	Configure(t.Context(), dir, time.Hour, nil)
+
+	if got := T(Fa, "cmd.panel_close"); got != before {
+		t.Fatalf("a malformed override file changed the catalog: got %q, want unchanged %q", got, before)
+	}
+}
+
+func TestConfigureRevertsToDefaultWhenOverrideFileRemoved(t *testing.T) {
+	resetCatalogForTest(t)
+	dir := t.TempDir()
+	overridePath := filepath.Join(dir, "fa.json")
+	writeJSON(t, overridePath, `{"cmd.panel_close":"OVERRIDDEN"}`)
+
+	original := T(Fa, "cmd.panel_close")
+	Configure(t.Context(), dir, time.Hour, nil)
+	if got := T(Fa, "cmd.panel_close"); got != "OVERRIDDEN" {
+		t.Fatalf("override didn't apply: got %q", got)
+	}
+
+	// Removing the file and reloading must revert to the embedded default —
+	// reloadOnce rebuilds from the embedded baseline every tick specifically
+	// so a deleted override can't linger forever as a stale in-memory copy.
+	if err := os.Remove(overridePath); err != nil {
+		t.Fatal(err)
+	}
+	reloadOnce(dir, nil)
+
+	if got := T(Fa, "cmd.panel_close"); got != original {
+		t.Fatalf("after removing the override file, got %q, want reverted to embedded default %q", got, original)
+	}
+}
+
+func TestConfigureReloadsOnTicker(t *testing.T) {
+	resetCatalogForTest(t)
+	dir := t.TempDir()
+	// Intentionally empty at Configure-time — the override is written only
+	// after the background loop has started, so a passing test proves the
+	// ticker actually re-reads the directory rather than only loading once.
+
+	Configure(t.Context(), dir, 30*time.Millisecond, nil)
+
+	writeJSON(t, filepath.Join(dir, "fa.json"), `{"cmd.panel_close":"RELOADED"}`)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if T(Fa, "cmd.panel_close") == "RELOADED" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("override never appeared within 2s of the ticker firing every 30ms")
+}

@@ -1,0 +1,280 @@
+package cmdhandler
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	neturl "net/url"
+	"strings"
+	"time"
+
+	"github.com/mrjvadi/antispamV2/shared/telegramapi"
+)
+
+// chatMemberCacheTTL bounds how stale /info's live-looked-up fields (rank,
+// name, username) can be — short enough that a promote/demote or a name
+// change shows up quickly, long enough that a burst of /info calls in one
+// group doesn't turn into a burst of Telegram calls.
+const chatMemberCacheTTL = 5 * time.Minute
+
+// chatMemberInfo is the subset of Telegram's getChatMember response /info
+// needs: the member's status in this specific chat, plus their user object
+// (name/username don't vary per-chat, but getChatMember is the one call
+// command-handler already has a reason to make, so it's fetched for free).
+type chatMemberInfo struct {
+	Status    string `json:"status"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Username  string `json:"username"`
+}
+
+// getChatMemberInfo returns a user's live Telegram chat member info
+// (status: "creator"/"administrator"/"member"/... plus name/username),
+// Redis-cached — used by /info to show a user's real rank and display name
+// without trusting this service's own (event-driven, sometimes-stale, and
+// creator-blind) admin registry.
+func (h *Handler) getChatMemberInfo(ctx context.Context, groupID, userID int64) (chatMemberInfo, error) {
+	if raw, found, err := h.redis.GetChatMemberRaw(ctx, groupID, userID); err == nil && found {
+		var info chatMemberInfo
+		if json.Unmarshal(raw, &info) == nil {
+			return info, nil
+		}
+	}
+
+	if h.botToken == "" {
+		return chatMemberInfo{}, fmt.Errorf("no bot token configured for getChatMember")
+	}
+
+	q := neturl.Values{}
+	q.Set("chat_id", fmt.Sprintf("%d", groupID))
+	q.Set("user_id", fmt.Sprintf("%d", userID))
+	raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getChatMember", q, 0)
+	if err != nil {
+		return chatMemberInfo{}, err
+	}
+
+	var result struct {
+		Status string `json:"status"`
+		User   struct {
+			FirstName string `json:"first_name"`
+			LastName  string `json:"last_name"`
+			Username  string `json:"username"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return chatMemberInfo{}, err
+	}
+
+	info := chatMemberInfo{
+		Status:    result.Status,
+		FirstName: result.User.FirstName,
+		LastName:  result.User.LastName,
+		Username:  result.User.Username,
+	}
+	if cacheRaw, err := json.Marshal(info); err == nil {
+		_ = h.redis.SetChatMemberRaw(ctx, groupID, userID, cacheRaw, chatMemberCacheTTL)
+	}
+	return info, nil
+}
+
+// getUserProfilePhoto returns the file_id of a user's first (most recent)
+// profile photo and their total profile-photo count — for /info's "تعداد
+// تصاویر پروفایل" and the photo the reply is sent as. fileID is empty and
+// count is 0 when the user has no profile photo (not an error).
+func (h *Handler) getUserProfilePhoto(ctx context.Context, userID int64) (fileID string, count int, err error) {
+	if h.botToken == "" {
+		return "", 0, fmt.Errorf("no bot token configured for getUserProfilePhotos")
+	}
+
+	q := neturl.Values{}
+	q.Set("user_id", fmt.Sprintf("%d", userID))
+	q.Set("limit", "1")
+	raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getUserProfilePhotos", q, 0)
+	if err != nil {
+		return "", 0, err
+	}
+
+	var result struct {
+		TotalCount int `json:"total_count"`
+		Photos     [][]struct {
+			FileID string `json:"file_id"`
+		} `json:"photos"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", 0, err
+	}
+
+	if len(result.Photos) == 0 || len(result.Photos[0]) == 0 {
+		return "", result.TotalCount, nil
+	}
+	// Telegram returns each photo as several sizes, largest last.
+	sizes := result.Photos[0]
+	return sizes[len(sizes)-1].FileID, result.TotalCount, nil
+}
+
+// chatAdmin is one entry from getChatAdministrators — enough to render
+// /setup's "مالک گروه" line, detect whether any delegated (non-creator,
+// non-bot) admin exists yet, and (via UserID) build a tg://user mention —
+// e.g. /report notifying every admin.
+type chatAdmin struct {
+	UserID int64
+	Status string
+	IsBot  bool
+	Name   string
+	// The 6 real Telegram admin rights (plan 081) — present only when
+	// Status is "administrator" (see groupsettings.TelegramAdminRights'
+	// own doc comment for the exact same fields, mirrored here since
+	// command-handler and action-worker are separate Go modules with no
+	// shared Telegram-response-parsing type). Used by /reloadadmins to
+	// derive real permissions via groupsettings.PermissionsFromTelegramRights,
+	// the same mapping plan 074 already built for the live promotion path.
+	CanDeleteMessages  bool
+	CanRestrictMembers bool
+	CanPromoteMembers  bool
+	CanChangeInfo      bool
+	CanPinMessages     bool
+	CanManageChat      bool
+}
+
+// getChatAdministrators returns every admin in a group (including the
+// creator) — used at /setup time to find the owner's display name and
+// whether any human admin besides the owner has been delegated yet, and by
+// /reloadadmins (plan 081) to force an immediate permission resync.
+func (h *Handler) getChatAdministrators(ctx context.Context, groupID int64) ([]chatAdmin, error) {
+	if h.botToken == "" {
+		return nil, fmt.Errorf("no bot token configured for getChatAdministrators")
+	}
+
+	q := neturl.Values{}
+	q.Set("chat_id", fmt.Sprintf("%d", groupID))
+	raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getChatAdministrators", q, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	var result []struct {
+		Status string `json:"status"`
+		User   struct {
+			ID        int64  `json:"id"`
+			IsBot     bool   `json:"is_bot"`
+			FirstName string `json:"first_name"`
+			LastName  string `json:"last_name"`
+		} `json:"user"`
+		CanDeleteMessages  bool `json:"can_delete_messages"`
+		CanRestrictMembers bool `json:"can_restrict_members"`
+		CanPromoteMembers  bool `json:"can_promote_members"`
+		CanChangeInfo      bool `json:"can_change_info"`
+		CanPinMessages     bool `json:"can_pin_messages"`
+		CanManageChat      bool `json:"can_manage_chat"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+
+	admins := make([]chatAdmin, 0, len(result))
+	for _, a := range result {
+		name := strings.TrimSpace(a.User.FirstName + " " + a.User.LastName)
+		admins = append(admins, chatAdmin{
+			UserID: a.User.ID, Status: a.Status, IsBot: a.User.IsBot, Name: name,
+			CanDeleteMessages:  a.CanDeleteMessages,
+			CanRestrictMembers: a.CanRestrictMembers,
+			CanPromoteMembers:  a.CanPromoteMembers,
+			CanChangeInfo:      a.CanChangeInfo,
+			CanPinMessages:     a.CanPinMessages,
+			CanManageChat:      a.CanManageChat,
+		})
+	}
+	return admins, nil
+}
+
+// getChatTitle returns a group's display title via a live getChat call —
+// best-effort, used only to make لیست گروه‌ها (the private-chat panel's
+// group picker, panelpv.go) readable instead of showing raw numeric ids.
+// Any bot that's a member of the group can call this; h.botToken (any
+// configured bot) is enough, same precedent as getChatAdministrators.
+func (h *Handler) getChatTitle(ctx context.Context, groupID int64) (string, error) {
+	if h.botToken == "" {
+		return "", fmt.Errorf("no bot token configured for getChat")
+	}
+
+	q := neturl.Values{}
+	q.Set("chat_id", fmt.Sprintf("%d", groupID))
+	raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getChat", q, 0)
+	if err != nil {
+		return "", err
+	}
+
+	var result struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", err
+	}
+	return result.Title, nil
+}
+
+// createInviteLink calls Telegram's createChatInviteLink (plan 008 §8.8's
+// /newlink) and returns the new link's URL. expireDate is a Unix
+// timestamp (0 = never expires); memberLimit 0 means "no limit" (both
+// omitted from the request when zero, matching the Bot API's own
+// optional-field convention). Unlike every other Telegram-mutating action
+// in this project, this one runs directly from command-handler instead of
+// through action-worker: action-worker's ActionRequest is a one-way,
+// fire-and-forget publish with no result channel, but /newlink must
+// return the created link's real URL synchronously so it can be stored
+// and shown to the admin in the same reply. getChatAdministrators/
+// getChatMember/getUserProfilePhotos already establish the same "read
+// straight from command-handler" precedent for informational calls; this
+// is the same reasoning extended to the one mutation that structurally
+// needs a synchronous result.
+func (h *Handler) createInviteLink(ctx context.Context, groupID int64, name string, expireDate int64, memberLimit int, joinRequest bool) (string, error) {
+	if h.botToken == "" {
+		return "", fmt.Errorf("no bot token configured for createChatInviteLink")
+	}
+
+	q := neturl.Values{}
+	q.Set("chat_id", fmt.Sprintf("%d", groupID))
+	if name != "" {
+		q.Set("name", name)
+	}
+	if expireDate > 0 {
+		q.Set("expire_date", fmt.Sprintf("%d", expireDate))
+	}
+	if memberLimit > 0 {
+		q.Set("member_limit", fmt.Sprintf("%d", memberLimit))
+	}
+	if joinRequest {
+		q.Set("creates_join_request", "true")
+	}
+	raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "createChatInviteLink", q, 0)
+	if err != nil {
+		return "", err
+	}
+
+	var result struct {
+		InviteLink string `json:"invite_link"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", err
+	}
+	return result.InviteLink, nil
+}
+
+// revokeInviteLinkAPI calls Telegram's revokeChatInviteLink — see
+// createInviteLink's comment for why this runs directly from
+// command-handler rather than through action-worker.
+func (h *Handler) revokeInviteLinkAPI(ctx context.Context, groupID int64, link string) error {
+	if h.botToken == "" {
+		return fmt.Errorf("no bot token configured for revokeChatInviteLink")
+	}
+
+	q := neturl.Values{}
+	q.Set("chat_id", fmt.Sprintf("%d", groupID))
+	q.Set("invite_link", link)
+	_, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "revokeChatInviteLink", q, 0)
+	return err
+}
+
+func (h *Handler) telegramAPIBase() string {
+	return telegramapi.DefaultAPIBase()
+}

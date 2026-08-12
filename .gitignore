@@ -1,0 +1,26 @@
+# Compiled binaries (go build ./... from repo root writes one here since
+# work.go is the only main package the root module resolves to)
+/antispamV2
+/cmd
+/bin/
+
+# Test artifacts
+coverage.out
+coverage.html
+
+# Local env
+.env
+
+# Local-only project material
+/.agents/
+/advisor-plans/
+/db/
+/infra/
+/k8s/
+/plans/
+/png/
+/scripts/
+/tests/
+/AGENTS.md
+/CHANGELOG.md
+/prog.md

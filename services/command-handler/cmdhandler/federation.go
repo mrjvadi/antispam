@@ -1,0 +1,306 @@
+// Package cmdhandler's federation.go: /newfed, /renamefed, /joinfed,
+// /leavefed, /fedinfo, /fedadmins, /addfedadmin, /removefedadmin, /fban,
+// /unfban, /fedbans (plan 008 §10). Every command is typed inside the
+// group it affects — there is no separate PM-based federation management
+// surface this pass (flagged as a follow-up).
+//
+// fban/unfban fan-out deliberately reuses the existing per-group
+// models.ActionBan/ActionUnban path instead of a new ActionType or a
+// dedicated federation-service: action-worker already executes and
+// audits a per-group ban/unban exactly once each, idempotently, so
+// looping ListFederationGroupIDs and publishing one plain ActionRequest
+// per group needs zero new action-worker code — matching the plan's own
+// "Telegram actionها همچنان از action-worker عبور کنند" instruction
+// literally, since action-worker never needs to know federations exist.
+package cmdhandler
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/mrjvadi/antispamV2/shared/locale"
+	"github.com/mrjvadi/antispamV2/shared/logger"
+	"github.com/mrjvadi/antispamV2/shared/models"
+	"github.com/mrjvadi/antispamV2/shared/pgstore"
+)
+
+func (h *Handler) handleNewFedCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	name := strings.TrimSpace(event.Args)
+	if name == "" {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.newfed_usage"))
+		return
+	}
+	if h.pg == nil {
+		return
+	}
+	fedID, err := h.pg.CreateFederation(ctx, name, event.UserID)
+	if err != nil {
+		h.log.Error("newfed: create failed", logger.Error(err))
+		return
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.newfed_done", name, fedID))
+}
+
+// requireFederationAdmin resolves the current group's federation and
+// checks the caller is one of its admins (or its owner) — the shared gate
+// every federation-management command (not the plain read-only ones)
+// needs. Returns the federation, or nil with the appropriate reply already
+// sent.
+func (h *Handler) requireFederationAdmin(ctx context.Context, event models.CommandEvent, lang locale.Lang) *pgstore.Federation {
+	if h.pg == nil {
+		return nil
+	}
+	fed, err := h.pg.GetFederationForGroup(ctx, event.ChatID)
+	if err != nil {
+		h.log.Warn("federation lookup failed", logger.Error(err))
+		return nil
+	}
+	if fed == nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fed_none"))
+		return nil
+	}
+	isAdmin, err := h.pg.IsFederationAdmin(ctx, fed.ID, event.UserID)
+	if err != nil || !isAdmin {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fed_admin_required"))
+		return nil
+	}
+	return fed
+}
+
+func (h *Handler) handleRenameFedCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	name := strings.TrimSpace(event.Args)
+	if name == "" {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.renamefed_usage"))
+		return
+	}
+	fed := h.requireFederationAdmin(ctx, event, lang)
+	if fed == nil {
+		return
+	}
+	if err := h.pg.RenameFederation(ctx, fed.ID, name); err != nil {
+		h.log.Error("renamefed: failed", logger.Error(err))
+		return
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.renamefed_done", name))
+}
+
+func (h *Handler) handleJoinFedCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	fedID, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	if err != nil || fedID <= 0 {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.joinfed_usage"))
+		return
+	}
+	if h.pg == nil {
+		return
+	}
+	fed, err := h.pg.GetFederation(ctx, fedID)
+	if err != nil || fed == nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.joinfed_not_found"))
+		return
+	}
+	if err := h.pg.JoinFederation(ctx, fedID, event.ChatID, event.UserID); err != nil {
+		h.log.Error("joinfed: failed", logger.Error(err))
+		return
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.joinfed_done", fed.Name))
+}
+
+func (h *Handler) handleLeaveFedCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	if h.pg == nil {
+		return
+	}
+	fed, err := h.pg.GetFederationForGroup(ctx, event.ChatID)
+	if err != nil || fed == nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fed_none"))
+		return
+	}
+	if err := h.pg.LeaveFederation(ctx, event.ChatID); err != nil {
+		h.log.Error("leavefed: failed", logger.Error(err))
+		return
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.leavefed_done", fed.Name))
+}
+
+func (h *Handler) handleFedInfoCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	if h.pg == nil {
+		return
+	}
+	fed, err := h.pg.GetFederationForGroup(ctx, event.ChatID)
+	if err != nil || fed == nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fed_none"))
+		return
+	}
+	count, _ := h.pg.CountFederationGroups(ctx, fed.ID)
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedinfo_card", fed.Name, fed.ID, fed.OwnerID, count))
+}
+
+func (h *Handler) handleFedAdminsCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	if h.pg == nil {
+		return
+	}
+	fed, err := h.pg.GetFederationForGroup(ctx, event.ChatID)
+	if err != nil || fed == nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fed_none"))
+		return
+	}
+	admins, err := h.pg.ListFederationAdmins(ctx, fed.ID)
+	if err != nil || len(admins) == 0 {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedadmins_empty"))
+		return
+	}
+	lines := make([]string, 0, len(admins)+1)
+	lines = append(lines, locale.T(lang, "cmd.fedadmins_owner_line", fed.OwnerID))
+	for _, a := range admins {
+		lines = append(lines, locale.T(lang, "cmd.fedadmins_line", a.UserID))
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedadmins_header", fed.Name, strings.Join(lines, "\n")))
+}
+
+func (h *Handler) handleAddFedAdminCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	targetID, err := h.resolveTarget(ctx, event)
+	if err != nil || targetID == 0 {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addfedadmin_usage"))
+		return
+	}
+	fed := h.requireFederationAdmin(ctx, event, lang)
+	if fed == nil {
+		return
+	}
+	if err := h.pg.AddFederationAdmin(ctx, fed.ID, targetID, event.UserID); err != nil {
+		h.log.Error("addfedadmin: failed", logger.Error(err))
+		return
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addfedadmin_done", targetID))
+}
+
+func (h *Handler) handleRemoveFedAdminCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	targetID, err := h.resolveTarget(ctx, event)
+	if err != nil || targetID == 0 {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addfedadmin_usage"))
+		return
+	}
+	fed := h.requireFederationAdmin(ctx, event, lang)
+	if fed == nil {
+		return
+	}
+	if err := h.pg.RemoveFederationAdmin(ctx, fed.ID, targetID); err != nil {
+		h.log.Error("removefedadmin: failed", logger.Error(err))
+		return
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.removefedadmin_done", targetID))
+}
+
+// fbanFanoutWarnThreshold is when /fban starts asking for confirmation
+// instead of fanning out immediately (plan 008 §10: "fban باید scope
+// مشخص و confirmation برای fan-out بزرگ داشته باشد"). A federation this
+// small is common (most are a handful of related groups); a real
+// confirmation *flow* (a second command/button) is a follow-up — for now
+// a fan-out at or above this size is simply refused with a clear error
+// telling the admin the federation is too large for this pass's
+// one-shot /fban, rather than silently fanning out unbounded.
+const fbanFanoutWarnThreshold = 50
+
+func (h *Handler) handleFBanCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	targetID, err := h.resolveTarget(ctx, event)
+	if err != nil || targetID == 0 {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fban_usage"))
+		return
+	}
+	fed := h.requireFederationAdmin(ctx, event, lang)
+	if fed == nil {
+		return
+	}
+	reason := strings.TrimSpace(event.Args)
+	if event.TargetID == 0 {
+		// No reply — the first token of Args was the target, not the reason.
+		if _, rest, found := strings.Cut(reason, " "); found {
+			reason = strings.TrimSpace(rest)
+		} else {
+			reason = ""
+		}
+	}
+
+	groupIDs, err := h.pg.ListFederationGroupIDs(ctx, fed.ID)
+	if err != nil {
+		h.log.Error("fban: list groups failed", logger.Error(err))
+		return
+	}
+	if len(groupIDs) >= fbanFanoutWarnThreshold {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fban_too_large", len(groupIDs), fbanFanoutWarnThreshold))
+		return
+	}
+
+	if err := h.pg.FBan(ctx, fed.ID, targetID, event.UserID, reason); err != nil {
+		h.log.Error("fban: record failed", logger.Error(err))
+		return
+	}
+	for _, gid := range groupIDs {
+		req := models.ActionRequest{GroupID: gid, UserID: targetID, Action: models.ActionBan, Reason: reason}
+		h.publishBestEffort(ctx, req.ActionSubject(), req)
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fban_done", targetID, len(groupIDs)))
+	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "fban",
+		Reason: fmt.Sprintf("federation %d ban across %d groups: %s", fed.ID, len(groupIDs), reason),
+	})
+}
+
+func (h *Handler) handleUnFBanCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	targetID, err := h.resolveTarget(ctx, event)
+	if err != nil || targetID == 0 {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fban_usage"))
+		return
+	}
+	fed := h.requireFederationAdmin(ctx, event, lang)
+	if fed == nil {
+		return
+	}
+	groupIDs, err := h.pg.ListFederationGroupIDs(ctx, fed.ID)
+	if err != nil {
+		h.log.Error("unfban: list groups failed", logger.Error(err))
+		return
+	}
+	if err := h.pg.UnFBan(ctx, fed.ID, targetID); err != nil {
+		h.log.Error("unfban: record failed", logger.Error(err))
+		return
+	}
+	for _, gid := range groupIDs {
+		req := models.ActionRequest{GroupID: gid, UserID: targetID, Action: models.ActionUnban}
+		h.publishBestEffort(ctx, req.ActionSubject(), req)
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unfban_done", targetID, len(groupIDs)))
+}
+
+func (h *Handler) handleFedBansCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+	if h.pg == nil {
+		return
+	}
+	fed, err := h.pg.GetFederationForGroup(ctx, event.ChatID)
+	if err != nil || fed == nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fed_none"))
+		return
+	}
+	bans, err := h.pg.ListFederationBans(ctx, fed.ID, 30)
+	if err != nil || len(bans) == 0 {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedbans_empty"))
+		return
+	}
+	lines := make([]string, 0, len(bans))
+	for _, b := range bans {
+		lines = append(lines, locale.T(lang, "cmd.fedbans_line", b.UserID, b.Reason))
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedbans_header", fed.Name, strings.Join(lines, "\n")))
+}

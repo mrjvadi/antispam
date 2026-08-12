@@ -1,0 +1,22 @@
+go 1.25.0
+
+use (
+	.
+	./db
+	./services/action-worker
+	./services/behavior-analyzer
+	./services/command-handler
+	./services/data-fetcher
+	./services/dispatcher
+	./services/events-manager
+	./services/gateway
+	./services/group-intelligence
+	./services/locale-service
+	./services/message-analyzer
+	./services/nsfw-model
+	./services/nsfw-scanner
+	./services/sybil-detection
+	./services/utility-market
+	./shared
+	./tests
+)

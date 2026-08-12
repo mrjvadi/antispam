@@ -1,0 +1,45 @@
+package cmdhandler
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/mrjvadi/antispamV2/shared/logger"
+	"github.com/mrjvadi/antispamV2/shared/models"
+	"github.com/mrjvadi/antispamV2/shared/publisher"
+)
+
+// TestPublishBestEffort_NeverPanicsOnFailure covers the fix for a
+// whole-codebase audit finding (2026-08-10, plan 077): every one of
+// ~54 `_ = h.pub.Publish(...)` call sites in this package silently
+// discarded a real publish failure with zero log trace. publishBestEffort
+// replaces every one of them — this proves it degrades gracefully
+// (never panics, never blocks) when the underlying publish genuinely
+// fails, using publisher.Publish's own deterministic "empty subject"
+// preflight rejection (shared/publisher/publisher.go's preflight) so the
+// failure path is exercised without needing a real NATS connection.
+func TestPublishBestEffort_NeverPanicsOnFailure(t *testing.T) {
+	// js: nil is safe here — preflight rejects an empty subject before
+	// publisher.Publish ever touches the JetStream client.
+	pub := publisher.New(nil, time.Second, logger.Nop())
+	h := &Handler{pub: pub, log: logger.Nop()}
+
+	req := models.ActionRequest{GroupID: -100, UserID: 1, Action: models.ActionBan}
+	h.publishBestEffort(context.Background(), "", req) // empty subject -> guaranteed preflight failure
+
+	// Reaching this line at all is the proof: a panic would fail the test
+	// before it gets here.
+}
+
+// TestPublishBestEffort_NonActionRequestValueAlsoDegradesGracefully
+// covers the type-switch's fallback branch (a reply/confirm/cleanup
+// models.ActionRequest is the common case, but publishBestEffort takes
+// `any` — proving a non-ActionRequest value doesn't hit an unexpected
+// type-assertion panic).
+func TestPublishBestEffort_NonActionRequestValueAlsoDegradesGracefully(t *testing.T) {
+	pub := publisher.New(nil, time.Second, logger.Nop())
+	h := &Handler{pub: pub, log: logger.Nop()}
+
+	h.publishBestEffort(context.Background(), "", struct{ Foo string }{"bar"})
+}

@@ -1,0 +1,90 @@
+package dispatcher
+
+import (
+	"testing"
+
+	"github.com/mrjvadi/antispamV2/shared/models"
+)
+
+// publishpolicyordelete_test.go covers plan 032: policyOrDeleteActions is
+// publishPolicyOrDelete's pure decision logic (see dispatcher.go), tested
+// directly here — the actual code path every structural lock now uses,
+// not a duplicate of it.
+
+func TestPolicyOrDeleteActions_NoPolicyConfigured_MatchesPublishDeleteShape(t *testing.T) {
+	// nil policies map — the exact situation every group that exists
+	// today is in, since nothing writes to Settings.Policies yet. This is
+	// plan 032's core behavior-preservation guarantee: byte-identical to
+	// what publishDelete itself builds.
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", nil)
+	if len(got) != 1 {
+		t.Fatalf("got %d actions, want 1", len(got))
+	}
+	want := models.ActionRequest{GroupID: -100123, MessageID: 42, Action: models.ActionDelete, Reason: "blocked by group lock"}
+	if got[0].GroupID != want.GroupID || got[0].MessageID != want.MessageID || got[0].Action != want.Action || got[0].Reason != want.Reason {
+		t.Errorf("got %+v, want %+v (publishDelete-equivalent)", got[0], want)
+	}
+}
+
+func TestPolicyOrDeleteActions_PolicyDisabled_FallsBackToDelete(t *testing.T) {
+	policies := map[models.PolicyKey]models.PolicySpec{
+		"media.photo": {Enabled: false, Action: models.PolicyActionBan},
+	}
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies)
+	if len(got) != 1 || got[0].Action != models.ActionDelete {
+		t.Errorf("got %+v, want a single ActionDelete (policy disabled -> fallback)", got)
+	}
+}
+
+func TestPolicyOrDeleteActions_UnrelatedPolicyKeyConfigured_FallsBackToDelete(t *testing.T) {
+	// A policy exists, but not for the key this lock check is using.
+	policies := map[models.PolicyKey]models.PolicySpec{
+		"media.video": {Enabled: true, Action: models.PolicyActionBan},
+	}
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies)
+	if len(got) != 1 || got[0].Action != models.ActionDelete {
+		t.Errorf("got %+v, want a single ActionDelete (no policy for this key)", got)
+	}
+}
+
+func TestPolicyOrDeleteActions_EnabledPolicy_UsesPolicyAction(t *testing.T) {
+	policies := map[models.PolicyKey]models.PolicySpec{
+		"media.photo": {Enabled: true, Action: models.PolicyActionMute, Duration: 600, Delete: true},
+	}
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies)
+	if len(got) != 2 {
+		t.Fatalf("got %d actions, want 2 (delete + mute)", len(got))
+	}
+	if got[0].Action != models.ActionDelete {
+		t.Errorf("got[0].Action = %q, want delete", got[0].Action)
+	}
+	if got[1].Action != models.ActionMute || got[1].Duration != 600 {
+		t.Errorf("got[1] = %+v, want mute with Duration=600", got[1])
+	}
+}
+
+func TestPolicyOrDeleteActions_EnabledPolicy_DeleteOnlyAction(t *testing.T) {
+	policies := map[models.PolicyKey]models.PolicySpec{
+		"media.photo": {Enabled: true, Action: models.PolicyActionDeleteOnly},
+	}
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies)
+	if len(got) != 1 || got[0].Action != models.ActionDelete {
+		t.Errorf("got %+v, want a single ActionDelete (delete_only policy)", got)
+	}
+}
+
+func TestMediaTypeToPolicyKey(t *testing.T) {
+	cases := map[string]models.PolicyKey{
+		"document": "media.file", "photo": "media.photo", "video": "media.video",
+		"gif": "media.gif", "sticker": "media.sticker", "voice": "media.voice",
+		"audio": "media.audio", "video_note": "media.video_note",
+	}
+	for mediaType, want := range cases {
+		if got := mediaTypeToPolicyKey(mediaType); got != want {
+			t.Errorf("mediaTypeToPolicyKey(%q) = %q, want %q", mediaType, got, want)
+		}
+	}
+	if got := mediaTypeToPolicyKey("unknown_future_type"); got != "" {
+		t.Errorf("mediaTypeToPolicyKey(unknown) = %q, want empty", got)
+	}
+}
