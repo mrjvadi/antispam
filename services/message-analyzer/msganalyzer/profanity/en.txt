@@ -1,0 +1,31 @@
+# English profanity/vulgar word list — ProfanityRule matches whole words
+# only (see checks.go's FieldsFunc split), case-insensitive, no stemming —
+# list common inflections separately rather than relying on substring
+# matching. One word per line, "#" comments ignored. Always active
+# alongside whichever language a group has selected (see profanity.go).
+fuck
+fucking
+fucked
+fucker
+motherfucker
+shit
+shitty
+bullshit
+asshole
+bitch
+bitches
+bastard
+dick
+dickhead
+piss
+pissed
+cunt
+whore
+slut
+douche
+douchebag
+retard
+retarded
+faggot
+nigger
+nigga

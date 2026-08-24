@@ -17,7 +17,11 @@ func TestFormatDate(t *testing.T) {
 	if got, want := FormatDate(En, instant, tehran), "August 7, 2026"; got != want {
 		t.Errorf("FormatDate(En) = %q, want %q", got, want)
 	}
-	if got, want := FormatDate(Fa, instant, tehran), "۷ اوت ۲۰۲۶"; got != want {
+	// Fa renders the Jalali calendar date, not a transliterated Gregorian
+	// one (2026-08-18) — 2026-08-07 in Tehran local time is 16 Mordad 1405
+	// (independently verified against documented Nowruz dates in
+	// calendar_test.go, not just trusted by inspection here).
+	if got, want := FormatDate(Fa, instant, tehran), "۱۶ مرداد ۱۴۰۵"; got != want {
 		t.Errorf("FormatDate(Fa) = %q, want %q", got, want)
 	}
 }

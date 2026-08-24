@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/telegramapi"
 )
 
@@ -277,4 +278,39 @@ func (h *Handler) revokeInviteLinkAPI(ctx context.Context, groupID int64, link s
 
 func (h *Handler) telegramAPIBase() string {
 	return telegramapi.DefaultAPIBase()
+}
+
+// botUsername returns this bot's @username (without the "@"), resolved once
+// via getMe and then cached in-process for the lifetime of the service.
+//
+// Needed for the /start welcome's "add me to your group" deep link
+// (https://t.me/<username>?startgroup=new). Deliberately not hardcoded and
+// not read from config: this codebase runs several bots from one image, so
+// a fixed username would send every user of every other bot to the wrong
+// one. The value cannot change while the process runs — a bot's username
+// change requires a new token — so a plain sync.Once is the right cache,
+// with no TTL to reason about.
+//
+// Returns "" on any failure. The caller degrades to a welcome without the
+// link rather than shipping a broken one.
+func (h *Handler) botUsername(ctx context.Context) string {
+	h.botUserOnce.Do(func() {
+		if h.botToken == "" {
+			return
+		}
+		raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getMe", nil, 0)
+		if err != nil {
+			h.log.Warn("getMe failed — /start welcome will omit the add-to-group link", logger.Error(err))
+			return
+		}
+		var me struct {
+			Username string `json:"username"`
+		}
+		if err := json.Unmarshal(raw, &me); err != nil {
+			h.log.Warn("getMe response unparsable", logger.Error(err))
+			return
+		}
+		h.botUser = strings.TrimPrefix(me.Username, "@")
+	})
+	return h.botUser
 }

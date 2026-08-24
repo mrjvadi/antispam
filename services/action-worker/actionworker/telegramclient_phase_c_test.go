@@ -13,7 +13,7 @@ import (
 func TestSetChatPermissions_SendsAll16FlagsAndIndependentPermissions(t *testing.T) {
 	c, captured := telegramClientTestServer(t)
 
-	if err := c.setChatPermissions(t.Context(), -100123, false); err != nil {
+	if err := c.setChatPermissions(t.Context(), -100123, false, nil); err != nil {
 		t.Fatalf("setChatPermissions: %v", err)
 	}
 
@@ -44,7 +44,7 @@ func TestSetChatPermissions_SendsAll16FlagsAndIndependentPermissions(t *testing.
 func TestSetChatPermissions_OpenSetsEveryFlagTrue(t *testing.T) {
 	c, captured := telegramClientTestServer(t)
 
-	if err := c.setChatPermissions(t.Context(), -100123, true); err != nil {
+	if err := c.setChatPermissions(t.Context(), -100123, true, nil); err != nil {
 		t.Fatalf("setChatPermissions: %v", err)
 	}
 

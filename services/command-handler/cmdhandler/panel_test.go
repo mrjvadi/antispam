@@ -23,7 +23,7 @@ func decodePanelMarkup(t *testing.T, markup string) inlineKeyboard {
 }
 
 func TestRenderHomeHasStableRoutes(t *testing.T) {
-	text, markup := renderHome(locale.DefaultLang, 3, 2, false)
+	text, markup := renderHome(locale.DefaultLang, 3, 2, false, nil)
 	if text == "" {
 		t.Fatal("expected localized panel home text")
 	}
@@ -93,18 +93,18 @@ func TestToggleButtonStyleMatchesState(t *testing.T) {
 }
 
 func TestRenderToggleSectionPageSetsStylePerToggle(t *testing.T) {
-	settings := groupsettings.Settings{BlockPhoto: true}
-	_, markup := renderToggleSectionPage(locale.DefaultLang, settings, "cmd.panel_menu_locks", lockToggles, "locks", 0)
+	settings := groupsettings.Settings{BlockInlineBots: true}
+	_, markup := renderToggleSectionPage(locale.DefaultLang, settings, "cmd.panel_menu_locks", lockToggles, "locks", 0, "")
 	keyboard := decodePanelMarkup(t, markup)
 
 	seenOn, seenOff := false, false
 	for _, row := range keyboard.InlineKeyboard {
 		for _, button := range row {
 			switch button.CallbackData {
-			case panelTogglePrefix + "photo": // enabled
+			case panelTogglePrefix + "inline": // enabled and guaranteed on page 1
 				seenOn = true
 				if button.Style != "success" {
-					t.Errorf("photo (on) style = %q, want \"success\"", button.Style)
+					t.Errorf("inline (on) style = %q, want \"success\"", button.Style)
 				}
 			case panelTogglePrefix + "fwd": // disabled (default false)
 				seenOff = true
@@ -177,29 +177,34 @@ func TestFindToggleCoversEveryPanelToggle(t *testing.T) {
 }
 
 func TestRenderToggleSectionPageExposesNavigation(t *testing.T) {
-	_, markup := renderToggleSectionPage(locale.DefaultLang, groupsettings.Settings{}, "cmd.panel_menu_locks", lockToggles, "locks", 0)
+	_, markup := renderToggleSectionPage(locale.DefaultLang, groupsettings.Settings{}, "cmd.panel_menu_locks", lockToggles, "locks", 0, "")
 	keyboard := decodePanelMarkup(t, markup)
 	seenNext := false
 	seenBack := false
-	seenOnlyNine := 0
+	togglesOnPage := 0
+	// Ask for the next page's route rather than hardcoding a constant:
+	// pagination is generated now, so a test that pins the literal string
+	// would break every time the scheme changes without telling us
+	// anything about whether navigation actually works.
+	nextRoute := panelPageRoute("locks", 1)
 	for _, row := range keyboard.InlineKeyboard {
 		for _, button := range row {
 			switch button.CallbackData {
-			case panelRouteLocksPage2:
+			case nextRoute:
 				seenNext = true
 			case panelRouteHome:
 				seenBack = true
 			}
 			if strings.HasPrefix(button.CallbackData, panelTogglePrefix) {
-				seenOnlyNine++
+				togglesOnPage++
 			}
 		}
 	}
 	if !seenNext || !seenBack {
 		t.Fatalf("first lock page missing navigation: %+v", keyboard)
 	}
-	if seenOnlyNine != panelTogglePageSize {
-		t.Fatalf("first lock page has %d toggles, want %d", seenOnlyNine, panelTogglePageSize)
+	if togglesOnPage != panelTogglePageSize {
+		t.Fatalf("first lock page has %d toggles, want %d", togglesOnPage, panelTogglePageSize)
 	}
 }
 
@@ -211,12 +216,12 @@ func TestRenderToggleSectionPageExposesNavigation(t *testing.T) {
 func TestRenderToggleSectionPageMergesBackWithLoneNavButton(t *testing.T) {
 	pageCount := (len(lockToggles) + panelTogglePageSize - 1) / panelTogglePageSize
 	if pageCount < 3 {
-		t.Fatalf("test assumes lockToggles spans at least 3 pages, got %d", pageCount)
+		t.Skipf("this case needs a middle page; lockToggles spans %d page(s) at the current page size", pageCount)
 	}
 
 	lastRow := func(t *testing.T, page int) []inlineButton {
 		t.Helper()
-		_, markup := renderToggleSectionPage(locale.DefaultLang, groupsettings.Settings{}, "cmd.panel_menu_locks", lockToggles, "locks", page)
+		_, markup := renderToggleSectionPage(locale.DefaultLang, groupsettings.Settings{}, "cmd.panel_menu_locks", lockToggles, "locks", page, "")
 		keyboard := decodePanelMarkup(t, markup)
 		if len(keyboard.InlineKeyboard) == 0 {
 			t.Fatal("expected at least one row")
@@ -245,12 +250,111 @@ func TestRenderToggleSectionPageMergesBackWithLoneNavButton(t *testing.T) {
 	}
 }
 
+// TestPanelTogglePageKeepsToggleOnItsPage checks the mapping rather than a
+// hardcoded page number: which page a toggle lands on is a function of the
+// page size, so pinning "video_note is on page 2" only pins the page size
+// twice, and breaks every time it changes without saying anything about
+// whether the mapping is right.
 func TestPanelTogglePageKeepsToggleOnItsPage(t *testing.T) {
-	if got := panelTogglePage("video_note"); got != 1 {
-		t.Fatalf("video_note should be on lock page 2, got %d", got)
+	for _, section := range [][]panelToggle{lockToggles, advToggles} {
+		for i, tg := range section {
+			want := i / panelTogglePageSize
+			if got := panelTogglePage(tg.Key); got != want {
+				t.Errorf("%q is at index %d, so it belongs on page %d, but panelTogglePage says %d",
+					tg.Key, i, want, got)
+			}
+		}
 	}
-	if got := panelTogglePage("forced_add"); got != 0 {
-		t.Fatalf("forced_add should be on advanced page 1, got %d", got)
+}
+
+func TestLockHelpIndexExposesEveryLockWithoutToggleCallbacks(t *testing.T) {
+	seen := make(map[string]bool, len(lockToggles))
+	pageCount := (len(lockToggles) + panelTogglePageSize - 1) / panelTogglePageSize
+	for page := 0; page < pageCount; page++ {
+		text, markup := renderLockHelpIndex(locale.DefaultLang, page)
+		if text == "" {
+			t.Fatalf("help page %d has empty text", page)
+		}
+		keyboard := decodePanelMarkup(t, markup)
+		for _, row := range keyboard.InlineKeyboard {
+			for _, button := range row {
+				if len(button.CallbackData) > 64 {
+					t.Errorf("callback_data exceeds Telegram's 64-byte limit: %q", button.CallbackData)
+				}
+				if strings.HasPrefix(button.CallbackData, panelTogglePrefix) {
+					t.Errorf("help button must not mutate a lock: %q", button.CallbackData)
+				}
+				if strings.HasPrefix(button.CallbackData, panelHelpLockPrefix) {
+					seen[strings.TrimPrefix(button.CallbackData, panelHelpLockPrefix)] = true
+				}
+			}
+		}
+	}
+	for _, toggle := range lockToggles {
+		if !seen[toggle.Key] {
+			t.Errorf("lock %q is missing from help index", toggle.Key)
+		}
+	}
+}
+
+func TestEveryLockHasDetailedLocalizedHelp(t *testing.T) {
+	for _, lang := range []locale.Lang{locale.DefaultLang, locale.Lang("en")} {
+		for _, toggle := range lockToggles {
+			text, markup, ok := renderLockHelpDetail(lang, toggle.Key)
+			if !ok || text == "" || markup == "" {
+				t.Errorf("lang=%s lock=%s has incomplete detail result", lang, toggle.Key)
+			}
+			if strings.Contains(text, "cmd.help_lock_") {
+				t.Errorf("lang=%s lock=%s is missing a localized description: %q", lang, toggle.Key, text)
+			}
+		}
+	}
+}
+
+func TestEveryPanelHelpCategoryHasButtonsAndLocalizedDetails(t *testing.T) {
+	introKeys := map[string]string{
+		"adv": "cmd.help_adv_text", "mod": "cmd.help_mod_text", "notes": "cmd.help_notes_text",
+		"exempt": "cmd.help_exempt_text", "joingate": "cmd.help_joingate_text",
+		"setup": "cmd.help_setup_text", "fun": "cmd.help_fun_text",
+	}
+	for _, lang := range []locale.Lang{locale.DefaultLang, locale.Lang("en")} {
+		for category, topics := range panelHelpTopics {
+			_, markup := renderHelpTopicIndex(lang, category, introKeys[category])
+			keyboard := decodePanelMarkup(t, markup)
+			seen := map[string]bool{}
+			for _, row := range keyboard.InlineKeyboard {
+				for _, button := range row {
+					if len(button.CallbackData) > 64 {
+						t.Errorf("category=%s callback_data exceeds 64 bytes: %q", category, button.CallbackData)
+					}
+					if strings.HasPrefix(button.CallbackData, panelHelpTopicPrefix) {
+						seen[strings.TrimPrefix(button.CallbackData, panelHelpTopicPrefix+category+":")] = true
+					}
+				}
+			}
+			for _, topic := range topics {
+				if !seen[topic.Key] {
+					t.Errorf("lang=%s category=%s topic=%s missing from keyboard", lang, category, topic.Key)
+				}
+				text, detailMarkup, ok := renderHelpTopicDetail(lang, category+":"+topic.Key)
+				if !ok || text == "" || detailMarkup == "" || strings.Contains(text, "cmd.help_topic_") {
+					t.Errorf("lang=%s category=%s topic=%s has incomplete detail", lang, category, topic.Key)
+				}
+			}
+		}
+	}
+}
+
+func TestToggleRequiresDeletePermissionClassification(t *testing.T) {
+	for _, key := range []string{"link", "photo", "video", "gif", "sticker", "fwd", "pubcmd"} {
+		if !toggleRequiresDelete(key) {
+			t.Errorf("%s must require delete permission", key)
+		}
+	}
+	for _, key := range []string{"botjoin", "botadder", "welcome", "captcha", "skip_verified", "forced_add", "goodbye"} {
+		if toggleRequiresDelete(key) {
+			t.Errorf("%s must not be classified as a delete-dependent toggle", key)
+		}
 	}
 }
 

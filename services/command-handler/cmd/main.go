@@ -19,7 +19,7 @@ func main() {
 		natsCfg.AckWait = cfg.AckWait
 		natsCfg.MaxDeliver = cfg.MaxDeliver
 		natsCfg.MaxAckPending = cfg.MaxAckPending
-		h := cmdhandler.New(inf.JS, inf.Pub, inf.Redis, inf.PG, inf.Mongo, inf.Settings, inf.DeadLetter, inf.Scheduler, natsCfg, inf.Log)
+		h := cmdhandler.New(inf.JS, inf.Pub, inf.Redis, inf.PG, inf.Mongo, inf.Settings, inf.Features, inf.Bots, inf.DeadLetter, inf.Scheduler, natsCfg, inf.Log)
 		return h.Start(ctx)
 	})
 }

@@ -3,9 +3,9 @@ package cmdhandler
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -29,7 +29,7 @@ func resolvePurgeMessageIDs(commandMessageID, replyToID int64, args string) []in
 	if replyToID != 0 {
 		start = replyToID
 	} else {
-		n, err := strconv.Atoi(strings.TrimSpace(args))
+		n, err := commands.Atoi(strings.TrimSpace(args))
 		if err != nil || n <= 0 {
 			return nil
 		}

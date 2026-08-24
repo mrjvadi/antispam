@@ -47,17 +47,20 @@ func (h *Handler) handleInfoCommand(ctx context.Context, event models.CommandEve
 		lang = locale.Lang(snap.Settings.Language)
 	}
 
+	// Root standing, then this group's own title, then a global one — see
+	// resolveTitle. Reading Titles directly would show a group admin's
+	// label over the bot owner's own standing, and would miss global
+	// titles entirely now that they live in one place instead of being
+	// copied into every group.
 	title := locale.T(lang, "cmd.no_title")
-	if t, found, err := h.settings.GetUserTitle(ctx, event.ChatID, targetID); err != nil {
-		h.log.Warn("info: title lookup failed", logger.Error(err))
-	} else if found && t != "" {
+	if t, found := h.resolveTitle(ctx, lang, event.ChatID, targetID); found {
 		title = t
 	}
 
 	reply := models.ActionRequest{
 		GroupID: event.ChatID,
 		Action:  models.ActionSendMessage,
-		Reason:  locale.T(lang, "cmd.info_card", targetID, rank, addToday, addTotal, warnCount, title),
+		Reason:  locale.TSafeHTML(lang, "cmd.info_card", targetID, rank, addToday, addTotal, warnCount, title),
 	}
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 
@@ -97,19 +100,9 @@ func (h *Handler) handleIdCommand(ctx context.Context, event models.CommandEvent
 		h.log.Warn("id: member add count lookup failed", logger.Error(err))
 	}
 
-	banned, err := h.pg.IsBlacklisted(ctx, targetID)
-	if err != nil {
-		h.log.Warn("id: blacklist check failed", logger.Error(err))
-	}
-
 	lang := locale.DefaultLang
 	if snap, err := h.settings.Get(ctx, event.ChatID); err == nil {
 		lang = locale.Lang(snap.Settings.Language)
-	}
-
-	globalBanLabel := locale.T(lang, "cmd.id_global_ban_no")
-	if banned {
-		globalBanLabel = locale.T(lang, "cmd.id_global_ban_yes")
 	}
 
 	msgToday, msgRank, msgFound, err := h.redis.GetMessageRank(ctx, event.ChatID, targetID, time.Now().UTC().Format("2006-01-02"))
@@ -147,10 +140,13 @@ func (h *Handler) handleIdCommand(ctx context.Context, event models.CommandEvent
 		}
 	}
 
+	// Root standing, then this group's own title, then a global one — see
+	// resolveTitle. Reading Titles directly would show a group admin's
+	// label over the bot owner's own standing, and would miss global
+	// titles entirely now that they live in one place instead of being
+	// copied into every group.
 	title := locale.T(lang, "cmd.id_no_title")
-	if t, found, err := h.settings.GetUserTitle(ctx, event.ChatID, targetID); err != nil {
-		h.log.Warn("id: title lookup failed", logger.Error(err))
-	} else if found && t != "" {
+	if t, found := h.resolveTitle(ctx, lang, event.ChatID, targetID); found {
 		title = t
 	}
 
@@ -160,7 +156,7 @@ func (h *Handler) handleIdCommand(ctx context.Context, event models.CommandEvent
 	}
 
 	caption := locale.T(lang, "cmd.id_card",
-		displayName, targetID, usernameLabel, photoCount, title, globalBanLabel, rank,
+		locale.Mention(targetID, displayName), targetID, usernameLabel, photoCount, title, rank,
 		msgToday, msgRankLabel, addToday, addTotal, warnCount,
 	)
 
@@ -216,7 +212,7 @@ func renderChatStatus(lang locale.Lang, status *groupsettings.ChatStatus) string
 
 	updated := locale.T(lang, "cmd.chatstatus_unknown_time")
 	if status.UpdatedAt > 0 {
-		updated = time.Unix(status.UpdatedAt, 0).UTC().Format("2006-01-02 15:04 UTC")
+		updated = formatGroupDateTime(lang, time.Unix(status.UpdatedAt, 0))
 	}
 
 	return locale.T(lang, "cmd.chatstatus_card",

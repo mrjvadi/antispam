@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
@@ -195,6 +196,9 @@ func (m *Manager) Start(ctx context.Context) error {
 }
 
 func (m *Manager) handle(ctx context.Context, msg jetstream.Msg) {
+	start := time.Now()
+	defer func() { handleDuration.Observe(time.Since(start).Seconds()) }()
+
 	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
 	ctx, span := tracer.Start(ctx, "handle")
 	defer span.End()
@@ -307,10 +311,41 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 		logger.Int64("group_id", event.ChatID),
 	)
 
+	// The blacklist check, group upsert, and settings fetch are three
+	// independent round trips (Redis/Postgres blacklist lookup, Postgres
+	// group upsert, Redis/Mongo settings fetch) that used to run
+	// sequentially — found 2026-08-17 via a load-test latency profile that
+	// this whole handler was ~99% network wait, not CPU, so running them
+	// concurrently turns 3 round trips into roughly 1. wg.Wait() below is
+	// still a hard barrier before anything that writes a group-referencing
+	// row (RecordMemberAdd, RecordInviteJoin both have a real FK on
+	// groups(id)) — this must stay synchronous, not become fire-and-forget,
+	// or those inserts could race a not-yet-committed group row.
+	var (
+		banned       bool
+		blacklistErr error
+		snap         *groupsettings.Snapshot
+		settingsErr  error
+	)
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		banned, blacklistErr = m.isBlacklisted(ctx, event.UserID)
+	}()
+	go func() {
+		defer wg.Done()
+		_ = m.pg.UpsertGroup(ctx, event.ChatID, "", "")
+	}()
+	go func() {
+		defer wg.Done()
+		snap, settingsErr = m.settings.Get(ctx, event.ChatID)
+	}()
+	wg.Wait()
+
 	// Check global blacklist — if banned globally, kick immediately
-	banned, err := m.isBlacklisted(ctx, event.UserID)
-	if err != nil {
-		m.log.Warn("blacklist check failed", logger.Error(err))
+	if blacklistErr != nil {
+		m.log.Warn("blacklist check failed", logger.Error(blacklistErr))
 	} else if banned {
 		m.log.Warn("blacklisted user joined — kicking",
 			logger.Int64("user_id", event.UserID),
@@ -326,8 +361,76 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 		return
 	}
 
-	// Upsert group/user in PostgreSQL so we have records
-	_ = m.pg.UpsertGroup(ctx, event.ChatID, "", "")
+	// قفل تبچی (2026-08-18): a Tabchi is an automated advertising account
+	// (see db/migrations/024_tabchi.sql). Detection happens elsewhere and
+	// never acts on its own; this is one of the two places a group that
+	// opted in via BlockTabchi actually enforces the result — the user's
+	// own "اگه پیامی فرستاد یا عضو شد درجا بن میشه". Checked after the
+	// global blacklist above (that one outranks it and already returned)
+	// and before any welcome/join-gate work, so a confirmed Tabchi is
+	// never greeted or handed a captcha.
+	if settingsErr == nil && snap != nil && snap.Settings.BlockTabchi {
+		if status, err := m.pg.TabchiStatus(ctx, event.UserID); err != nil {
+			m.log.Warn("tabchi status check failed", logger.Error(err), logger.Int64("user_id", event.UserID))
+		} else if status == pgstore.TabchiConfirmed {
+			m.log.Warn("confirmed tabchi joined — banning",
+				logger.Int64("user_id", event.UserID), logger.Int64("group_id", event.ChatID))
+			req := models.ActionRequest{
+				GroupID: event.ChatID, UserID: event.UserID, Action: models.ActionBan,
+				Reason: "tabchi: confirmed advertising account", RuleName: "tabchi",
+			}
+			m.emit(ctx, req.ActionSubject(), req)
+			lang := locale.Lang(snap.Settings.Language)
+			notice := models.ActionRequest{
+				GroupID: event.ChatID, Action: models.ActionSendMessage,
+				Reason: locale.T(lang, "auto.tabchi_banned", locale.Mention(event.UserID, "")),
+			}
+			m.emit(ctx, notice.ActionSubject(), notice)
+			return
+		}
+	}
+
+	// Profile-link evidence (2026-08-18): an advertising account usually
+	// carries its destination in its own name or bio, which is readable
+	// the moment they join — before they have posted anything.
+	//
+	// Gated rather than universal because a bio costs a whole extra
+	// getChat call that Telegram gives no other way to make (see
+	// tabchibio.go). It runs where the extra call is actually earned: a
+	// group that opted into acting on Tabchi verdicts, or a honeypot,
+	// where every arrival is suspicious by construction and the volume is
+	// tiny. Backgrounded so the join path — welcome, captcha, join-gate —
+	// never waits on a Telegram round trip.
+	if settingsErr == nil && snap != nil && (snap.Settings.BlockTabchi || snap.Settings.TabchiHoneypot) {
+		userID, groupID := event.UserID, event.ChatID
+		firstName, username := event.FirstName, event.Username
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), profileCheckTimeout)
+			defer cancel()
+			m.checkProfileLinks(bgCtx, userID, groupID, firstName, username)
+		}()
+	}
+
+	// تله تبچی (2026-08-18): this group exists purely as bait, so anyone
+	// walking into it did so by harvesting a link rather than by being
+	// invited — see Settings.TabchiHoneypot. Pure evidence, no action:
+	// a trap join contributes no groups_hit, and ScoreTabchi refuses any
+	// status below MinGroups, so this can never ban anyone on its own.
+	//
+	// Recorded after the ban gate above so a Tabchi already confirmed
+	// elsewhere is dealt with first, and only for real users — a bot join
+	// is handleBotJoinedByMember's business and returned long ago.
+	if settingsErr == nil && snap != nil && snap.Settings.TabchiHoneypot {
+		if _, _, err := m.pg.RecordTabchiEvidence(ctx, event.UserID,
+			pgstore.TabchiEvidenceHoneypotJoin, event.ChatID, "joined honeypot group",
+			pgstore.DefaultTabchiThresholds()); err != nil {
+			m.log.Warn("tabchi: honeypot evidence failed", logger.Error(err),
+				logger.Int64("user_id", event.UserID), logger.Int64("group_id", event.ChatID))
+		} else {
+			m.log.Info("tabchi: honeypot join recorded",
+				logger.Int64("user_id", event.UserID), logger.Int64("group_id", event.ChatID))
+		}
+	}
 
 	// Record which invite link this join came through (prog.md §34) — only
 	// ever set when Telegram's chat_member update carried one.
@@ -338,14 +441,14 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 		}
 	}
 
-	// Fetched once and reused below (welcome message, join-gate subsystem)
-	// instead of a second round-trip per feature.
+	// settings/welcome/governed derived from the snap fetched above instead
+	// of a second round-trip per feature.
 	welcome := m.newMemberWelcome
 	lang := locale.DefaultLang
 	var settings groupsettings.Settings
 	var governed bool
 	joinGated := false
-	if snap, err := m.settings.Get(ctx, event.ChatID); err == nil {
+	if settingsErr == nil {
 		settings = snap.Settings
 		lang = locale.Lang(settings.Language)
 		governed = snap.Version > 0
@@ -387,7 +490,12 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 		}
 		if settings.ForcedAddEnabled {
 			if _, total, err := m.pg.GetMemberAddCounts(ctx, event.ChatID, event.UserID); err != nil {
-				// Admission state is unknown; do not advertise successful entry.
+				// Found 2026-08-15: this used to only set joinGated (suppress
+				// the welcome message) without actually muting the member —
+				// a Postgres error meant the gate silently failed open, and
+				// the new member could post immediately. Fail closed instead:
+				// an unknown add-count is treated the same as "0 adds yet."
+				m.startForcedAdd(ctx, event.ChatID, event.UserID, lang, resolveForcedAddCount(settings.ForcedAddCount))
 				joinGated = true
 			} else if total < int64(resolveForcedAddCount(settings.ForcedAddCount)) {
 				m.startForcedAdd(ctx, event.ChatID, event.UserID, lang, resolveForcedAddCount(settings.ForcedAddCount))
@@ -396,6 +504,13 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 		}
 		if settings.ForcedJoinChannel != "" {
 			if member, err := m.isChannelMember(ctx, settings.ForcedJoinChannel, event.UserID); err != nil {
+				// Found 2026-08-15: same fail-open bug as forced-add above —
+				// a Telegram API error (rate limit, bot not admin in the
+				// target channel, transient outage) used to only suppress
+				// the welcome message, never mute the member. Fail closed:
+				// an unconfirmed membership is treated the same as "not a
+				// member yet."
+				m.startForcedJoin(ctx, event.ChatID, event.UserID, lang, settings.ForcedJoinChannel)
 				joinGated = true
 			} else if !member {
 				m.startForcedJoin(ctx, event.ChatID, event.UserID, lang, settings.ForcedJoinChannel)
@@ -452,6 +567,16 @@ func shouldSendWelcome(welcome, isBot, gated bool) bool {
 func (m *Manager) handleBotJoinedByMember(ctx context.Context, event models.ChatActionEvent) {
 	if _, allowed := m.botWhitelist[event.UserID]; allowed {
 		m.log.Debug("whitelisted bot joined via member add — ok", logger.Int64("bot_id", event.UserID))
+		return
+	}
+	// One of our own configured bots (see IsKnownBot's own doc comment for
+	// the real incident this closes: a bot re-added to a group after a DB
+	// reset used to ban itself here, since BOT_WHITELIST_IDS is for OTHER
+	// trusted bots and was never meant to also list our own bot's ID).
+	if known, err := m.pg.IsKnownBot(ctx, event.UserID); err != nil {
+		m.log.Warn("known-bot check failed — proceeding as unknown", logger.Error(err), logger.Int64("bot_id", event.UserID))
+	} else if known {
+		m.log.Debug("own bot joined via member add — ok", logger.Int64("bot_id", event.UserID))
 		return
 	}
 

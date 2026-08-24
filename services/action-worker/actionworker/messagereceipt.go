@@ -83,10 +83,10 @@ func (w *Worker) recordMessageReceipt(ctx context.Context, req models.ActionRequ
 
 // resolveMessageLifetimePolicy walks plan 015 §5.2's precedence chain
 // using what's actually available at this call site today: a group's
-// stored MessageLifetimeDefault (plan 058) as the group-default level,
-// and the existing legacy AUTO_DELETE_SECS/per-group AutoDeleteSecs
-// (converted via LegacyAutoDeleteSecsToPolicy, plan 057) as the system-
-// default level. TrustedExplicit, TemplateDeleteAfterSecs, and
+// stored MessageLifetimeDefault as the group-default level, and the
+// durable per-group AutoDeleteSecs as the fallback. No ENV setting
+// participates in message lifetime resolution. TrustedExplicit,
+// TemplateDeleteAfterSecs, and
 // PerSurfaceGroupPolicy are all left nil: no caller of execute() sets a
 // per-message policy yet, ActionWarn/ActionSendMessage/ActionSendPhoto
 // aren't associated with a groupsettings.MessageTemplate the way
@@ -99,17 +99,21 @@ func (w *Worker) recordMessageReceipt(ctx context.Context, req models.ActionRequ
 // blocking or guessing.
 func (w *Worker) resolveMessageLifetimePolicy(ctx context.Context, groupID int64) groupsettings.MessageLifetimePolicy {
 	var groupDefault *groupsettings.MessageLifetimePolicy
+	autoDeleteSecs := groupsettings.DefaultAutoDeleteSecs
 	if w.settings != nil {
 		if snap, err := w.settings.Get(ctx, groupID); err == nil {
 			groupDefault = snap.Settings.MessageLifetimeDefault
+			if snap.Settings.AutoDeleteSecs != nil {
+				autoDeleteSecs = *snap.Settings.AutoDeleteSecs
+			}
 		}
 	}
 
-	systemDefault := groupsettings.LegacyAutoDeleteSecsToPolicy(&w.autoDeleteSecs)
+	databaseDefault := groupsettings.LegacyAutoDeleteSecsToPolicy(&autoDeleteSecs)
 
 	policy, err := groupsettings.ResolveMessageLifetime(groupsettings.LifetimePrecedenceInputs{
 		GroupDefault:  groupDefault,
-		SystemDefault: &systemDefault,
+		SystemDefault: &databaseDefault,
 	}, groupsettings.DefaultPlatformLifetimeBounds)
 	if err != nil {
 		w.log.Warn("message lifecycle: resolve policy failed — falling back to keep", logger.Error(err), logger.Int64("group_id", groupID))

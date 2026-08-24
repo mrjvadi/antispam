@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -75,6 +76,9 @@ func (s *Service) Start(ctx context.Context) error {
 }
 
 func (s *Service) handle(ctx context.Context, msg jetstream.Msg) {
+	start := time.Now()
+	defer func() { handleDuration.Observe(time.Since(start).Seconds()) }()
+
 	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
 	ctx, span := tracer.Start(ctx, "handle")
 	defer span.End()

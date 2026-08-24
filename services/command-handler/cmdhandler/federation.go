@@ -17,9 +17,9 @@ package cmdhandler
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -90,7 +90,7 @@ func (h *Handler) handleRenameFedCommand(ctx context.Context, event models.Comma
 
 func (h *Handler) handleJoinFedCommand(ctx context.Context, event models.CommandEvent) {
 	lang := h.langFor(ctx, event.ChatID)
-	fedID, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	fedID, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
 	if err != nil || fedID <= 0 {
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.joinfed_usage"))
 		return
@@ -107,7 +107,7 @@ func (h *Handler) handleJoinFedCommand(ctx context.Context, event models.Command
 		h.log.Error("joinfed: failed", logger.Error(err))
 		return
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.joinfed_done", fed.Name))
+	h.replyAndCleanup(ctx, event, locale.TSafeHTML(lang, "cmd.joinfed_done", fed.Name))
 }
 
 func (h *Handler) handleLeaveFedCommand(ctx context.Context, event models.CommandEvent) {
@@ -124,7 +124,7 @@ func (h *Handler) handleLeaveFedCommand(ctx context.Context, event models.Comman
 		h.log.Error("leavefed: failed", logger.Error(err))
 		return
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.leavefed_done", fed.Name))
+	h.replyAndCleanup(ctx, event, locale.TSafeHTML(lang, "cmd.leavefed_done", fed.Name))
 }
 
 func (h *Handler) handleFedInfoCommand(ctx context.Context, event models.CommandEvent) {
@@ -138,7 +138,7 @@ func (h *Handler) handleFedInfoCommand(ctx context.Context, event models.Command
 		return
 	}
 	count, _ := h.pg.CountFederationGroups(ctx, fed.ID)
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedinfo_card", fed.Name, fed.ID, fed.OwnerID, count))
+	h.replyAndCleanup(ctx, event, locale.TSafeHTML(lang, "cmd.fedinfo_card", fed.Name, fed.ID, fed.OwnerID, count))
 }
 
 func (h *Handler) handleFedAdminsCommand(ctx context.Context, event models.CommandEvent) {
@@ -157,9 +157,9 @@ func (h *Handler) handleFedAdminsCommand(ctx context.Context, event models.Comma
 		return
 	}
 	lines := make([]string, 0, len(admins)+1)
-	lines = append(lines, locale.T(lang, "cmd.fedadmins_owner_line", fed.OwnerID))
+	lines = append(lines, locale.T(lang, "cmd.fedadmins_owner_line", locale.Mention(fed.OwnerID, h.userLabel(ctx, event.ChatID, fed.OwnerID))))
 	for _, a := range admins {
-		lines = append(lines, locale.T(lang, "cmd.fedadmins_line", a.UserID))
+		lines = append(lines, locale.T(lang, "cmd.fedadmins_line", locale.Mention(a.UserID, h.userLabel(ctx, event.ChatID, a.UserID))))
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedadmins_header", fed.Name, strings.Join(lines, "\n")))
 }
@@ -179,7 +179,7 @@ func (h *Handler) handleAddFedAdminCommand(ctx context.Context, event models.Com
 		h.log.Error("addfedadmin: failed", logger.Error(err))
 		return
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addfedadmin_done", targetID))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addfedadmin_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
 }
 
 func (h *Handler) handleRemoveFedAdminCommand(ctx context.Context, event models.CommandEvent) {
@@ -197,7 +197,7 @@ func (h *Handler) handleRemoveFedAdminCommand(ctx context.Context, event models.
 		h.log.Error("removefedadmin: failed", logger.Error(err))
 		return
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.removefedadmin_done", targetID))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.removefedadmin_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
 }
 
 // fbanFanoutWarnThreshold is when /fban starts asking for confirmation
@@ -249,7 +249,7 @@ func (h *Handler) handleFBanCommand(ctx context.Context, event models.CommandEve
 		req := models.ActionRequest{GroupID: gid, UserID: targetID, Action: models.ActionBan, Reason: reason}
 		h.publishBestEffort(ctx, req.ActionSubject(), req)
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fban_done", targetID, len(groupIDs)))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fban_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), len(groupIDs)))
 	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "fban",
 		Reason: fmt.Sprintf("federation %d ban across %d groups: %s", fed.ID, len(groupIDs), reason),
@@ -280,7 +280,7 @@ func (h *Handler) handleUnFBanCommand(ctx context.Context, event models.CommandE
 		req := models.ActionRequest{GroupID: gid, UserID: targetID, Action: models.ActionUnban}
 		h.publishBestEffort(ctx, req.ActionSubject(), req)
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unfban_done", targetID, len(groupIDs)))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unfban_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), len(groupIDs)))
 }
 
 func (h *Handler) handleFedBansCommand(ctx context.Context, event models.CommandEvent) {
@@ -300,7 +300,7 @@ func (h *Handler) handleFedBansCommand(ctx context.Context, event models.Command
 	}
 	lines := make([]string, 0, len(bans))
 	for _, b := range bans {
-		lines = append(lines, locale.T(lang, "cmd.fedbans_line", b.UserID, b.Reason))
+		lines = append(lines, locale.TSafeHTML(lang, "cmd.fedbans_line", b.UserID, b.Reason))
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedbans_header", fed.Name, strings.Join(lines, "\n")))
 }

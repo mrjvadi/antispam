@@ -21,6 +21,8 @@ package commands
 
 import (
 	"strings"
+	"sync/atomic"
+	"unicode"
 
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 )
@@ -96,7 +98,36 @@ const (
 	// exactly what was asked for, not an unwanted background side effect.
 	// See services/command-handler/cmdhandler/adminreload.go.
 	ReloadAdmins ID = "reloadadmins"
-	Panel        ID = "panel"
+	// BotAdmin/RemoveBotAdmin (2026-08-18, explicit user request): grants
+	// or revokes bot-command permissions independent of Telegram's own
+	// admin status — a group owner can make someone a full admin *inside
+	// the bot* (able to run /ban, /panel, etc.) without ever promoting
+	// them to a real Telegram chat administrator. See
+	// services/command-handler/cmdhandler/botadmin.go for the write path
+	// and syncAdminsFromTelegram's own doc comment (adminreload.go) for
+	// why a manually-granted record survives a live-Telegram resync that
+	// would otherwise remove it (Source == "manual" is protected there).
+	BotAdmin       ID = "botadmin"
+	RemoveBotAdmin ID = "removebotadmin"
+	// Help (plan 082) is a standalone command listing every category of
+	// available commands — genuinely absent before this: /panel's own
+	// راهنما drill-down tree (plan 072/3J) exists, but /panel itself is
+	// gated on CanManageSettings, so any admin below that tier (and every
+	// regular member) had zero way to ever see it. Gated at PermBan, the
+	// same tier as the other read-only lookups (Info/Id/ChatStatus/
+	// GroupIntel) rather than made fully public — matches this project's
+	// existing precedent for "read-only lookup" commands rather than
+	// inventing a new no-permission tier. See
+	// services/command-handler/cmdhandler/help.go.
+	Help  ID = "help"
+	Panel ID = "panel"
+	// Start is the private-chat onboarding entry point (/start). Group
+	// chats never route it — see dispatcher's privateAdminCommands — and
+	// it carries permNone because a brand-new user in a DM has no group
+	// and therefore no permissions to check.
+	Start ID = "start"
+	// WarnSettings configures the warn limit and what happens at it.
+	WarnSettings ID = "warnsettings"
 	// SuperPanel is a bot-owner/developer surface, not a group-admin one —
 	// only reachable via a private chat with the bot, gated on
 	// SUPER_ADMIN_IDS (root tier) plus a mongo-backed grant list rather
@@ -118,12 +149,35 @@ const (
 	// FindUser answers "which groups is this user relevant to" — a
 	// support lookup, see
 	// services/command-handler/cmdhandler/finduser.go.
-	FindUser      ID = "finduser"
-	SetTitle      ID = "settitle"
-	SetForward    ID = "setforward"
-	SetHashtag    ID = "sethashtag"
-	SetInline     ID = "setinline"
-	SetAutoDelete ID = "setautodelete"
+	FindUser ID = "finduser"
+	// Ping (2026-08-16, direct user request) — DM-only, super-admin-gated
+	// latency diagnostic: receive/processing/send, each in seconds. See
+	// services/command-handler/cmdhandler/ping.go.
+	Ping ID = "ping"
+	// Bot answers "is this bot alive and does it have the rights it needs
+	// here" — public, like Ping. Echo repeats an admin's text back into
+	// the chat and is admin-gated through this registry.
+	Bot ID = "bot"
+	// BotStatus is the "can this bot actually work here" card that «ربات»
+	// used to print before it became a greeting.
+	BotStatus ID = "botstatus"
+	Echo      ID = "echo"
+	// SetTitle sets a target USER's custom nickname (shown in /info) — not
+	// to be confused with SetGroupTitle below, which changes the GROUP's
+	// own Telegram title. Two different, deliberately distinct commands.
+	SetTitle ID = "settitle"
+	// SetGroupTitle (plan 083) calls Telegram's setChatTitle to rename the
+	// group itself — the underlying client method existed since plan
+	// 017/030's API-coverage pass but had no command/ActionType wiring it
+	// up at all until now (see models.ActionSetGroupTitle). Free-text
+	// argument (the new title), TargetNone (no reply/user resolution).
+	SetGroupTitle      ID = "setgrouptitle"
+	SetForward         ID = "setforward"
+	SetHashtag         ID = "sethashtag"
+	SetInline          ID = "setinline"
+	SetAutoDelete      ID = "setautodelete"
+	SetBotMessageDedup ID = "setbotmessagededup"
+	SetCommandCleanup  ID = "setcommandcleanup"
 	// SetLogChannel points this group's moderation events at a separate
 	// chat/channel (plan 008 §8.6) — a value-argument settings command,
 	// same shape as SetAutoDelete/SetHashtag.
@@ -165,6 +219,10 @@ const (
 	// setter" bug class as the 8 above, found via a reference-bot
 	// comparison rather than a fresh field sweep.
 	SetWarnLimit ID = "setwarnlimit"
+	// SetTempMedia (plan 089 Phase 2, رسانه موقت): same "*int threshold,
+	// 0/off clears it" shape as SetMaxTextLength — auto-deletes a group's
+	// own media messages this many seconds after they're posted.
+	SetTempMedia ID = "settempmedia"
 	// Welcome/Goodbye templates (plan 008 §8.5).
 	SetWelcome   ID = "setwelcome"
 	ClearWelcome ID = "clearwelcome"
@@ -192,6 +250,11 @@ const (
 	// moderation power granted.
 	Exempt   ID = "exempt"
 	Unexempt ID = "unexempt"
+	// AddVIP/RemoveVIP (plan 089 Phase 2, DigiAnti's اعضای ویژه): same
+	// Rule-Engine immunity as Exempt/Unexempt, deliberately a separate
+	// list — see groupsettings.VIPEntry's own doc comment for why.
+	AddVIP    ID = "addvip"
+	RemoveVIP ID = "removevip"
 	// Notes (Rose §6.2 / DigiAnti's پاسخ‌های خودکار — manual /get
 	// retrieval only this pass; the #trigger hashtag-retrieval form is a
 	// follow-up) and Filters (Rose §6.1 / DigiAnti's کلمات فیلتر —
@@ -204,8 +267,14 @@ const (
 	StopFilter  ID = "stop"
 	ListFilters ID = "filters"
 	// Warn/ban/violation management (plan 008 §8.3).
-	ListWarns        ID = "warns"
-	ClearWarns       ID = "clearwarns"
+	ListWarns  ID = "warns"
+	ClearWarns ID = "clearwarns"
+	// ClearFilters/ClearVIPs (plan 089 Phase 2 continued, DigiAnti's own
+	// پاکسازی فیلتری‌ها / پاکسازی ویژه‌ها) — bulk-clear an entire
+	// per-group list at once, not a single-target removal like
+	// DeleteFilter/RemoveVIP already are.
+	ClearFilters     ID = "clearfilters"
+	ClearVIPs        ID = "clearvips"
 	BanList          ID = "banlist"
 	MuteList         ID = "mutelist"
 	ListViolations   ID = "violations"
@@ -243,7 +312,12 @@ const (
 	PausePost    ID = "pausepost"
 	ResumePost   ID = "resumepost"
 	CancelPost   ID = "cancelpost"
-	NightMode    ID = "nightmode"
+	// NightMode is retained as the stable canonical ID for setting the
+	// daily automatic lock. The user-facing name is Auto Lock; keeping the
+	// ID avoids breaking stored per-group aliases and older clients.
+	NightMode      ID = "nightmode"
+	RemAutoLock    ID = "remautolock"
+	AutoLockStatus ID = "autolockstatus"
 	// Points/Levels and Lottery (plan 008 §14.1/§14.2) — explicitly
 	// optional/P3 community features, never required for moderation.
 	Points        ID = "points"
@@ -351,11 +425,18 @@ var registry = []Spec{
 	{ID: ChatStatus, Route: RouteCommand, Perm: groupsettings.PermBan},
 	{ID: GroupIntel, Route: RouteCommand, Perm: groupsettings.PermManageGroupIntelligence},
 	{ID: ReloadAdmins, Route: RouteCommand, Perm: groupsettings.PermManageAdmins},
+	{ID: BotAdmin, Route: RouteCommand, Perm: groupsettings.PermManageAdmins},
+	{ID: RemoveBotAdmin, Route: RouteCommand, Perm: groupsettings.PermManageAdmins},
+	// Help: PermBan, same tier as Info/Id/ChatStatus/GroupIntel above — a
+	// read-only lookup, not a settings mutation.
+	{ID: Help, Route: RouteCommand, Perm: groupsettings.PermBan},
 	{ID: Setup, Route: RouteCommand, Perm: permNone}, // handled specially, bypasses the generic gate
 	// /panel's toggles are all group locks/on-off switches, so
 	// PermManageLocks (not the more general PermConfig) is the closest fit
 	// now that it exists.
 	{ID: Panel, Route: RouteCommand, Perm: groupsettings.PermManageLocks},
+	{ID: Start, Route: RouteCommand, Perm: permNone, Target: TargetNone},
+	{ID: WarnSettings, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
 	// permNone: authorization isn't a groupsettings capability at all here
 	// — command-handler's own SUPER_ADMIN_IDS check gates it, same
 	// "handled specially, bypasses the generic gate" precedent as Setup.
@@ -369,23 +450,47 @@ var registry = []Spec{
 	{ID: GlobalExempt, Route: RouteCommand, Perm: permNone},
 	{ID: GlobalTitle, Route: RouteCommand, Perm: permNone},
 	{ID: FindUser, Route: RouteCommand, Perm: permNone},
+	{ID: Ping, Route: RouteCommand, Perm: permNone},
+	{ID: Bot, Route: RouteCommand, Perm: permNone, Target: TargetNone},
+	{ID: BotStatus, Route: RouteCommand, Perm: permNone, Target: TargetNone},
+	// Echo is the one of the three that is NOT public: handler.go's
+	// generic capability gate denies it to non-admins before it reaches a
+	// handler, so publiccommands.go does no permission work for it.
+	{ID: Echo, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
 	// /settitle sets a per-user custom nickname — not really a "lock" or
 	// "welcome" concern, so it stays on the general PermConfig capability.
 	{ID: SetTitle, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	// SetGroupTitle: same PermConfig tier as SetTitle above — TargetNone
+	// since its argument is free-text (the new group title), not a
+	// user reference.
+	{ID: SetGroupTitle, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
 	{ID: Exempt, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: Unexempt, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	{ID: AddVIP, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	{ID: RemoveVIP, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SaveNote, Route: RouteCommand, Perm: groupsettings.PermConfig},
-	{ID: GetNote, Route: RouteCommand, Perm: groupsettings.PermBan},
-	{ID: ListNotes, Route: RouteCommand, Perm: groupsettings.PermBan},
+	// GetNote/ListNotes/ListFilters: permNone, not PermBan — found
+	// 2026-08-17 via scenario testing against a real running stack (a
+	// fresh non-admin group member's /get was silently denied). Notes and
+	// filters exist so *any* member can retrieve them (Rose §6.2/6.3's own
+	// design this feature was modeled after — "/get"/"#trigger" is
+	// explicitly member-facing, only /save|/filter|/clearnote|/stop are
+	// admin-gated at PermConfig above/below). PermBan — the ability to ban
+	// users — has no logical connection to reading a saved note; this was
+	// a copy/paste mistake, not an intentional restriction.
+	{ID: GetNote, Route: RouteCommand, Perm: permNone},
+	{ID: ListNotes, Route: RouteCommand, Perm: permNone},
 	{ID: ClearNote, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SaveFilter, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: StopFilter, Route: RouteCommand, Perm: groupsettings.PermConfig},
-	{ID: ListFilters, Route: RouteCommand, Perm: groupsettings.PermBan},
+	{ID: ListFilters, Route: RouteCommand, Perm: permNone},
 	// Warn/ban/violation management (plan 008 §8.3) — all fully special-
 	// cased in command-handler (like Info/Id), so Target is left at its
 	// TargetUser default except the two group/global-scoped list commands.
 	{ID: ListWarns, Route: RouteCommand, Perm: groupsettings.PermBan},
 	{ID: ClearWarns, Route: RouteCommand, Perm: groupsettings.PermWarn},
+	{ID: ClearFilters, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	{ID: ClearVIPs, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: BanList, Route: RouteCommand, Perm: groupsettings.PermBan, Target: TargetNone},
 	{ID: MuteList, Route: RouteCommand, Perm: groupsettings.PermBan, Target: TargetNone},
 	{ID: ListViolations, Route: RouteCommand, Perm: groupsettings.PermBan},
@@ -416,6 +521,8 @@ var registry = []Spec{
 	{ID: ResumePost, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
 	{ID: CancelPost, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
 	{ID: NightMode, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
+	{ID: RemAutoLock, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
+	{ID: AutoLockStatus, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
 	// Points/Leaderboard/Checkin/JoinLottery are public (any member usable,
 	// no admin permission) — dispatched before the generic admin gate in
 	// command-handler, same "handled specially" precedent as Rules/Report.
@@ -431,6 +538,8 @@ var registry = []Spec{
 	{ID: SetHashtag, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetInline, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetAutoDelete, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	{ID: SetBotMessageDedup, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	{ID: SetCommandCleanup, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetLogChannel, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetLanguage, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetForcedJoin, Route: RouteCommand, Perm: groupsettings.PermConfig},
@@ -444,6 +553,7 @@ var registry = []Spec{
 	{ID: SetCaptchaKickSecs, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetForcedAddCount, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetWarnLimit, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	{ID: SetTempMedia, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetWelcome, Route: RouteCommand, Perm: groupsettings.PermManageWelcome, Target: TargetMessage},
 	{ID: ClearWelcome, Route: RouteCommand, Perm: groupsettings.PermManageWelcome, Target: TargetNone},
 	{ID: SetGoodbye, Route: RouteCommand, Perm: groupsettings.PermManageWelcome, Target: TargetMessage},
@@ -460,10 +570,17 @@ var registry = []Spec{
 	{ID: Gold, Route: RouteUtility},
 }
 
-var (
-	byTrigger = map[string]ID{}
-	bySpec    = map[ID]Spec{}
-)
+// commandIndex is immutable after publication. Reloading builds a complete
+// replacement and swaps one pointer, so Resolve/Get can run concurrently with
+// a locale reload without racing on Go maps or observing a half-built index.
+type commandIndex struct {
+	byTrigger       map[string]ID
+	byLanguage      map[string]map[string]ID
+	bySpec          map[ID]Spec
+	maxTriggerWords int
+}
+
+var liveIndex atomic.Pointer[commandIndex]
 
 func init() {
 	rebuildIndex(freshTriggerBaseline())
@@ -477,36 +594,266 @@ func init() {
 func rebuildIndex(triggers map[string]map[string][]string) {
 	newBySpec := make(map[ID]Spec, len(registry))
 	newByTrigger := make(map[string]ID, len(registry)*2)
+	newByLanguage := make(map[string]map[string]ID)
+	newMaxWords := 1
+
+	// Canonical IDs are reserved before localized aliases are loaded. An
+	// operator typo such as assigning "ban" to another command must never
+	// make the stable /ban API route somewhere else.
+	for _, spec := range registry {
+		canonical := normalizeTrigger(string(spec.ID))
+		newByTrigger[canonical] = spec.ID
+		putLanguageTrigger(newByLanguage, "en", canonical, spec.ID)
+	}
+
 	for _, spec := range registry {
 		spec.Triggers = triggers[string(spec.ID)]
 		newBySpec[spec.ID] = spec
-		for _, words := range spec.Triggers {
+		for lang, words := range spec.Triggers {
+			lang = normalizeLanguageTag(lang)
 			for _, w := range words {
-				newByTrigger[strings.ToLower(w)] = spec.ID
+				w = normalizeTrigger(w)
+				if w == "" {
+					continue
+				}
+				// First registry entry wins an alias collision. This is
+				// deterministic (unlike map iteration), while the reserved
+				// canonical IDs above always retain the strongest priority.
+				if _, exists := newByTrigger[w]; !exists {
+					newByTrigger[w] = spec.ID
+				}
+				putLanguageTrigger(newByLanguage, lang, w, spec.ID)
+				// Persian compound words are typed inconsistently with a
+				// normal space, ZWNJ, or no separator at all. Keep a compact
+				// lookup form too, so all three spellings behave the same.
+				compact := compactTrigger(w)
+				if _, exists := newByTrigger[compact]; !exists {
+					newByTrigger[compact] = spec.ID
+				}
+				putLanguageTrigger(newByLanguage, lang, compact, spec.ID)
+				if n := strings.Count(w, " ") + 1; n > newMaxWords {
+					newMaxWords = n
+				}
 			}
 		}
-		// The canonical ID is always itself a valid trigger, so a value
-		// that's already been resolved once (e.g. NATS event.Command)
-		// round-trips through Resolve without special-casing callers.
-		newByTrigger[string(spec.ID)] = spec.ID
 	}
-	bySpec = newBySpec
-	byTrigger = newByTrigger
+	liveIndex.Store(&commandIndex{
+		byTrigger:       newByTrigger,
+		byLanguage:      newByLanguage,
+		bySpec:          newBySpec,
+		maxTriggerWords: newMaxWords,
+	})
+}
+
+func normalizeLanguageTag(lang string) string {
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if base, _, ok := strings.Cut(lang, "-"); ok {
+		return base
+	}
+	if base, _, ok := strings.Cut(lang, "_"); ok {
+		return base
+	}
+	return lang
+}
+
+func putLanguageTrigger(index map[string]map[string]ID, lang, trigger string, id ID) {
+	if lang == "" || trigger == "" {
+		return
+	}
+	if index[lang] == nil {
+		index[lang] = make(map[string]ID)
+	}
+	if _, exists := index[lang][trigger]; !exists {
+		index[lang][trigger] = id
+	}
+}
+
+// normalizeTrigger makes command matching tolerant of differences that are
+// visually insignificant in everyday Persian typing. It deliberately does
+// not transliterate words or remove ordinary punctuation: only letter forms,
+// Arabic combining marks and separators that users/keyboards commonly vary.
+func normalizeTrigger(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	separatorPending := false
+
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		switch r {
+		case '\u064a', '\u0649': // Arabic yeh/alef maksura -> Persian yeh
+			r = '\u06cc'
+		case '\u0643': // Arabic kaf -> Persian kaf
+			r = '\u06a9'
+		case '\u0622', '\u0623', '\u0625', '\u0671': // alef variants
+			r = '\u0627'
+		case '\u0629', '\u06c0', '\u06be': // heh variants
+			r = '\u0647'
+		case '\u0624':
+			r = '\u0648'
+		case '\u0640': // Arabic tatweel is purely decorative
+			continue
+		}
+
+		if unicode.Is(unicode.Mn, r) { // harakat/combining marks
+			continue
+		}
+		if unicode.IsSpace(r) || r == '\u200c' || r == '\u200d' || r == '\u2060' {
+			separatorPending = b.Len() > 0
+			continue
+		}
+		if separatorPending {
+			b.WriteByte(' ')
+			separatorPending = false
+		}
+		b.WriteRune(r)
+	}
+
+	return b.String()
+}
+
+func compactTrigger(normalized string) string {
+	return strings.ReplaceAll(normalized, " ", "")
+}
+
+func resolveFromIndex(idx *commandIndex, raw string) (ID, bool) {
+	normalized := normalizeTrigger(raw)
+	if id, ok := idx.byTrigger[normalized]; ok {
+		return id, true
+	}
+	id, ok := idx.byTrigger[compactTrigger(normalized)]
+	return id, ok
+}
+
+func resolveForLanguagesFromIndex(idx *commandIndex, raw string, languages []string) (ID, bool) {
+	normalized := normalizeTrigger(raw)
+	compact := compactTrigger(normalized)
+	for _, lang := range languages {
+		langIndex := idx.byLanguage[normalizeLanguageTag(lang)]
+		if id, ok := langIndex[normalized]; ok {
+			return id, true
+		}
+		if id, ok := langIndex[compact]; ok {
+			return id, true
+		}
+	}
+	return "", false
 }
 
 // Resolve maps raw input — a trigger word in any registered language, or
 // an already-canonical ID — to its canonical ID, using only the global
 // catalog (embedded baseline plus any operator-configured override/NATS
 // update, see reload.go/kv.go). ok is false when raw isn't a recognized
-// command at all. Use ResolveForGroup instead when a per-group custom
+// command at all. raw may itself be a multi-word phrase (matched as a
+// single exact string) — use ResolveText instead when raw is a whole
+// incoming message and you need the trigger's word-count boundary found
+// for you. Use ResolveForGroup instead of either when a per-group custom
 // trigger word should also be considered.
 func Resolve(raw string) (ID, bool) {
-	id, ok := byTrigger[strings.ToLower(raw)]
-	return id, ok
+	idx := liveIndex.Load()
+	if idx == nil {
+		return "", false
+	}
+	return resolveFromIndex(idx, raw)
+}
+
+// ResolveForLanguages is Resolve restricted to aliases from the requested
+// languages. Canonical command IDs belong to English, so callers that include
+// "en" retain the stable API surface while excluding aliases from unrelated
+// group languages.
+func ResolveForLanguages(raw string, languages ...string) (ID, bool) {
+	idx := liveIndex.Load()
+	if idx == nil {
+		return "", false
+	}
+	return resolveForLanguagesFromIndex(idx, raw, languages)
+}
+
+// splitWords recognizes the same separators normalizeTrigger does, while
+// retaining byte offsets into the original input. That lets ResolveText accept
+// normal spaces, non-breaking spaces and نیم‌فاصله alike without rebuilding or
+// otherwise corrupting a multi-line argument.
+func splitWords(s string, limit int) (words []string, ends []int) {
+	wordStart := -1
+	for offset, r := range s {
+		separator := unicode.IsSpace(r) || r == '\u200c' || r == '\u200d' || r == '\u2060'
+		if separator {
+			if wordStart >= 0 {
+				words = append(words, s[wordStart:offset])
+				ends = append(ends, offset)
+				wordStart = -1
+				if len(words) == limit {
+					return words, ends
+				}
+			}
+			continue
+		}
+		if wordStart < 0 {
+			wordStart = offset
+		}
+	}
+	if wordStart >= 0 && len(words) < limit {
+		words = append(words, s[wordStart:])
+		ends = append(ends, len(s))
+	}
+	return words, ends
+}
+
+func trimTriggerSeparatorsLeft(s string) string {
+	return strings.TrimLeftFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '\u200c' || r == '\u200d' || r == '\u2060'
+	})
+}
+
+// ResolveText finds the longest registered trigger — single- or
+// multi-word — that is a whole-word prefix of text, and returns the
+// remaining text (byte-exact, including any newlines an argument itself
+// contains) as args. A no-prefix Persian trigger can be more than one
+// word (e.g. "قفل همه", "پاک کردن اخطارها") — this tries progressively
+// shorter word-count prefixes of text, LONGEST first, so a more specific
+// multi-word trigger (e.g. "قفل کلمه" for /filter) takes priority over a
+// shorter one that happens to also be its own prefix (e.g. "قفل" for
+// /lock) — found and fixed 2026-08-13: without this, no multi-word
+// trigger could ever match at all, since the previous caller (dispatcher.
+// parseCommand) only ever looked at text's first single word. ok is false
+// if no prefix of text (from 1 word up to min(maxTriggerWords,
+// len(words))) matches any registered trigger.
+func ResolveText(text string) (id ID, args string, ok bool) {
+	idx := liveIndex.Load()
+	if idx == nil {
+		return "", "", false
+	}
+	words, ends := splitWords(text, idx.maxTriggerWords)
+	for k := len(words); k >= 1; k-- {
+		candidate := strings.Join(words[:k], " ")
+		if resolved, found := resolveFromIndex(idx, candidate); found {
+			return resolved, trimTriggerSeparatorsLeft(text[ends[k-1]:]), true
+		}
+	}
+	return "", "", false
+}
+
+// ResolveTextForLanguages is ResolveText with language-scoped alias lookup.
+// It still performs longest-prefix matching and preserves argument bytes.
+func ResolveTextForLanguages(text string, languages ...string) (id ID, args string, ok bool) {
+	idx := liveIndex.Load()
+	if idx == nil {
+		return "", "", false
+	}
+	words, ends := splitWords(text, idx.maxTriggerWords)
+	for k := len(words); k >= 1; k-- {
+		candidate := strings.Join(words[:k], " ")
+		if resolved, found := resolveForLanguagesFromIndex(idx, candidate, languages); found {
+			return resolved, trimTriggerSeparatorsLeft(text[ends[k-1]:]), true
+		}
+	}
+	return "", "", false
 }
 
 // Get returns a command's full spec.
 func Get(id ID) (Spec, bool) {
-	spec, ok := bySpec[id]
+	idx := liveIndex.Load()
+	if idx == nil {
+		return Spec{}, false
+	}
+	spec, ok := idx.bySpec[id]
 	return spec, ok
 }

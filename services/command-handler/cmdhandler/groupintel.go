@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/enumwords"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -161,11 +162,13 @@ func formatPeakHour(lang locale.Lang, hours map[int]int64) string {
 	}
 	day := bestHour / 24
 	hourOfDay := bestHour % 24
-	dayKeys := []string{
-		"cmd.groupintel_day_sun", "cmd.groupintel_day_mon", "cmd.groupintel_day_tue",
-		"cmd.groupintel_day_wed", "cmd.groupintel_day_thu", "cmd.groupintel_day_fri", "cmd.groupintel_day_sat",
-	}
-	return locale.T(lang, "cmd.groupintel_peak_hour", locale.TPlain(lang, dayKeys[day]), hourOfDay, bestCount)
+	// Weekday name comes from enumwords' "weekday" catalog
+	// (settings/enums.json), not a locale.T()-only word list — moved
+	// there 2026-08-18 at explicit user request, same reasoning as
+	// calendar.go's month names: one catalog for both parsing a typed
+	// weekday and displaying one, not two lists that could drift apart.
+	dayName, _ := enumwords.DisplayWord("weekday", string(lang), strconv.Itoa(day))
+	return locale.T(lang, "cmd.groupintel_peak_hour", dayName, hourOfDay, bestCount)
 }
 
 // topMediaKinds returns up to 3 highest-count media-kind labels, for a

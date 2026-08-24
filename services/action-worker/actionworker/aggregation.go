@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hash/fnv"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +18,53 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/redisstore"
 	"github.com/mrjvadi/antispamV2/shared/tracer"
 )
+
+// aggregateMemberHash gives each buffered ActionRequest a short, stable
+// identifier (computed client-side from its own marshaled JSON, never
+// sent to Redis as a separate write) so a follower can later verify its
+// own request was actually part of what the leader drained — see
+// aggregateStatusIncludes' own doc comment for why this exists.
+func aggregateMemberHash(reqJSON []byte) string {
+	h := fnv.New64a()
+	_, _ = h.Write(reqJSON)
+	return strconv.FormatUint(h.Sum64(), 36)
+}
+
+// aggregateStatusIncludes reports whether a status value written by
+// aggregate()'s leader path (redisstore.AggregateStatusSuccess + ":" +
+// comma-joined member hashes) includes memberHash.
+//
+// Found 2026-08-17 via a load test with real concurrent groups/users: the
+// leader's lock key and the follower-visible status key have independent
+// TTLs (lock: aggregationWindow+1s; status: AckWait, usually much longer).
+// A request that RPushes onto the buffer *after* the leader has already
+// drained, but *before* the leader's lock key expires, becomes a follower
+// of a cycle that already finished without it — SetNX fails (lock still
+// held), so it never gets to lead a fresh cycle either. The old code then
+// read the leftover "success" status and acked unconditionally, even
+// though its own action was never part of any drain and so never
+// executed — a real, reproducible, silent action loss under load (traced
+// end to end: audit_log showed the sibling Warn executed while the
+// paired Delete simply vanished — never executed, never dead-lettered).
+// Encoding which specific requests a "success" status actually covers
+// closes this: a follower whose own request isn't listed now Naks for a
+// fresh retry instead of trusting an unrelated cycle's outcome.
+func aggregateStatusIncludes(status, memberHash string) bool {
+	prefix := redisstore.AggregateStatusSuccess + ":"
+	rest, ok := strings.CutPrefix(status, prefix)
+	if !ok {
+		return false
+	}
+	return slices.Contains(strings.Split(rest, ","), memberHash)
+}
+
+// AggregateMemberHash exposes aggregateMemberHash for tests.
+func AggregateMemberHash(reqJSON []byte) string { return aggregateMemberHash(reqJSON) }
+
+// AggregateStatusIncludes exposes aggregateStatusIncludes for tests.
+func AggregateStatusIncludes(status, memberHash string) bool {
+	return aggregateStatusIncludes(status, memberHash)
+}
 
 // AggregationKeyFor exposes aggregationKeyFor for tests.
 func AggregationKeyFor(req models.ActionRequest) string {
@@ -140,6 +189,7 @@ func (w *Worker) aggregate(ctx context.Context, msg jetstream.Msg, req models.Ac
 		return false
 	}
 	if !isLeader {
+		myHash := aggregateMemberHash(reqJSON)
 		status, waitErr := w.store.WaitAggregateStatus(ctx, key, w.aggregationWindow+w.cfg.AckWait, func() {
 			// Keep the broker's ack lease alive (plan 007): this wait can
 			// legitimately outlast AckWait when the leader is slow, and
@@ -148,11 +198,35 @@ func (w *Worker) aggregate(ctx context.Context, msg jetstream.Msg, req models.Ac
 			// the same aggregate.
 			_ = msg.InProgress()
 		})
-		if waitErr != nil || status != redisstore.AggregateStatusSuccess {
+		// A bare status==AggregateStatusSuccess check used to be trusted
+		// unconditionally — but that status can be leftover from a
+		// completely different, already-finished aggregation cycle this
+		// exact request's own RPush arrived too late to be part of (see
+		// aggregateStatusIncludes' own doc comment for the full trace of
+		// how that silently lost a real action under load). Only ack when
+		// this request's own member hash is actually listed in the
+		// status; otherwise Nak for a fresh retry, same as any other
+		// non-success outcome.
+		if waitErr != nil || !aggregateStatusIncludes(status, myHash) {
 			if waitErr == nil {
 				waitErr = errors.New("aggregated action requires retry")
 			}
-			w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 0, req.ActionSubject(), waitErr)
+			// A not-included follower is, by construction, retrying into
+			// the exact same race it just lost: the sibling that beat it
+			// to leadership is still holding a lock key valid for
+			// aggregationWindow+1s (redisstore.AggregateBuffer's own TTL),
+			// so an immediate Nak (old behavior) redelivers straight back
+			// into that still-live lock and follows it again — under
+			// sustained contention (found 2026-08-17, same load test as
+			// the fix above) this can burn through MaxDeliver attempts
+			// before ever landing after the stale lock actually expires,
+			// dead-lettering a request that would otherwise have
+			// succeeded on its own as a fresh leader. Delaying past that
+			// TTL (plus a small margin for clock/processing skew) lets
+			// the redelivered attempt cleanly become its own leader
+			// instead of racing the same lock again.
+			retryDelay := w.aggregationWindow + time.Second + 250*time.Millisecond
+			w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, retryDelay, req.ActionSubject(), waitErr)
 			return true
 		}
 		_ = msg.Ack()
@@ -178,10 +252,12 @@ func (w *Worker) aggregate(ctx context.Context, msg jetstream.Msg, req models.Ac
 	}
 
 	var reqs []models.ActionRequest
+	var memberHashes []string
 	for _, b := range bufs {
 		var r models.ActionRequest
 		if json.Unmarshal(b, &r) == nil {
 			reqs = append(reqs, r)
+			memberHashes = append(memberHashes, aggregateMemberHash(b))
 		}
 	}
 	if len(reqs) == 0 {
@@ -226,7 +302,11 @@ func (w *Worker) aggregate(ctx context.Context, msg jetstream.Msg, req models.Ac
 		return true
 	}
 
-	w.setAggregateStatus(ctx, key, redisstore.AggregateStatusSuccess, w.cfg.AckWait)
+	// Member hashes let a follower verify its own request was actually
+	// part of this drain (see aggregateStatusIncludes' own doc comment) —
+	// a bare "success" would be indistinguishable from a stale status
+	// left over by an unrelated, already-finished cycle on the same key.
+	w.setAggregateStatus(ctx, key, redisstore.AggregateStatusSuccess+":"+strings.Join(memberHashes, ","), w.cfg.AckWait)
 	_ = msg.Ack()
 	return true
 }

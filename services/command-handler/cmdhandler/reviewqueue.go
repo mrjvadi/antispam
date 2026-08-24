@@ -23,10 +23,10 @@ func (h *Handler) renderReviewQueue(ctx context.Context, lang locale.Lang, group
 			lines := make([]string, 0, len(entries))
 			for i, e := range entries {
 				n := i + 1
-				lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.rq_entry_line"), n, e.ViolationType, e.Detail, e.UserID))
+				lines = append(lines, locale.TSafeHTML(lang, "cmd.rq_entry_line", n, e.ViolationType, censorDetail(e.ViolationType, e.Detail), e.UserID))
 				rows = append(rows, []inlineButton{
-					{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.rq_approve_btn"), n), CallbackData: fmt.Sprintf("%s%d", panelReviewApprovePrefix, e.ID)},
-					{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.rq_dismiss_btn"), n), CallbackData: fmt.Sprintf("%s%d", panelReviewDismissPrefix, e.ID)},
+					{Text: locale.TPlain(lang, "cmd.rq_approve_btn"), CallbackData: fmt.Sprintf("%s%d", panelReviewApprovePrefix, e.ID)},
+					{Text: locale.TPlain(lang, "cmd.rq_dismiss_btn"), CallbackData: fmt.Sprintf("%s%d", panelReviewDismissPrefix, e.ID)},
 				})
 			}
 			body = strings.Join(lines, "\n")
@@ -91,7 +91,7 @@ func (h *Handler) applyReviewDecision(ctx context.Context, id, actorID int64, ap
 		// reconstructed here even if it had one — wiring this needs a
 		// schema migration, out of scope for plan 034's "wire an
 		// already-computed value through an already-existing parameter."
-		for _, action := range models.BuildActionsFromViolations(te, []models.Violation{v}, nil) {
+		for _, action := range models.BuildActionsFromViolations(h.langFor(ctx, entry.GroupID), te, []models.Violation{v}, nil) {
 			h.publishBestEffort(ctx, action.ActionSubject(), action)
 		}
 	}

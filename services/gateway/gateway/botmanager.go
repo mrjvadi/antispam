@@ -95,6 +95,12 @@ type Manager struct {
 
 	pollers  []*Poller
 	webhooks map[string]*Gateway // label -> gateway, webhook-mode bots only
+
+	// touchMu/lastTouch/touchEvery throttle TouchBotSeen — see
+	// touchBotSeen's own doc comment for why.
+	touchMu    sync.Mutex
+	lastTouch  map[string]time.Time
+	touchEvery time.Duration
 }
 
 // NewManager creates a Manager using environment variables for HTTP port,
@@ -111,7 +117,36 @@ func NewManager(pub RawPublisher, registry Registry, ingress IngressRegistry, lo
 		secretToken:     sharedcfg.Env("TELEGRAM_SECRET_TOKEN", ""),
 		pollTimeout:     sharedcfg.Duration("GATEWAY_POLL_TIMEOUT", 30*time.Second),
 		webhooks:        map[string]*Gateway{},
+		lastTouch:       map[string]time.Time{},
+		touchEvery:      sharedcfg.Duration("GATEWAY_TOUCH_BOT_INTERVAL", 15*time.Second),
 	}
+}
+
+// touchBotSeen throttles Registry.TouchBotSeen to at most once per
+// touchEvery per bot label. Found 2026-08-17 via a load test: both call
+// sites below used to call TouchBotSeen unconditionally — a webhook-mode
+// bot fired it on *every single incoming update*. Under sustained load
+// this meant thousands of concurrent `UPDATE bots ... WHERE label = $1`
+// statements per second all contending for the same single row; Postgres
+// serializes same-row updates, so this queued into a growing backlog of
+// blocked connections that starved the entire service's connection pool
+// for every other query, not just this one (confirmed live: 19 of 21
+// active connections stuck in Lock wait, all on this exact statement,
+// while a completely unrelated consumer — behavior-analyzer — appeared to
+// have stalled processing entirely). TouchBotSeen's own doc comment
+// already says what it is: "a simple liveness signal, not a delivery
+// guarantee" — it never needed sub-second freshness.
+func (m *Manager) touchBotSeen(label string) {
+	m.touchMu.Lock()
+	last, seenBefore := m.lastTouch[label]
+	now := time.Now()
+	if seenBefore && now.Sub(last) < m.touchEvery {
+		m.touchMu.Unlock()
+		return
+	}
+	m.lastTouch[label] = now
+	m.touchMu.Unlock()
+	go func() { _ = m.registry.TouchBotSeen(context.Background(), label) }()
 }
 
 func (m *Manager) Name() string { return "gateway" }
@@ -156,7 +191,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		)
 
 		label := b.Label
-		touch := func() { _ = m.registry.TouchBotSeen(context.Background(), label) }
+		touch := func() { m.touchBotSeen(label) }
 
 		switch b.Mode {
 		case "webhook":
@@ -227,10 +262,12 @@ func (m *Manager) startHTTPServer(ctx context.Context) {
 }
 
 // wrapWebhook delegates to the bot's Gateway and best-effort touches
-// last_seen_at — a simple liveness signal, not a delivery guarantee.
+// last_seen_at — a simple liveness signal, not a delivery guarantee (see
+// touchBotSeen's own doc comment for why this is throttled, not called
+// unconditionally on every request).
 func (m *Manager) wrapWebhook(label string, gw *Gateway) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		gw.HandleWebhook(w, r)
-		go func() { _ = m.registry.TouchBotSeen(context.Background(), label) }()
+		m.touchBotSeen(label)
 	}
 }

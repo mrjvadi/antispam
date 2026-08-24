@@ -102,6 +102,9 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 }
 
 func (d *Dispatcher) route(ctx context.Context, msg jetstream.Msg) error {
+	start := time.Now()
+	defer func() { routeDuration.Observe(time.Since(start).Seconds()) }()
+
 	// Propagate trace context to all outgoing publishes
 	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
 	ctx, _ = tracer.Start(ctx, "route")

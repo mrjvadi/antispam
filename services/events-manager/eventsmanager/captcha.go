@@ -156,7 +156,7 @@ func emojiOptions() []choiceOption {
 	copy(distractors, captchaEmojiPool)
 	shuffleStrings(distractors)
 	options := []choiceOption{{Label: "✅", Correct: true}}
-	for i := 0; i < captchaChoiceCount-1 && i < len(distractors); i++ {
+	for i := range min(captchaChoiceCount-1, len(distractors)) {
 		options = append(options, choiceOption{Label: distractors[i], Correct: false})
 	}
 	shuffleOptions(options)

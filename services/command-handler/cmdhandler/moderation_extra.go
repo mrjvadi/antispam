@@ -3,8 +3,9 @@ package cmdhandler
 import (
 	"context"
 	"fmt"
-	"strconv"
+	"strings"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -25,7 +26,7 @@ func resolveDeleteTargetMessageID(replyToID int64, args string) int64 {
 	if _, err := fmt.Sscanf(args, "%s", &first); err != nil {
 		return 0
 	}
-	id, err := strconv.ParseInt(first, 10, 64)
+	id, err := commands.ParseInt(first, 10, 64)
 	if err != nil || id <= 0 {
 		return 0
 	}
@@ -35,7 +36,35 @@ func resolveDeleteTargetMessageID(replyToID int64, args string) int64 {
 // handleDeleteCommand deletes resolveDeleteTargetMessageID's result.
 // No-ops silently, matching resolveTarget's existing "can't find a target"
 // convention elsewhere in this file, when there's nothing to delete.
+// delCountLimit is the largest number «حذف N» treats as a count rather than
+// a message id.
+//
+// The two readings genuinely collide — "delete 10" could mean the tenth
+// message ever sent, or the last ten — so this picks by magnitude. Telegram
+// message ids in any real group run to the thousands within days, while
+// nobody bulk-deletes more than a hundred at a time (the Bot API's own
+// deleteMessages cap is 100, which is also maxPurgeMessages). A number at or
+// below that cap is overwhelmingly a count; anything larger is an id.
+const delCountLimit = maxPurgeMessages
+
+// handleDeleteCommand deletes resolveDeleteTargetMessageID's result, or —
+// when given a small bare number and no reply — the last N messages.
+//
+// «حذف ۱۰» previously resolved to "delete the message whose id is 10", which
+// in a group of any age is a message from its first minutes and almost
+// certainly already gone: the command looked like it did nothing (reported
+// 2026-08-22). Deleting the last N is what the number is for; deleting by
+// raw id remains available for the larger values that actually are ids.
 func (h *Handler) handleDeleteCommand(ctx context.Context, event models.CommandEvent) error {
+	if event.ReplyToID == 0 {
+		if n, err := commands.Atoi(strings.TrimSpace(event.Args)); err == nil && n > 0 && n <= delCountLimit {
+			// Same range purge computes, and the same batching, capping and
+			// audit trail — this is purge with a different name, so it goes
+			// through purge rather than growing a second implementation.
+			return h.handlePurgeCommand(ctx, event, false)
+		}
+	}
+
 	targetMsgID := resolveDeleteTargetMessageID(event.ReplyToID, event.Args)
 	if targetMsgID == 0 {
 		// Info, not Debug: this project's default LOG_LEVEL is Info (see
@@ -159,7 +188,7 @@ func (h *Handler) handleUnwarnCommand(ctx context.Context, event models.CommandE
 
 	text := locale.T(lang, "cmd.unwarn_none")
 	if removed {
-		text = locale.T(lang, "cmd.unwarn_done", newCount, targetID)
+		text = locale.T(lang, "cmd.unwarn_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), newCount)
 	}
 	reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text}
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)

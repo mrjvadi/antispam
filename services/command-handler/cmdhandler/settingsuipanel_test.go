@@ -12,12 +12,12 @@ import (
 )
 
 func TestRenderHome_SettingsUIPilotButtonGatedByFlag(t *testing.T) {
-	_, offMarkup := renderHome(locale.DefaultLang, 0, 0, false)
+	_, offMarkup := renderHome(locale.DefaultLang, 0, 0, false, nil)
 	if strings.Contains(offMarkup, "set:home") {
 		t.Error("settingsui pilot button must not appear when the flag is off")
 	}
 
-	_, onMarkup := renderHome(locale.DefaultLang, 0, 0, true)
+	_, onMarkup := renderHome(locale.DefaultLang, 0, 0, true, nil)
 	if !strings.Contains(onMarkup, "set:home") {
 		t.Error("settingsui pilot button must appear when the flag is on")
 	}

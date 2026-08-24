@@ -527,6 +527,28 @@ func (s *Store) TouchBotSeen(ctx context.Context, label string) error {
 	return err
 }
 
+// IsKnownBot reports whether id belongs to one of our own configured bots
+// (the `bots` table gateway populates via UpsertBotRegistry at startup for
+// every BOT_TOKEN_<LABEL> it manages) — not a third-party bot.
+//
+// Found 2026-08-19 on a real deployment: a bot removed and re-added to a
+// group (e.g. after a database reset wiped its per-group registration)
+// generates both the expected my_chat_member "bot_added" update AND a
+// regular new_chat_members message entry for itself (Telegram sends both
+// when a human adds a bot visibly in-chat) — the latter routes through
+// events-manager's handleBotJoinedByMember exactly like a THIRD-PARTY
+// bot joining would, and with BOT_WHITELIST_IDS empty (its own ID was
+// never in there — that env var is for other trusted bots, not self),
+// the bot ended up banning itself via its own "قفل ورود ربات" (unknown
+// bot) protection. This lets that check recognize "this bot ID is one of
+// mine" without requiring an operator to manually whitelist their own
+// bot's ID.
+func (s *Store) IsKnownBot(ctx context.Context, id int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bots WHERE id = $1)`, id).Scan(&exists)
+	return exists, err
+}
+
 // GetAllGroupIDs returns all active group IDs managed by the bot.
 // Used by global ban to fan out across all groups.
 // GetAuditGroupsForUser returns every group where an admin action has ever
@@ -567,4 +589,44 @@ func (s *Store) GetAllGroupIDs(ctx context.Context) ([]int64, error) {
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// WarnedUser is one row of a group's "who currently has warnings" list.
+type WarnedUser struct {
+	UserID int64
+	Count  int64
+	Latest time.Time
+}
+
+// ListWarnedUsers returns everyone in a group who holds at least one warning
+// inside the same rolling 30-day window warn_count() uses, most-warned
+// first.
+//
+// Added 2026-08-22 for /panel's لیست‌ها. Every other list in that menu had a
+// query behind it already; warnings only had the per-user ListWarns, which
+// answers "what did this person do" rather than "who is in trouble here" —
+// the question an admin opening a list is actually asking.
+func (s *Store) ListWarnedUsers(ctx context.Context, groupID int64, limit int) ([]WarnedUser, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT user_id, COUNT(*) AS warn_count, MAX(created_at) AS latest
+		FROM warns
+		WHERE group_id = $1 AND created_at > NOW() - INTERVAL '30 days'
+		GROUP BY user_id
+		ORDER BY warn_count DESC, latest DESC
+		LIMIT $2
+	`, groupID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []WarnedUser
+	for rows.Next() {
+		var w WarnedUser
+		if err := rows.Scan(&w.UserID, &w.Count, &w.Latest); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }

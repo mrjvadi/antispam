@@ -137,12 +137,20 @@ func probeUpdate(body []byte) (groupID int64, bypass bool, ok bool) {
 // group's traffic; ingress ownership is a load-reduction optimization, not
 // the pipeline's only correctness guarantee (Redis dedup still applies
 // downstream regardless).
-func allowIngress(ctx context.Context, registry IngressRegistry, botID int64, leaseTTL time.Duration, body []byte, log *logger.Logger, caches ...*ownershipCache) bool {
+//
+// groupID/bypass/probeOK are the caller's own probe result (probeUpdate's
+// exact semantics — probeOK=false means "couldn't determine a group, let
+// it through") rather than a raw body this function parses itself: the
+// webhook path (gateway.go) already extracts these in the same token pass
+// preflightUpdate runs, so allowIngress no longer pays for a second full
+// parse of the same bytes (found 2026-08-17 via a load-test CPU profile).
+// The polling path (poller.go) has no preflightUpdate pass to reuse — it
+// calls probeUpdate directly before this.
+func allowIngress(ctx context.Context, registry IngressRegistry, botID int64, leaseTTL time.Duration, groupID int64, bypass, probeOK bool, log *logger.Logger, caches ...*ownershipCache) bool {
 	if registry == nil {
 		return true
 	}
-	groupID, bypass, ok := probeUpdate(body)
-	if !ok || bypass {
+	if !probeOK || bypass {
 		return true
 	}
 	var cache *ownershipCache

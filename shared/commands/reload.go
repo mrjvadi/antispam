@@ -14,6 +14,14 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/logger"
 )
 
+// triggers.json is a generated mirror, not a hand-edited source —
+// settings/commands.json (repo root) is where this actually gets edited;
+// //go:embed can't reach outside this package directory, so this file
+// exists purely to satisfy that constraint. Run
+// scripts/sync-embedded-locale.sh after editing settings/, and see
+// settings_sync_test.go (repo root) for the guard that fails if the two
+// ever drift.
+//
 //go:embed triggers.json
 var embeddedTriggersFS embed.FS
 

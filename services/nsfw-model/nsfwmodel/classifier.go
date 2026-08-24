@@ -463,8 +463,8 @@ func resizeJPEG(imgBytes []byte, w, h int) (image.Image, error) {
 	srcW := srcBounds.Max.X - srcBounds.Min.X
 	srcH := srcBounds.Max.Y - srcBounds.Min.Y
 
-	for dy := 0; dy < h; dy++ {
-		for dx := 0; dx < w; dx++ {
+	for dy := range h {
+		for dx := range w {
 			sx := srcBounds.Min.X + dx*srcW/w
 			sy := srcBounds.Min.Y + dy*srcH/h
 			dst.Set(dx, dy, src.At(sx, sy))

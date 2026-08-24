@@ -24,7 +24,7 @@ func (h *Handler) forwardToLogChannel(ctx context.Context, logChannelID int64, l
 	entry := models.ActionRequest{
 		GroupID: logChannelID,
 		Action:  models.ActionSendMessage,
-		Reason:  locale.T(lang, "log.entry", action, groupID, actorID, reason),
+		Reason:  locale.T(lang, "log.entry", action, groupID, locale.Mention(actorID, ""), reason),
 		// Independent notification, not a rule-engine opinion about a
 		// shared decision — must never coalesce with another unrelated
 		// send to the same channel (see SkipAggregation's doc comment).

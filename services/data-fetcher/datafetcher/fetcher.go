@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +36,7 @@ type Fetcher struct {
 }
 
 func New(pub *publisher.Publisher, store *redisstore.Store, log *logger.Logger) *Fetcher {
-	symbolsStr := sharedcfg.Env("MARKET_SYMBOLS", "BTC,ETH,BNB,SOL,XAU,USDT")
+	symbolsStr := sharedcfg.Env("MARKET_SYMBOLS", "BTC,ETH,BNB,SOL,XAU")
 	symbols := strings.Split(symbolsStr, ",")
 
 	return &Fetcher{
@@ -110,20 +111,25 @@ func (f *Fetcher) fetchBinancePrices(ctx context.Context) error {
 	// Build symbol list for Binance bookTickers endpoint
 	binanceSymbols := make([]string, 0, len(f.symbols))
 	for _, s := range f.symbols {
-		sym := strings.ToUpper(s)
-		if sym == "XAU" {
+		sym := strings.ToUpper(strings.TrimSpace(s))
+		if sym == "" {
+			continue
+		}
+		if sym == "XAU" || sym == "USDT" {
 			continue // XAU fetched separately
 		}
 		if !strings.HasSuffix(sym, "USDT") {
 			sym = sym + "USDT"
 		}
-		binanceSymbols = append(binanceSymbols, `"`+sym+`"`)
+		binanceSymbols = append(binanceSymbols, sym)
 	}
 
-	url := fmt.Sprintf("https://api.binance.com/api/v3/ticker/price?symbols=[%s]",
-		strings.Join(binanceSymbols, ","))
+	requestURL, err := binanceTickerURL(binanceSymbols)
+	if err != nil {
+		return err
+	}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", requestURL, nil)
 	if err != nil {
 		return err
 	}
@@ -170,6 +176,27 @@ func (f *Fetcher) fetchBinancePrices(ctx context.Context) error {
 
 	f.log.Debug("prices updated", logger.Int("count", len(tickers)))
 	return nil
+}
+
+func binanceTickerURL(symbols []string) (string, error) {
+	if len(symbols) == 0 {
+		return "", fmt.Errorf("no Binance symbols configured")
+	}
+
+	encodedSymbols, err := json.Marshal(symbols)
+	if err != nil {
+		return "", fmt.Errorf("encode Binance symbols: %w", err)
+	}
+
+	u := url.URL{
+		Scheme: "https",
+		Host:   "api.binance.com",
+		Path:   "/api/v3/ticker/price",
+	}
+	query := u.Query()
+	query.Set("symbols", string(encodedSymbols))
+	u.RawQuery = query.Encode()
+	return u.String(), nil
 }
 
 // NewWithConfig creates a Fetcher driven by a typed Config.

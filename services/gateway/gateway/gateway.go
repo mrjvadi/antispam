@@ -103,7 +103,7 @@ func newPool(pub RawPublisher, subject string, workers, queueSize int, log *logg
 
 // Start launches workers and blocks until ctx is cancelled, then drains.
 func (p *Pool) Start(ctx context.Context) {
-	for i := 0; i < p.workers; i++ {
+	for i := range p.workers {
 		p.wg.Add(1)
 		go p.work(ctx, i)
 	}
@@ -346,8 +346,12 @@ func (g *Gateway) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	// 3b. Structural preflight (plan 012 §12 Phase B item 4) — valid UTF-8
 	// JSON object, has update_id, exactly one recognized update kind, and
 	// within the nesting/array budget. No moderation logic here — this
-	// never inspects message content, only shape.
-	if err := preflightUpdate(body); err != nil {
+	// never inspects message content, only shape. Also extracts the group
+	// id/bypass flag allowIngress needs below, in this same pass, instead
+	// of a second full parse of body (see preflightUpdate's own doc
+	// comment for why).
+	groupID, bypass, probeOK, err := preflightUpdate(body)
+	if err != nil {
 		webhookTotal.WithLabelValues("invalid_update").Inc()
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -355,7 +359,7 @@ func (g *Gateway) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// 3c. Ingress ownership check (prog.md §5) — drop silently (still 200,
 	// Telegram must not retry) if another bot owns this group's lease.
-	if !allowIngress(r.Context(), g.ingress, g.botID, g.ingressLeaseTTL, body, g.log, g.ingressCache) {
+	if !allowIngress(r.Context(), g.ingress, g.botID, g.ingressLeaseTTL, groupID, bypass, probeOK, g.log, g.ingressCache) {
 		webhookTotal.WithLabelValues("dropped_non_ingress").Inc()
 		w.WriteHeader(http.StatusOK)
 		return

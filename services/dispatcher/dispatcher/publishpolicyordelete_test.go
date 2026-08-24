@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"testing"
 
+	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
 
@@ -16,7 +17,7 @@ func TestPolicyOrDeleteActions_NoPolicyConfigured_MatchesPublishDeleteShape(t *t
 	// today is in, since nothing writes to Settings.Policies yet. This is
 	// plan 032's core behavior-preservation guarantee: byte-identical to
 	// what publishDelete itself builds.
-	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", nil)
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", nil, locale.DefaultLang)
 	if len(got) != 1 {
 		t.Fatalf("got %d actions, want 1", len(got))
 	}
@@ -30,7 +31,7 @@ func TestPolicyOrDeleteActions_PolicyDisabled_FallsBackToDelete(t *testing.T) {
 	policies := map[models.PolicyKey]models.PolicySpec{
 		"media.photo": {Enabled: false, Action: models.PolicyActionBan},
 	}
-	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies)
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies, locale.DefaultLang)
 	if len(got) != 1 || got[0].Action != models.ActionDelete {
 		t.Errorf("got %+v, want a single ActionDelete (policy disabled -> fallback)", got)
 	}
@@ -41,7 +42,7 @@ func TestPolicyOrDeleteActions_UnrelatedPolicyKeyConfigured_FallsBackToDelete(t 
 	policies := map[models.PolicyKey]models.PolicySpec{
 		"media.video": {Enabled: true, Action: models.PolicyActionBan},
 	}
-	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies)
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies, locale.DefaultLang)
 	if len(got) != 1 || got[0].Action != models.ActionDelete {
 		t.Errorf("got %+v, want a single ActionDelete (no policy for this key)", got)
 	}
@@ -51,9 +52,9 @@ func TestPolicyOrDeleteActions_EnabledPolicy_UsesPolicyAction(t *testing.T) {
 	policies := map[models.PolicyKey]models.PolicySpec{
 		"media.photo": {Enabled: true, Action: models.PolicyActionMute, Duration: 600, Delete: true},
 	}
-	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies)
-	if len(got) != 2 {
-		t.Fatalf("got %d actions, want 2 (delete + mute)", len(got))
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies, locale.DefaultLang)
+	if len(got) != 3 {
+		t.Fatalf("got %d actions, want 3 (delete + mute + the mute's auto-notice)", len(got))
 	}
 	if got[0].Action != models.ActionDelete {
 		t.Errorf("got[0].Action = %q, want delete", got[0].Action)
@@ -67,7 +68,7 @@ func TestPolicyOrDeleteActions_EnabledPolicy_DeleteOnlyAction(t *testing.T) {
 	policies := map[models.PolicyKey]models.PolicySpec{
 		"media.photo": {Enabled: true, Action: models.PolicyActionDeleteOnly},
 	}
-	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies)
+	got := policyOrDeleteActions(-100123, 555, 42, "media.photo", policies, locale.DefaultLang)
 	if len(got) != 1 || got[0].Action != models.ActionDelete {
 		t.Errorf("got %+v, want a single ActionDelete (delete_only policy)", got)
 	}

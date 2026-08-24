@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
@@ -67,14 +68,22 @@ const (
 // settings deliberately pulled out of the group-facing panel because
 // they're a bot-owner/developer decision, not a group admin's — see
 // panel.go's advToggles comment.
-var superToggles = []panelToggle{
-	{"cross_group", "cmd.panel_toggle_cross_group",
-		func(s groupsettings.Settings) bool { return s.CrossGroupEnabled },
-		func(s *groupsettings.Settings, v bool) { s.CrossGroupEnabled = v }},
-	{"dry_run", "cmd.panel_toggle_dry_run",
-		func(s groupsettings.Settings) bool { return s.DryRunEnabled },
-		func(s *groupsettings.Settings, v bool) { s.DryRunEnabled = v }},
-}
+var superToggles = func() []panelToggle {
+	base := []panelToggle{
+		{"cross_group", "cmd.panel_toggle_cross_group",
+			func(s groupsettings.Settings) bool { return s.CrossGroupEnabled },
+			func(s *groupsettings.Settings, v bool) { s.CrossGroupEnabled = v }},
+		{"dry_run", "cmd.panel_toggle_dry_run",
+			func(s groupsettings.Settings) bool { return s.DryRunEnabled },
+			func(s *groupsettings.Settings, v bool) { s.DryRunEnabled = v }},
+	}
+	// ownerToggles moved out of a group's own /panel 2026-08-22: the tabchi
+	// honeypot and cross-group pattern sharing both act across every group
+	// the bot serves, so a single group's admin flipping them changes how
+	// the bot behaves in groups they have nothing to do with. Defined in
+	// panel.go beside the other toggle tables; rendered here.
+	return append(base, ownerToggles...)
+}()
 
 func findSuperToggle(key string) *panelToggle {
 	for i := range superToggles {
@@ -96,7 +105,7 @@ func parseSuperAdminIDs(raw string) map[int64]struct{} {
 		if s == "" {
 			continue
 		}
-		if id, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if id, err := commands.ParseInt(s, 10, 64); err == nil {
 			ids[id] = struct{}{}
 		}
 	}
@@ -135,7 +144,7 @@ func parseSuperPanelCallback(data string) (groupID int64, action string, ok bool
 	if !ok {
 		return 0, "", false
 	}
-	id, err := strconv.ParseInt(idStr, 10, 64)
+	id, err := commands.ParseInt(idStr, 10, 64)
 	if err != nil {
 		return 0, "", false
 	}
@@ -215,6 +224,9 @@ func (h *Handler) renderSuperAdminPicker(ctx context.Context, lang locale.Lang) 
 	}
 	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_globalcmds_btn"), CallbackData: superPanelHelpRoute}})
 	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_admins_btn"), CallbackData: superPanelAdminsRoute}})
+	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_tabchi_btn"), CallbackData: superPanelTabchiRoute}})
+	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_gpatterns_btn"), CallbackData: superPanelGlobalPatternsRoute}})
+	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_features_btn"), CallbackData: superPanelFeaturesRoute}})
 	rows = append(rows, []inlineButton{{
 		Text: locale.TPlain(lang, "cmd.panel_close"), CallbackData: superPanelCloseRoute,
 		Style: navButtonStyle("close"), IconCustomEmojiID: navButtonIconCustomEmojiID("close"),
@@ -253,7 +265,7 @@ func (h *Handler) renderSuperAdminsList(ctx context.Context, lang locale.Lang) (
 	var lines []string
 	rows := make([][]inlineButton, 0, len(docs)+1)
 	for _, d := range docs {
-		lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.superpanel_admin_line"), d.UserID))
+		lines = append(lines, locale.T(lang, "cmd.superpanel_admin_line", locale.Mention(d.UserID, h.userLabel(ctx, 0, d.UserID)), d.UserID))
 		rows = append(rows, []inlineButton{{
 			Text: strconv.FormatInt(d.UserID, 10), CallbackData: fmt.Sprintf("%s%d", superPanelAdminRemovePrefix, d.UserID),
 			Style: "danger",
@@ -267,7 +279,7 @@ func (h *Handler) renderSuperAdminsList(ctx context.Context, lang locale.Lang) (
 		Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: superPanelPickRoute,
 		Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back"),
 	}})
-	return fmt.Sprintf(locale.T(lang, "cmd.superpanel_admins_header"), body), marshalKeyboard(rows)
+	return locale.T(lang, "cmd.superpanel_admins_header", body), marshalKeyboard(rows)
 }
 
 // handleSuperPanelCommand is "/superpanel"'s entry point — only ever
@@ -297,7 +309,7 @@ func (h *Handler) handleSuperPanelCommand(ctx context.Context, event models.Comm
 	}
 
 	text, markup := h.renderSuperAdminPicker(ctx, lang)
-	send := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup, BotID: botID}
+	send := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup, BotID: botID, InteractivePanel: true}
 	h.publishBestEffort(ctx, send.ActionSubject(), send)
 }
 
@@ -341,12 +353,49 @@ func (h *Handler) handleSuperPanelCallback(ctx context.Context, event models.Pan
 		h.answerPanelCallback(ctx, event, "")
 		return
 	}
+	if event.Data == superPanelFeaturesRoute {
+		text, markup := h.renderFeatureSwitches(ctx, lang)
+		h.publishPanelEdit(ctx, event, lang, text, markup)
+		h.answerPanelCallback(ctx, event, "")
+		return
+	}
+	// Safe in either order — the route above is an exact match on
+	// "sap:features" while a toggle is the longer "sap:features:t:<id>",
+	// so neither can swallow the other. Kept adjacent for readability.
+	if text, markup, toast, handled := h.handleFeatureToggleCallback(ctx, event, lang); handled {
+		if text != "" {
+			h.publishPanelEdit(ctx, event, lang, text, markup)
+		}
+		h.answerPanelCallback(ctx, event, toast)
+		return
+	}
+	if event.Data == superPanelGlobalPatternsRoute {
+		text, markup := h.renderGlobalPatterns(ctx, lang)
+		h.publishPanelEdit(ctx, event, lang, text, markup)
+		h.answerPanelCallback(ctx, event, "")
+		return
+	}
+	if event.Data == superPanelTabchiRoute {
+		text, markup := h.renderTabchiSuspects(ctx, lang)
+		h.publishPanelEdit(ctx, event, lang, text, markup)
+		h.answerPanelCallback(ctx, event, "")
+		return
+	}
+	// Checked before superPanelAdminRemovePrefix below: both live under
+	// "sap:", and this one's routes are the more specific of the two.
+	if text, markup, toast, handled := h.handleTabchiStatusCallback(ctx, event, lang); handled {
+		if text != "" {
+			h.publishPanelEdit(ctx, event, lang, text, markup)
+		}
+		h.answerPanelCallback(ctx, event, toast)
+		return
+	}
 	if idStr, isRemove := strings.CutPrefix(event.Data, superPanelAdminRemovePrefix); isRemove {
 		if !h.isRootSuperAdmin(event.UserID) {
 			h.answerPanelCallback(ctx, event, locale.TPlain(lang, "cmd.superpanel_root_only"))
 			return
 		}
-		targetID, err := strconv.ParseInt(idStr, 10, 64)
+		targetID, err := commands.ParseInt(idStr, 10, 64)
 		if err != nil {
 			h.answerPanelCallback(ctx, event, "")
 			return
@@ -378,7 +427,7 @@ func (h *Handler) handleSuperPanelCallback(ctx context.Context, event models.Pan
 	var text, markup, toast string
 	switch {
 	case action == "home":
-		text, markup = renderToggleSectionPage(lang, snap.Settings, "cmd.superpanel_group_title", superToggles, "superpanel", 0)
+		text, markup = renderToggleSectionPage(lang, snap.Settings, "cmd.superpanel_group_title", superToggles, "superpanel", 0, "")
 
 	case strings.HasPrefix(action, "tg:"):
 		key := strings.TrimPrefix(action, "tg:")
@@ -403,7 +452,7 @@ func (h *Handler) handleSuperPanelCallback(ctx context.Context, event models.Pan
 			Reason:   fmt.Sprintf("super-admin panel toggle: %s -> %v", toggle.Key, newVal),
 			Metadata: map[string]any{"field": toggle.Key, "value": newVal, "version": after.Version, "source": "superpanel"},
 		})
-		text, markup = renderToggleSectionPage(lang, after.Settings, "cmd.superpanel_group_title", superToggles, "superpanel", 0)
+		text, markup = renderToggleSectionPage(lang, after.Settings, "cmd.superpanel_group_title", superToggles, "superpanel", 0, "")
 		toast = locale.TPlain(lang, "cmd.panel_updated")
 
 	default:
@@ -433,7 +482,7 @@ func (h *Handler) handleAddSuperAdminCommand(ctx context.Context, event models.C
 		return
 	}
 
-	targetID, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	targetID, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
 	if err != nil || targetID <= 0 {
 		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.superpanel_addadmin_usage"), BotID: botID}
 		h.publishBestEffort(ctx, reply.ActionSubject(), reply)
@@ -446,7 +495,7 @@ func (h *Handler) handleAddSuperAdminCommand(ctx context.Context, event models.C
 	}
 	reply := models.ActionRequest{
 		GroupID: event.ChatID, Action: models.ActionSendMessage,
-		Reason: fmt.Sprintf(locale.T(lang, "cmd.superpanel_addadmin_done"), targetID), BotID: botID,
+		Reason: locale.T(lang, "cmd.superpanel_addadmin_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID))), BotID: botID,
 	}
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 }
@@ -467,7 +516,7 @@ func (h *Handler) handleRemoveSuperAdminCommand(ctx context.Context, event model
 		return
 	}
 
-	targetID, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	targetID, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
 	if err != nil || targetID <= 0 {
 		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.superpanel_addadmin_usage"), BotID: botID}
 		h.publishBestEffort(ctx, reply.ActionSubject(), reply)
@@ -480,7 +529,7 @@ func (h *Handler) handleRemoveSuperAdminCommand(ctx context.Context, event model
 	}
 	reply := models.ActionRequest{
 		GroupID: event.ChatID, Action: models.ActionSendMessage,
-		Reason: fmt.Sprintf(locale.T(lang, "cmd.superpanel_removeadmin_done"), targetID), BotID: botID,
+		Reason: locale.T(lang, "cmd.superpanel_removeadmin_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID))), BotID: botID,
 	}
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 }

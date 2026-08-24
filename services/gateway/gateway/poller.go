@@ -128,7 +128,12 @@ func (p *Poller) Run(ctx context.Context) {
 				continue
 			}
 
-			if allowIngress(ctx, p.ingress, p.botID, p.ingressLeaseTTL, raw, p.log, p.ingressCache) {
+			// No preflightUpdate pass to reuse on this path (polling pulls
+			// from Telegram's own trusted API, not an untrusted public
+			// endpoint, so it never ran preflightUpdate in the first
+			// place) — probe directly, same as before this refactor.
+			groupID, bypass, probeOK := probeUpdate(raw)
+			if allowIngress(ctx, p.ingress, p.botID, p.ingressLeaseTTL, groupID, bypass, probeOK, p.log, p.ingressCache) {
 				if err := p.pub.PublishRaw(ctx, subject, raw); err != nil {
 					p.log.Error("publish failed — will retry this update on the next poll",
 						logger.String("bot", p.label), logger.Int64("update_id", env.UpdateID), logger.Error(err))

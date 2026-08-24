@@ -50,23 +50,16 @@ func TestSurfaceForAction(t *testing.T) {
 	}
 }
 
-func TestResolveMessageLifetimePolicy_NilSettingsUsesSystemDefaultOnly(t *testing.T) {
-	w := &Worker{log: logger.Nop(), autoDeleteSecs: 30} // settings is nil
+func TestResolveMessageLifetimePolicy_NilSettingsUsesDatabaseDefault(t *testing.T) {
+	w := &Worker{log: logger.Nop()} // settings is nil
 	got := w.resolveMessageLifetimePolicy(context.Background(), -100123)
-	want := groupsettings.LegacyAutoDeleteSecsToPolicy(&w.autoDeleteSecs)
+	secs := groupsettings.DefaultAutoDeleteSecs
+	want := groupsettings.LegacyAutoDeleteSecsToPolicy(&secs)
 	if got.Mode != want.Mode {
 		t.Errorf("Mode = %q, want %q", got.Mode, want.Mode)
 	}
 	if got.DeleteAfterSeconds == nil || want.DeleteAfterSeconds == nil || *got.DeleteAfterSeconds != *want.DeleteAfterSeconds {
 		t.Errorf("DeleteAfterSeconds = %v, want %v", got.DeleteAfterSeconds, want.DeleteAfterSeconds)
-	}
-}
-
-func TestResolveMessageLifetimePolicy_ZeroAutoDeleteSecsMeansKeep(t *testing.T) {
-	w := &Worker{log: logger.Nop(), autoDeleteSecs: 0}
-	got := w.resolveMessageLifetimePolicy(context.Background(), -100123)
-	if got.Mode != groupsettings.LifetimeKeep {
-		t.Errorf("Mode = %q, want %q (legacy 0 means keep)", got.Mode, groupsettings.LifetimeKeep)
 	}
 }
 

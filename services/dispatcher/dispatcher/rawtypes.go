@@ -88,23 +88,30 @@ type rawChatJoinRequest struct {
 }
 
 type rawMessage struct {
-	MessageID int64             `json:"message_id"`
-	From      *rawUser          `json:"from"`
-	Chat      rawChat           `json:"chat"`
-	Date      int64             `json:"date"`
-	Text      string            `json:"text"`
-	Caption   string            `json:"caption"`
-	Photo     []json.RawMessage `json:"photo"`
-	Video     *json.RawMessage  `json:"video"`
-	Document  *json.RawMessage  `json:"document"`
-	Sticker   *json.RawMessage  `json:"sticker"`
-	Animation *json.RawMessage  `json:"animation"`
-	Voice     *json.RawMessage  `json:"voice"`
-	Audio     *json.RawMessage  `json:"audio"`
-	VideoNote *json.RawMessage  `json:"video_note"`
-	Poll      *json.RawMessage  `json:"poll"`
-	Contact   *json.RawMessage  `json:"contact"`
-	Location  *json.RawMessage  `json:"location"`
+	MessageID int64    `json:"message_id"`
+	From      *rawUser `json:"from"`
+	Chat      rawChat  `json:"chat"`
+	Date      int64    `json:"date"`
+	// MessageThreadID (2026-08-18, explicit user request): present only in
+	// a forum-mode group's named topic (never the default "General"
+	// topic) — dispatcher didn't parse this at all before per-topic lock
+	// overrides (see groupsettings.Settings.TopicOverrides). Zero means
+	// "not in a named topic," matching Telegram's own omission convention
+	// (the field is simply absent from a non-forum/General-topic message).
+	MessageThreadID int64             `json:"message_thread_id,omitempty"`
+	Text            string            `json:"text"`
+	Caption         string            `json:"caption"`
+	Photo           []json.RawMessage `json:"photo"`
+	Video           *json.RawMessage  `json:"video"`
+	Document        *json.RawMessage  `json:"document"`
+	Sticker         *json.RawMessage  `json:"sticker"`
+	Animation       *json.RawMessage  `json:"animation"`
+	Voice           *json.RawMessage  `json:"voice"`
+	Audio           *json.RawMessage  `json:"audio"`
+	VideoNote       *json.RawMessage  `json:"video_note"`
+	Poll            *json.RawMessage  `json:"poll"`
+	Contact         *json.RawMessage  `json:"contact"`
+	Location        *json.RawMessage  `json:"location"`
 	// Plan 017 Phase E / plan 031: none of these 9 fields carry a file_id
 	// — same structural-check-only shape as Poll/Contact/Location above,
 	// no media/NSFW pipeline involvement. Giveaway/Checklist are each one
@@ -126,7 +133,31 @@ type rawMessage struct {
 	NewChatMembers      []rawUser        `json:"new_chat_members"`
 	LeftChatMember      *rawUser         `json:"left_chat_member"`
 	PinnedMessage       *json.RawMessage `json:"pinned_message"`
-	Entities            []rawEntity      `json:"entities"`
+	// VideoChat* (2026-08-18, BlockVideoChat / DigiAnti's "حذف پیام‌های
+	// ویدیو چت"): four distinct service-message fields, any one of which
+	// marks this message as a video-chat notification — none carry a
+	// file_id, structural check only, same shape as PinnedMessage above.
+	VideoChatStarted             *json.RawMessage `json:"video_chat_started,omitempty"`
+	VideoChatEnded               *json.RawMessage `json:"video_chat_ended,omitempty"`
+	VideoChatScheduled           *json.RawMessage `json:"video_chat_scheduled,omitempty"`
+	VideoChatParticipantsInvited *json.RawMessage `json:"video_chat_participants_invited,omitempty"`
+	// Community* (2026-08-21, Bot API 10.2): service messages marking this
+	// chat joining or leaving a Community. community_chat_removed is
+	// documented as "currently holds no information" — an empty object,
+	// which is exactly why both are *json.RawMessage presence checks and
+	// neither is ever decoded.
+	CommunityChatAdded   *json.RawMessage `json:"community_chat_added,omitempty"`
+	CommunityChatRemoved *json.RawMessage `json:"community_chat_removed,omitempty"`
+	Entities             []rawEntity      `json:"entities"`
+	// CaptionEntities mirrors Entities but for a media message's caption —
+	// backs the entity-type content locks (numbers/code/bold/italic, plan
+	// 089 Phase 2) on captioned media, not just plain text.
+	CaptionEntities []rawEntity `json:"caption_entities,omitempty"`
+	// SenderChat (Bot API 5.0+) is present instead of/alongside From when a
+	// message is sent "as the group" via Telegram's anonymous-admin
+	// feature — backs BlockAnonymousAdmin (plan 089 Phase 2). Only ID is
+	// ever read.
+	SenderChat *rawChat `json:"sender_chat,omitempty"`
 	// ReplyToMessage is deliberately a minimal, non-recursive struct (plan
 	// 012 §12 Phase C item 1), not *rawMessage — Telegram's own
 	// reply_to_message can itself carry a reply_to_message, and so on; a
@@ -144,6 +175,16 @@ type rawMessage struct {
 	// ViaBot is present when the message was sent through an inline bot
 	// (e.g. typing "@somebot query" and picking a result).
 	ViaBot *rawUser `json:"via_bot,omitempty"`
+	// HasMediaSpoiler (Bot API 7.0+) is true when the sender marked a
+	// photo/video/animation as a spoiler — backs BlockSpoiler (plan 089
+	// Phase 1).
+	HasMediaSpoiler bool `json:"has_media_spoiler,omitempty"`
+	// ExternalReply (Bot API 7.0+) is present when this message quotes a
+	// message from a *different* chat (e.g. a linked channel) rather than a
+	// reply_to_message within this same chat — backs BlockExternalReply
+	// (plan 089 Phase 1). Presence-only check, same shape as Dice/Venue/etc.
+	// above — no field inside it is ever read.
+	ExternalReply *json.RawMessage `json:"external_reply,omitempty"`
 }
 
 // rawReplyMessage is rawMessage.ReplyToMessage's type — see that field's
@@ -156,6 +197,13 @@ type rawReplyMessage struct {
 	Text      string            `json:"text"`
 	Caption   string            `json:"caption"`
 	Photo     []json.RawMessage `json:"photo"`
+	Video     *json.RawMessage  `json:"video"`
+	Document  *json.RawMessage  `json:"document"`
+	Sticker   *json.RawMessage  `json:"sticker"`
+	Animation *json.RawMessage  `json:"animation"`
+	Voice     *json.RawMessage  `json:"voice"`
+	Audio     *json.RawMessage  `json:"audio"`
+	VideoNote *json.RawMessage  `json:"video_note"`
 }
 
 func (m *rawMessage) isForwarded() bool {

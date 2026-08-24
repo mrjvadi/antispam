@@ -43,3 +43,35 @@ func TestPublishBestEffort_NonActionRequestValueAlsoDegradesGracefully(t *testin
 
 	h.publishBestEffort(context.Background(), "", struct{ Foo string }{"bar"})
 }
+
+func TestReplyToCommandInvocation(t *testing.T) {
+	ctx := withCommandInvocation(context.Background(), -100, 42)
+
+	for _, action := range []models.ActionType{models.ActionSendMessage, models.ActionSendPhoto} {
+		req := replyToCommandInvocation(ctx, models.ActionRequest{GroupID: -100, Action: action})
+		if req.ReplyToMessageID != 42 {
+			t.Errorf("%s ReplyToMessageID = %d, want 42", action, req.ReplyToMessageID)
+		}
+	}
+}
+
+func TestReplyToCommandInvocationPreservesExplicitAndCrossChatTargets(t *testing.T) {
+	ctx := withCommandInvocation(context.Background(), -100, 42)
+
+	explicit := replyToCommandInvocation(ctx, models.ActionRequest{
+		GroupID: -100, Action: models.ActionSendMessage, ReplyToMessageID: 7,
+	})
+	if explicit.ReplyToMessageID != 7 {
+		t.Errorf("explicit reply target = %d, want 7", explicit.ReplyToMessageID)
+	}
+
+	crossChat := replyToCommandInvocation(ctx, models.ActionRequest{GroupID: -200, Action: models.ActionSendMessage})
+	if crossChat.ReplyToMessageID != 0 {
+		t.Errorf("cross-chat reply target = %d, want 0", crossChat.ReplyToMessageID)
+	}
+
+	moderation := replyToCommandInvocation(ctx, models.ActionRequest{GroupID: -100, Action: models.ActionBan})
+	if moderation.ReplyToMessageID != 0 {
+		t.Errorf("moderation reply target = %d, want 0", moderation.ReplyToMessageID)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -18,6 +19,7 @@ import (
 
 	sharedcfg "github.com/mrjvadi/antispamV2/shared/config"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
+	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/models"
 	"github.com/mrjvadi/antispamV2/shared/mongostore"
 	"github.com/mrjvadi/antispamV2/shared/pgstore"
@@ -27,6 +29,7 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/tracer"
 
 	"github.com/mrjvadi/antispamV2/services/message-analyzer/msganalyzer/normalizer"
+	"github.com/mrjvadi/antispamV2/services/message-analyzer/msganalyzer/profanity"
 	"github.com/mrjvadi/antispamV2/services/message-analyzer/msganalyzer/rules"
 )
 
@@ -54,6 +57,11 @@ func newRegistry(longTextThreshold int) *rules.Registry {
 		rules.ZalgoRule{},
 		rules.EmojiRule{},
 		rules.MentionRule{},
+		rules.PlainTextRule{},
+		rules.NumbersRule{},
+		rules.CodeRule{},
+		rules.BoldRule{},
+		rules.ItalicRule{},
 	)
 }
 
@@ -67,15 +75,23 @@ type storeIface interface {
 }
 
 type Analyzer struct {
-	js        jetstream.JetStream
-	pub       *publisher.Publisher
-	store     storeIface
-	mongo     *mongostore.Store
-	pg        *pgstore.Store
-	settings  *groupsettings.Store
-	registry  *rules.Registry
-	cfg       sharedcfg.NATSConfig
-	profanity map[string]struct{}
+	js       jetstream.JetStream
+	pub      *publisher.Publisher
+	store    storeIface
+	mongo    *mongostore.Store
+	pg       *pgstore.Store
+	settings *groupsettings.Store
+	registry *rules.Registry
+	cfg      sharedcfg.NATSConfig
+	// profanityByLang holds one word set per embedded language file (see
+	// the profanity package's own doc comment for why these are embedded
+	// rather than left to an operator-supplied path). profanityMu guards
+	// profanityUnions, a lazily-built cache of "english ∪ this group's
+	// language" — computed once per language actually seen, not on every
+	// message, since a group's Settings.Language rarely changes.
+	profanityByLang map[string]map[string]struct{}
+	profanityMu     sync.Mutex
+	profanityUnions map[string]map[string]struct{}
 	// reviewConfidenceThreshold (phase 3K): a Violation with Confidence
 	// below this is held in the Review Queue instead of driving an
 	// automatic action — mirrors nsfw-scanner's nsfwThreshold pattern.
@@ -109,7 +125,8 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, store *redisstore.Sto
 		settings:                  settings,
 		registry:                  newRegistry(longTextThreshold),
 		cfg:                       cfg,
-		profanity:                 map[string]struct{}{},
+		profanityByLang:           profanity.Load(),
+		profanityUnions:           map[string]map[string]struct{}{},
 		crossGroupThreshold:       sharedcfg.Int("CROSS_GROUP_THRESHOLD", 3),
 		crossGroupTTL:             sharedcfg.Duration("CROSS_GROUP_TTL", 120*time.Second),
 		longTextThreshold:         longTextThreshold,
@@ -122,6 +139,9 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, store *redisstore.Sto
 		reviewConfidenceThreshold: sharedcfg.Float("REVIEW_CONFIDENCE_THRESHOLD", 0.7),
 		log:                       log,
 	}
+	// Optional supplement on top of the embedded "en" list — see
+	// profanity.go's own doc comment on why an external file is no longer
+	// the only source.
 	if path := sharedcfg.Env("PROFANITY_LIST_PATH", ""); path != "" {
 		_ = a.loadProfanity(path)
 	}
@@ -161,7 +181,7 @@ func resolveDurationSecs(p *int, def time.Duration) time.Duration {
 func (a *Analyzer) Name() string { return "message-analyzer" }
 
 func (a *Analyzer) Start(ctx context.Context) error {
-	cons, err := a.js.CreateOrUpdateConsumer(ctx, models.StreamName, jetstream.ConsumerConfig{
+	textConsumer, err := a.js.CreateOrUpdateConsumer(ctx, models.StreamName, jetstream.ConsumerConfig{
 		Name: "message-analyzer", Durable: "message-analyzer",
 		FilterSubject: models.SubjectText,
 		AckPolicy:     jetstream.AckExplicitPolicy,
@@ -174,16 +194,67 @@ func (a *Analyzer) Start(ctx context.Context) error {
 	}
 
 	a.log.Info("message-analyzer started")
-	cc, err := cons.Consume(func(msg jetstream.Msg) { a.handle(ctx, msg) })
+	textCC, err := textConsumer.Consume(func(msg jetstream.Msg) { a.handle(ctx, msg) })
 	if err != nil {
 		return fmt.Errorf("consume: %w", err)
 	}
-	defer cc.Stop()
+	defer textCC.Stop()
+
+	mediaConsumer, err := a.js.CreateOrUpdateConsumer(ctx, models.StreamName, jetstream.ConsumerConfig{
+		Name: "message-analyzer-media", Durable: "message-analyzer-media",
+		FilterSubject: models.SubjectMediaFilter,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckWait:       a.cfg.AckWait,
+		MaxDeliver:    a.cfg.MaxDeliver,
+		MaxAckPending: a.cfg.MaxAckPending,
+	})
+	if err != nil {
+		return fmt.Errorf("media consumer: %w", err)
+	}
+	mediaCC, err := mediaConsumer.Consume(func(msg jetstream.Msg) { a.handleMedia(ctx, msg) })
+	if err != nil {
+		return fmt.Errorf("consume media: %w", err)
+	}
+	defer mediaCC.Stop()
 	<-ctx.Done()
 	return nil
 }
 
+func (a *Analyzer) handleMedia(ctx context.Context, msg jetstream.Msg) {
+	start := time.Now()
+	defer func() { handleDuration.WithLabelValues("media").Observe(time.Since(start).Seconds()) }()
+
+	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
+	ctx, span := tracer.Start(ctx, "analyze-media")
+	defer span.End()
+
+	var event models.MediaEvent
+	if err := json.Unmarshal(msg.Data(), &event); err != nil {
+		_ = msg.Term()
+		return
+	}
+	settings := a.resolveSettings(ctx, event.ChatID)
+	if !settings.AntiSpamEnabled || isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || event.FileUniqueID == "" {
+		_ = msg.Ack()
+		return
+	}
+	if _, blocked := matchMediaFilter(settings, event.FileUniqueID); !blocked {
+		_ = msg.Ack()
+		return
+	}
+	del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "blocked by media filter"}
+	if err := a.pub.Publish(ctx, del.ActionSubject(), del); err != nil {
+		a.log.Warn("media filter delete publish failed — retrying source event", logger.Error(err))
+		_ = msg.Nak()
+		return
+	}
+	_ = msg.Ack()
+}
+
 func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
+	start := time.Now()
+	defer func() { handleDuration.WithLabelValues("text").Observe(time.Since(start).Seconds()) }()
+
 	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
 	ctx, span := tracer.Start(ctx, "analyze")
 	defer span.End()
@@ -206,23 +277,47 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	// Filters (phase 3I): an auto-reply isn't a punitive action, so this
-	// fires independent of exemption status and short-circuits the Rule
-	// Engine entirely.
-	if content, found := matchFilter(settings, event.Text); found {
-		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: content}
-		if err := a.pub.Publish(ctx, reply.ActionSubject(), reply); err != nil {
-			a.log.Warn("filter reply publish failed — retrying source event", logger.Error(err))
-			_ = msg.Nak()
-			return
-		}
+	// Exempt users (Rose's Approvals / DigiAnti's معاف — phase 3G) are
+	// immune to every automated Rule Engine action, including a filter
+	// match below (deleting a message is exactly the kind of automated
+	// action exemption exists to opt a trusted user out of) — checked
+	// before filters now, not after (2026-08-13 fix, see below).
+	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) {
 		_ = msg.Ack()
 		return
 	}
 
-	// Exempt users (Rose's Approvals / DigiAnti's معاف — phase 3G) are
-	// immune to every automated Rule Engine action.
-	if isExempt(settings, event.UserID) {
+	// قفل تبچی — the second enforcement point (events-manager's handleJoin
+	// is the other): a confirmed Tabchi speaking in a group that opted in
+	// is banned on the spot. Placed after the exempt/VIP gate on purpose —
+	// an explicitly trusted user outranks a shared detection verdict — and
+	// before any rule evaluation, since nothing about this message's
+	// content changes the outcome.
+	if TabchiShouldBan(ctx, a.pg, settings, event.UserID) {
+		ban := models.ActionRequest{
+			GroupID: event.ChatID, UserID: event.UserID, Action: models.ActionBan,
+			Reason: "tabchi: confirmed advertising account", RuleName: "tabchi",
+		}
+		a.publishBestEffort(ctx, ban)
+		del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "tabchi"}
+		a.publishBestEffort(ctx, del)
+		_ = msg.Ack()
+		return
+	}
+
+	// Filters (DigiAnti's کلمات فیلتر): a matched blocked word/phrase
+	// deletes the message — this used to publish an auto-reply instead
+	// (Rose's own, different "filters" concept), corrected 2026-08-13 per
+	// direct user feedback: "فیلتر یعنی وقتی اون کلمه توی متن بود حذف یا
+	// کاری بکن نه این که بیا اون رو پاسخ بده." See matchFilter's own doc
+	// comment for the full story.
+	if _, found := matchFilter(settings, event.Text); found {
+		del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "blocked by filter"}
+		if err := a.pub.Publish(ctx, del.ActionSubject(), del); err != nil {
+			a.log.Warn("filter delete publish failed — retrying source event", logger.Error(err))
+			_ = msg.Nak()
+			return
+		}
 		_ = msg.Ack()
 		return
 	}
@@ -233,35 +328,55 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	})
 
 	normalized := a.normalize(event.Text)
-	// Digit-masking (prog.md §33) folds phone-number/amount-only variants
-	// of the same spam campaign onto one fingerprint — applied on top of
-	// normalize's existing Unicode/whitespace cleanup, right before hashing.
-	masked := maskDigits(normalized)
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(masked)))
-	domainSig := domainSignature(rules.ExtractDomains(normalized))
-
-	// Plan 009 Phase B — shadow-only comparison against the new
-	// normalizer.TextViews pipeline. Metric only; the Rule Engine and
-	// cross-group duplicate detection below still consume the legacy
-	// hash/normalized values exclusively. See metrics.go's own doc
-	// comment for the cardinality reasoning.
-	shadowHash := fmt.Sprintf("%x", sha256.Sum256([]byte(normalizer.Build(event.Text).DigitMasked)))
-	observeShadowFingerprint(shadowHash == hash)
-
-	// Publish hashed event for cross-spam engine — SimHash and the domain
-	// signature are additional fingerprint dimensions (prog.md §33), not a
-	// replacement for the exact hash above.
-	if err := a.pub.Publish(ctx, models.SubjectHashed, models.HashedEvent{
-		UserID: event.UserID, GroupID: event.ChatID,
-		MessageID:       event.MessageID,
-		Hash:            hash,
-		Date:            event.Date,
-		SimHash:         simHashHex(masked),
-		DomainSignature: domainSig,
-	}); err != nil {
-		a.log.Warn("hashed event publish failed — retrying source event", logger.Error(err))
-		_ = msg.Nak()
+	// Dispatcher emits a metadata-only TextEvent for non-text forwarded
+	// messages so ForwardedRule can enforce the same policy for photos,
+	// videos, stickers, files, polls, etc. Do not feed an empty body into
+	// hashing/flood/duplicate/cross-group tracking: every such message would
+	// otherwise share SHA-256("") and create false spam correlations.
+	if normalized == "" && !event.IsForwarded && !event.IsInlineBot {
+		_ = msg.Ack()
 		return
+	}
+
+	var hash, domainSig string
+	if normalized != "" {
+		// Digit-masking (prog.md §33) folds phone-number/amount-only variants
+		// of the same spam campaign onto one fingerprint — applied on top of
+		// normalize's existing Unicode/whitespace cleanup, right before hashing.
+		masked := maskDigits(normalized)
+		hash = fmt.Sprintf("%x", sha256.Sum256([]byte(masked)))
+		domains := rules.ExtractDomains(normalized)
+		domainSig = domainSignature(domains)
+
+		// Remember what this message looked like, so that if an admin
+		// later moderates this user by hand there is something to learn
+		// the pattern FROM (prog.md §32.4). Derived features only, short
+		// TTL — see recentfeatures.go.
+		a.pushRecentFeatures(ctx, event, domains)
+
+		// Plan 009 Phase B — shadow-only comparison against the new
+		// normalizer.TextViews pipeline. Metric only; the Rule Engine and
+		// cross-group duplicate detection below still consume the legacy
+		// hash/normalized values exclusively. See metrics.go's own doc
+		// comment for the cardinality reasoning.
+		shadowHash := fmt.Sprintf("%x", sha256.Sum256([]byte(normalizer.Build(event.Text).DigitMasked)))
+		observeShadowFingerprint(shadowHash == hash)
+
+		// Publish hashed event for cross-spam engine — SimHash and the domain
+		// signature are additional fingerprint dimensions (prog.md §33), not a
+		// replacement for the exact hash above.
+		if err := a.pub.Publish(ctx, models.SubjectHashed, models.HashedEvent{
+			UserID: event.UserID, GroupID: event.ChatID,
+			MessageID:       event.MessageID,
+			Hash:            hash,
+			Date:            event.Date,
+			SimHash:         simHashHex(masked),
+			DomainSignature: domainSig,
+		}); err != nil {
+			a.log.Warn("hashed event publish failed — retrying source event", logger.Error(err))
+			_ = msg.Nak()
+			return
+		}
 	}
 
 	pctx := a.buildPipelineContext(ctx, event, normalized, hash, domainSig, settings)
@@ -279,6 +394,13 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 		})
 	}
 
+	// Tabchi (تبچی) detection — pure observation, never an action from
+	// here. Runs before the action-building below on purpose: recording
+	// evidence must not depend on whether this message also produced an
+	// enforceable violation (CrossGroupRule, the strongest Tabchi signal,
+	// deliberately produces none at all any more).
+	a.recordTabchiEvidence(ctx, event, settings, violations)
+
 	// Quarantine / Review Queue (phase 3K, prog.md §45): a violation whose
 	// rule scored it below reviewConfidenceThreshold is held for admin
 	// approval instead of driving an automatic action. Unscored violations
@@ -290,7 +412,7 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 		a.enqueueReview(ctx, event, reviewViolations)
 	}
 
-	actions := models.BuildActionsFromViolations(event, autoViolations, settings.Policies)
+	actions := models.BuildActionsFromViolations(locale.Lang(settings.Language), event, autoViolations, settings.Policies)
 	if pctx.DryRun {
 		// Simulation (prog.md §42): every Rule already ran normally above —
 		// only the side effect changes. No Telegram action executes; what
@@ -304,6 +426,29 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 				logger.String("action", string(action.Action)),
 				safeobs.SafeString("reason", action.Reason),
 			)
+			// Found 2026-08-18: a plain log line is the wrong record for a
+			// real trial deployment to rely on — not queryable, doesn't
+			// survive log rotation, can't be filtered/counted by group or
+			// rule. Write the same durable, queryable record a real action
+			// gets (audit_log, action-worker's own WriteAuditLog shape),
+			// marked via TelegramAPIResult="dry_run" — no schema change,
+			// that column is otherwise only ever "ok" or an error string.
+			if a.pg != nil {
+				if err := a.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+					GroupID:           action.GroupID,
+					TargetID:          action.UserID,
+					Action:            string(action.Action),
+					Reason:            action.Reason,
+					RuleName:          action.RuleName,
+					RuleVersion:       action.RuleVersion,
+					Confidence:        action.Confidence,
+					TelegramAPIResult: "dry_run",
+					TraceID:           tracer.TraceIDFromContext(ctx),
+					Metadata:          map[string]any{"message_id": action.MessageID},
+				}); err != nil {
+					a.log.Warn("dry run audit log write failed", logger.Error(err))
+				}
+			}
 		}
 	} else {
 		for _, action := range actions {
@@ -393,9 +538,16 @@ func (a *Analyzer) buildPipelineContext(ctx context.Context, event models.TextEv
 		FloodMax:                resolveIntPtr(settings.FloodMaxMsgs, a.floodMax),
 		CrossGroupThreshold:     a.crossGroupThreshold,
 		MaxTextLength:           resolveIntPtr(settings.MaxTextLength, 0),
-		Profanity:               a.profanity,
+		Profanity:               a.profanityFor(settings.Language),
 		DryRun:                  settings.DryRunEnabled,
 		ShadowNormalizerVersion: normalizer.Version,
+	}
+	// Metadata-only events exist to run structural rules (forwarded/inline),
+	// not text-frequency rules. Returning here prevents empty content from
+	// incrementing flood counters or being recorded as one universal empty
+	// duplicate/cross-group fingerprint.
+	if normalized == "" {
+		return pctx
 	}
 
 	if settings.BlockDuplicateMsg {
@@ -454,20 +606,61 @@ func mergeUnique(a, b []string) []string {
 	return a
 }
 
+// loadProfanity merges an operator-supplied supplementary word list into
+// the embedded "en" set — see profanity.go's own doc comment for why the
+// embedded lists are the primary source now, not this file path.
 func (a *Analyzer) loadProfanity(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	if a.profanityByLang == nil {
+		a.profanityByLang = map[string]map[string]struct{}{}
+	}
+	if a.profanityByLang["en"] == nil {
+		a.profanityByLang["en"] = map[string]struct{}{}
+	}
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		w := strings.TrimSpace(strings.ToLower(sc.Text()))
 		if w != "" && !strings.HasPrefix(w, "#") {
-			a.profanity[w] = struct{}{}
+			a.profanityByLang["en"][w] = struct{}{}
 		}
 	}
 	return sc.Err()
+}
+
+// profanityFor returns the word set to check a message against: English
+// (always active) unioned with lang's own list, if this project has one —
+// built per direct user request ("سیستم برای کلمات رکیک... بستگی به اون
+// زبان که انتخاب شد + انگلیسی عمل کنه", 2026-08-13). Computed once per
+// distinct language actually seen and cached — a group's Settings.Language
+// essentially never changes between messages, so rebuilding this union on
+// every single message would be pure waste.
+func (a *Analyzer) profanityFor(lang string) map[string]struct{} {
+	if lang == "" {
+		lang = "en"
+	}
+	a.profanityMu.Lock()
+	defer a.profanityMu.Unlock()
+	if a.profanityUnions == nil {
+		a.profanityUnions = map[string]map[string]struct{}{}
+	}
+	if set, ok := a.profanityUnions[lang]; ok {
+		return set
+	}
+	union := map[string]struct{}{}
+	for w := range a.profanityByLang["en"] {
+		union[w] = struct{}{}
+	}
+	if lang != "en" {
+		for w := range a.profanityByLang[lang] {
+			union[w] = struct{}{}
+		}
+	}
+	a.profanityUnions[lang] = union
+	return union
 }
 
 // normalizeUnicode applies basic Unicode normalization without external deps.
@@ -512,36 +705,41 @@ func (a *Analyzer) Analyze(ctx context.Context, event models.TextEvent) (*Analys
 // DryRunEnabled) without a real groupsettings.Store, the same way
 // NewWithStore lets them replace the Redis-backed store.
 func (a *Analyzer) AnalyzeWithSettings(ctx context.Context, event models.TextEvent, settings groupsettings.Settings) (*AnalysisResult, error) {
-	// Filters (phase 3I) fire independent of exemption/spam status — an
-	// auto-reply isn't a punitive action — and short-circuit the Rule
-	// Engine entirely, same as exemption below.
-	if content, found := matchFilter(settings, event.Text); found {
-		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: content}
-		return &AnalysisResult{Actions: []models.ActionRequest{reply}}, nil
+	// Exempt users (Rose's Approvals / DigiAnti's معاف — phase 3G) are
+	// immune to every automated Rule Engine action, including a filter
+	// match below; short-circuit before any rule runs, same shape as the
+	// normalized=="" early return below. Checked before filters now, not
+	// after (2026-08-13 fix, see handle()'s own matching comment).
+	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) {
+		return &AnalysisResult{}, nil
 	}
 
-	// Exempt users (Rose's Approvals / DigiAnti's معاف — phase 3G) are
-	// immune to every automated Rule Engine action; short-circuit before
-	// any rule runs, same shape as the normalized=="" early return below.
-	if isExempt(settings, event.UserID) {
-		return &AnalysisResult{}, nil
+	// Filters (DigiAnti's کلمات فیلتر) — a matched blocked word/phrase
+	// deletes the message, corrected 2026-08-13 from the original
+	// auto-reply design (see matchFilter's own doc comment).
+	if _, found := matchFilter(settings, event.Text); found {
+		del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "blocked by filter"}
+		return &AnalysisResult{Actions: []models.ActionRequest{del}}, nil
 	}
 
 	normalized := a.normalize(event.Text)
-	if normalized == "" {
+	if normalized == "" && !event.IsForwarded && !event.IsInlineBot {
 		return &AnalysisResult{}, nil
 	}
 
-	masked := maskDigits(normalized)
-	h := sha256.Sum256([]byte(masked))
-	hash := fmt.Sprintf("%x", h)
-	domainSig := domainSignature(rules.ExtractDomains(normalized))
+	var hash, domainSig string
+	if normalized != "" {
+		masked := maskDigits(normalized)
+		h := sha256.Sum256([]byte(masked))
+		hash = fmt.Sprintf("%x", h)
+		domainSig = domainSignature(rules.ExtractDomains(normalized))
+	}
 
 	pctx := a.buildPipelineContext(ctx, event, normalized, hash, domainSig, settings)
 	res := a.registry.Run(ctx, pctx)
 
 	result := &AnalysisResult{Hash: hash, Violations: res.Violations, DryRun: pctx.DryRun}
-	result.Actions = models.BuildActionsFromViolations(event, result.Violations, settings.Policies)
+	result.Actions = models.BuildActionsFromViolations(locale.Lang(settings.Language), event, result.Violations, settings.Policies)
 	return result, nil
 }
 
@@ -551,7 +749,8 @@ func NewWithStore(store storeIface) *Analyzer {
 	return &Analyzer{
 		store:                     store,
 		registry:                  newRegistry(longTextThreshold),
-		profanity:                 map[string]struct{}{},
+		profanityByLang:           profanity.Load(),
+		profanityUnions:           map[string]map[string]struct{}{},
 		crossGroupThreshold:       3,
 		crossGroupTTL:             120 * time.Second,
 		longTextThreshold:         longTextThreshold,
@@ -586,7 +785,8 @@ func NewWithConfig(
 		settings:                  settings,
 		registry:                  newRegistry(acfg.LongTextThreshold),
 		cfg:                       cfg,
-		profanity:                 map[string]struct{}{},
+		profanityByLang:           profanity.Load(),
+		profanityUnions:           map[string]map[string]struct{}{},
 		crossGroupThreshold:       acfg.CrossGroupThreshold,
 		crossGroupTTL:             acfg.CrossGroupTTL,
 		longTextThreshold:         acfg.LongTextThreshold,

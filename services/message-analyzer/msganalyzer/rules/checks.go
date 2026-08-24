@@ -3,8 +3,10 @@ package rules
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -34,7 +36,7 @@ func (r LongTextRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleRe
 		limit = pctx.MaxTextLength
 	}
 	if len([]rune(pctx.Normalized)) > limit {
-		return RuleResult{Violations: []models.Violation{{Type: models.ViolationLongText, Detail: "text too long", Severity: 1}}}, nil
+		return RuleResult{Violations: []models.Violation{{Type: models.ViolationLongText, Detail: "text too long", Severity: 1, PolicyKey: "content.long_text"}}}, nil
 	}
 	return RuleResult{}, nil
 }
@@ -58,9 +60,27 @@ func (r LinkRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult
 	if count == 0 {
 		count = len(linkRe.FindAllString(pctx.Normalized, -1))
 	}
-	if count > pctx.MaxLinks {
+	// Per-topic override (2026-08-18, explicit user request — e.g. a
+	// group where every topic blocks links except one dedicated promotion
+	// topic). /panel's "link" toggle is itself bool-shaped even though the
+	// underlying field is a threshold (MaxLinksAllowed == 0 means "block
+	// every link"), so EffectiveLock's bool semantics fit directly: an
+	// override reversing the group's own stance either forces every link
+	// blocked in this topic, or lifts the limit entirely for it, rather
+	// than landing on some arbitrary in-between count neither admin asked
+	// for.
+	maxLinks := pctx.MaxLinks
+	groupBlocksAllLinks := pctx.Settings.MaxLinksAllowed != nil && *pctx.Settings.MaxLinksAllowed == 0
+	topicBlocksAllLinks := pctx.Settings.EffectiveLock(pctx.Event.MessageThreadID, "link", groupBlocksAllLinks)
+	switch {
+	case topicBlocksAllLinks && !groupBlocksAllLinks:
+		maxLinks = 0
+	case !topicBlocksAllLinks && groupBlocksAllLinks:
+		maxLinks = math.MaxInt32
+	}
+	if count > maxLinks {
 		domains := ExtractDomains(pctx.Normalized)
-		return RuleResult{Violations: []models.Violation{{Type: models.ViolationLink, Detail: strings.Join(domains, ","), Severity: 2}}}, nil
+		return RuleResult{Violations: []models.Violation{{Type: models.ViolationLink, Detail: strings.Join(domains, ","), Severity: 2, PolicyKey: "content.link"}}}, nil
 	}
 	return RuleResult{}, nil
 }
@@ -102,7 +122,7 @@ func (r HashtagRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleRes
 	}
 	if count > pctx.MaxHashtags {
 		return RuleResult{Violations: []models.Violation{{
-			Type: models.ViolationHashtag, Detail: fmt.Sprintf("%d tags/hashtags", count), Severity: 1,
+			Type: models.ViolationHashtag, Detail: fmt.Sprintf("%d tags/hashtags", count), Severity: 1, PolicyKey: "content.hashtag",
 		}}}, nil
 	}
 	return RuleResult{}, nil
@@ -114,12 +134,25 @@ func (r HashtagRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleRes
 
 type ForwardedRule struct{}
 
-func (r ForwardedRule) Name() string                       { return "forwarded" }
-func (r ForwardedRule) Version() string                    { return "v1" }
-func (r ForwardedRule) Priority() int                      { return 30 }
-func (r ForwardedRule) Applies(pctx *PipelineContext) bool { return pctx.Settings.BlockForwarded }
+func (r ForwardedRule) Name() string    { return "forwarded" }
+func (r ForwardedRule) Version() string { return "v1" }
+func (r ForwardedRule) Priority() int   { return 30 }
+
+// Applies also honors a per-topic override (2026-08-18, explicit user
+// request — e.g. a group where every topic blocks forwards except one
+// dedicated promotion topic) — see groupsettings.Settings.EffectiveLock.
+func (r ForwardedRule) Applies(pctx *PipelineContext) bool {
+	return pctx.Settings.EffectiveLock(pctx.Event.MessageThreadID, "fwd", pctx.Settings.BlockForwarded)
+}
 
 func (r ForwardedRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
+	// AllowedForwardSources (plan 089 Phase 2, فوروارد مجاز): a
+	// channel-origin forward from a whitelisted source passes through
+	// untouched, same short-circuit shape as an exempt user.
+	if pctx.Event.IsForwarded && pctx.Event.ForwardSource != "" &&
+		slices.Contains(pctx.Settings.AllowedForwardSources, pctx.Event.ForwardSource) {
+		return RuleResult{}, nil
+	}
 	if pctx.Event.IsForwarded {
 		return RuleResult{Violations: []models.Violation{{Type: models.ViolationForwarded, Detail: "forwarded message", Severity: 1, PolicyKey: "forward.any"}}}, nil
 	}
@@ -146,10 +179,18 @@ func (r InlineBotRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleR
 
 type ProfanityRule struct{}
 
-func (r ProfanityRule) Name() string                       { return "profanity" }
-func (r ProfanityRule) Version() string                    { return "v1" }
-func (r ProfanityRule) Priority() int                      { return 30 }
-func (r ProfanityRule) Applies(pctx *PipelineContext) bool { return len(pctx.Profanity) > 0 }
+func (r ProfanityRule) Name() string    { return "profanity" }
+func (r ProfanityRule) Version() string { return "v1" }
+func (r ProfanityRule) Priority() int   { return 30 }
+
+// Applies gated on Settings.BlockProfanity too, not just a loaded word list
+// (plan 089 Phase 0, found 2026-08-16): this rule ran unconditionally
+// whenever the embedded word lists loaded — which is always, since plan 088
+// — with no groupsettings field and no /panel toggle, so an admin could
+// never see it was on or turn it off.
+func (r ProfanityRule) Applies(pctx *PipelineContext) bool {
+	return pctx.Settings.ProfanityEnabled() && len(pctx.Profanity) > 0
+}
 
 func (r ProfanityRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
 	words := strings.FieldsFunc(pctx.Normalized, func(rn rune) bool { return !unicode.IsLetter(rn) && !unicode.IsDigit(rn) })
@@ -164,7 +205,7 @@ func (r ProfanityRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleR
 		}
 	}
 	if len(found) > 0 {
-		return RuleResult{Violations: []models.Violation{{Type: models.ViolationProfanity, Detail: strings.Join(found, ","), Severity: 1}}}, nil
+		return RuleResult{Violations: []models.Violation{{PolicyKey: "content.profanity", Type: models.ViolationProfanity, Detail: strings.Join(found, ","), Severity: 1}}}, nil
 	}
 	return RuleResult{}, nil
 }
@@ -182,20 +223,42 @@ func (r FloodRule) Applies(*PipelineContext) bool { return true }
 
 func (r FloodRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
 	if pctx.FloodCount > int64(pctx.FloodMax) {
-		return RuleResult{Violations: []models.Violation{{Type: models.ViolationFlood, Detail: fmt.Sprintf("%d msgs", pctx.FloodCount), Severity: 2}}}, nil
+		return RuleResult{Violations: []models.Violation{{PolicyKey: "content.flood", Type: models.ViolationFlood, Detail: fmt.Sprintf("%d msgs", pctx.FloodCount), Severity: 2}}}, nil
 	}
 	return RuleResult{}, nil
 }
 
 // ── CrossGroupRule ─────────────────────────────────────────────────────────
-// Highest priority (runs first): a hit here already resolves to the
-// strongest possible action (global ban), so it's marked Definitive to
-// short-circuit lower-value cosmetic rules (prog.md §16's own example).
+// DETECTION ONLY — this rule deliberately takes no action of its own.
+//
+// Until 2026-08-18 it returned Severity 3 (which BuildActionsFromViolations
+// maps to an unconditional ActionGlobalBan across every group the bot
+// serves) plus Definitive:true. That was wrong in both directions, and the
+// user's own diagnosis is the clearest statement of why: "این فقط ی سیستم
+// تشخیص هست... مثلا ی کاربر میاد داخل چندتا گروه ی تبلیغ رو میفرسته ولی
+// چت های مفید هم داره شاید میخواد ی چیزی رو اطلاع رسانی کنه ولی ی کاربر
+// فقط تبلیغات میفرسته". The same text appearing in N groups is a fact
+// about a message, not a verdict about a person — a member announcing
+// something across the groups they belong to is indistinguishable here
+// from an advertising bot, and only the ratio of ads to ordinary
+// conversation separates them. That judgement now lives in the Tabchi
+// detector (shared/pgstore/tabchi.go), which consumes this rule's
+// violation as one input among several and is itself still only
+// observation: enforcement requires a group to opt in via
+// Settings.BlockTabchi.
+//
+// Severity 0 is what makes this inert: BuildActionsFromViolations scans
+// for the strongest violation with a strict `v.Severity > maxSev` starting
+// at 0, so a Severity-0 violation never becomes "worst" and produces no
+// ActionRequest at all. The violation is still returned, so it is still
+// archived as evidence and still emitted as a BehaviorSignalEvent — the
+// detection half is fully intact. Definitive is likewise dropped: a rule
+// that no longer decides anything must not suppress the rules that do.
 
 type CrossGroupRule struct{}
 
 func (r CrossGroupRule) Name() string                       { return "cross_group_spam" }
-func (r CrossGroupRule) Version() string                    { return "v1" }
+func (r CrossGroupRule) Version() string                    { return "v2" }
 func (r CrossGroupRule) Priority() int                      { return 10 }
 func (r CrossGroupRule) Applies(pctx *PipelineContext) bool { return pctx.Settings.CrossGroupEnabled }
 
@@ -205,9 +268,8 @@ func (r CrossGroupRule) Evaluate(_ context.Context, pctx *PipelineContext) (Rule
 			Violations: []models.Violation{{
 				Type:     models.ViolationCrossGroup,
 				Detail:   fmt.Sprintf("%d groups: %v", pctx.CrossGroupCount, pctx.CrossGroupGroups),
-				Severity: 3,
+				Severity: 0, // observation only — see this rule's own doc comment
 			}},
-			Definitive: true,
 		}, nil
 	}
 	return RuleResult{}, nil

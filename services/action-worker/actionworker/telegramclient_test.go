@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/telegramspec"
 )
@@ -85,7 +86,7 @@ func TestAllChatPermissionFlags_MatchesVendoredSpec(t *testing.T) {
 func TestRestrictUser_SendsAll16PermissionFlags(t *testing.T) {
 	c, captured := telegramClientTestServer(t)
 
-	if err := c.restrictUser(t.Context(), -100123, 456, 0, false); err != nil {
+	if err := c.restrictUser(t.Context(), -100123, 456, 0, false, nil); err != nil {
 		t.Fatalf("restrictUser: %v", err)
 	}
 
@@ -118,7 +119,7 @@ func TestRestrictUser_SendsAll16PermissionFlags(t *testing.T) {
 func TestRestrictUser_MuteSetsEveryFlagFalse(t *testing.T) {
 	c, captured := telegramClientTestServer(t)
 
-	if err := c.restrictUser(t.Context(), -100123, 456, 0, false /* unmute=false, i.e. mute */); err != nil {
+	if err := c.restrictUser(t.Context(), -100123, 456, 0, false /* unmute=false, i.e. mute */, nil); err != nil {
 		t.Fatalf("restrictUser: %v", err)
 	}
 
@@ -136,7 +137,7 @@ func TestRestrictUser_MuteSetsEveryFlagFalse(t *testing.T) {
 func TestRestrictUser_UnmuteSetsEveryFlagTrue(t *testing.T) {
 	c, captured := telegramClientTestServer(t)
 
-	if err := c.restrictUser(t.Context(), -100123, 456, 0, true /* unmute */); err != nil {
+	if err := c.restrictUser(t.Context(), -100123, 456, 0, true /* unmute */, nil); err != nil {
 		t.Fatalf("restrictUser: %v", err)
 	}
 
@@ -151,10 +152,42 @@ func TestRestrictUser_UnmuteSetsEveryFlagTrue(t *testing.T) {
 	}
 }
 
+// TestRestrictUser_UnmuteWithRestoreUsesGroupsOwnDefaults guards a real bug
+// found 2026-08-15: unmuting a user used to always set every one of
+// Telegram's 16 ChatPermissions flags to true, discarding whatever
+// restrictive defaults the group actually configured (e.g. can_pin_messages
+// off). When a captured groupsettings.ChatPermissionsSnapshot is available,
+// restrictUser must send exactly those flags instead of the all-true
+// fallback.
+func TestRestrictUser_UnmuteWithRestoreUsesGroupsOwnDefaults(t *testing.T) {
+	c, captured := telegramClientTestServer(t)
+
+	restore := &groupsettings.ChatPermissionsSnapshot{
+		CanSendMessages: true,
+		CanSendPhotos:   true,
+		// Every other flag left at its zero value (false) — a plausible
+		// real-world restrictive group default.
+	}
+	if err := c.restrictUser(t.Context(), -100123, 456, 0, true, restore); err != nil {
+		t.Fatalf("restrictUser: %v", err)
+	}
+
+	var perms map[string]bool
+	if err := json.Unmarshal([]byte(captured.Get("permissions")), &perms); err != nil {
+		t.Fatalf("permissions is not valid JSON: %v", err)
+	}
+	if !perms["can_send_messages"] || !perms["can_send_photos"] {
+		t.Errorf("expected can_send_messages and can_send_photos true, got %+v", perms)
+	}
+	if perms["can_pin_messages"] || perms["can_change_info"] {
+		t.Errorf("expected the group's own (false) defaults to be preserved, not overridden to true: %+v", perms)
+	}
+}
+
 func TestRestrictUser_SendsUseIndependentChatPermissions(t *testing.T) {
 	c, captured := telegramClientTestServer(t)
 
-	if err := c.restrictUser(t.Context(), -100123, 456, 0, false); err != nil {
+	if err := c.restrictUser(t.Context(), -100123, 456, 0, false, nil); err != nil {
 		t.Fatalf("restrictUser: %v", err)
 	}
 
@@ -279,17 +312,31 @@ func TestSendMessageWithOptions(t *testing.T) {
 	})
 }
 
+func TestSendPhotoResultUsesModernReplyParameters(t *testing.T) {
+	c, captured := telegramClientTestServer(t)
+
+	if _, err := c.sendPhotoResult(t.Context(), -100123, "photo-id", "caption", "", 42); err != nil {
+		t.Fatalf("sendPhotoResult: %v", err)
+	}
+	if got := captured.Get("reply_parameters"); got != `{"message_id":42}` {
+		t.Errorf("reply_parameters = %q, want %q", got, `{"message_id":42}`)
+	}
+	if captured.Has("reply_to_message_id") {
+		t.Error("legacy reply_to_message_id must not be sent")
+	}
+}
+
 func TestRestrictUser_UntilDateOnlyWhenPositive(t *testing.T) {
 	c, captured := telegramClientTestServer(t)
 
-	if err := c.restrictUser(t.Context(), -100123, 456, 0, false); err != nil {
+	if err := c.restrictUser(t.Context(), -100123, 456, 0, false, nil); err != nil {
 		t.Fatalf("restrictUser: %v", err)
 	}
 	if captured.Has("until_date") {
 		t.Error("until_date must be omitted for a permanent mute (untilDate=0)")
 	}
 
-	if err := c.restrictUser(t.Context(), -100123, 456, 1700000000, false); err != nil {
+	if err := c.restrictUser(t.Context(), -100123, 456, 1700000000, false, nil); err != nil {
 		t.Fatalf("restrictUser: %v", err)
 	}
 	if got := captured.Get("until_date"); got != "1700000000" {

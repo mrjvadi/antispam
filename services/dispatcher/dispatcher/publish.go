@@ -2,8 +2,10 @@ package dispatcher
 
 import (
 	"context"
+	"strings"
 
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
+	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
 
@@ -92,6 +94,22 @@ func (d *Dispatcher) publishDelete(ctx context.Context, chatID, messageID int64)
 	return d.pub.Publish(ctx, req.ActionSubject(), req)
 }
 
+// publishDelayedDelete schedules a not-locked message for deletion after
+// delaySeconds (plan 089 Phase 2, رسانه موقت/TempMediaSecs) — reuses
+// ActionRequest.DeleteAfterSeconds, the same delay-not-immediate mechanism
+// action-worker's scheduleMessageDelete already implements for the bot's
+// own sends, applied here to a user's own media instead.
+func (d *Dispatcher) publishDelayedDelete(ctx context.Context, chatID, messageID int64, delaySeconds int) error {
+	req := models.ActionRequest{
+		GroupID:            chatID,
+		MessageID:          messageID,
+		Action:             models.ActionDelete,
+		DeleteAfterSeconds: delaySeconds,
+		Reason:             "temporary media",
+	}
+	return d.pub.Publish(ctx, req.ActionSubject(), req)
+}
+
 // publishPolicyOrDelete is plan 019 Phase B's first wiring (plan 032):
 // every structural lock used to always call publishDelete unconditionally
 // — this checks whether the group has configured a PolicySpec for
@@ -109,8 +127,8 @@ func (d *Dispatcher) publishDelete(ctx context.Context, chatID, messageID int64)
 // Settings.Policies yet), this function is behavior-identical to
 // publishDelete for every group that exists today — proven by test, not
 // just argued.
-func (d *Dispatcher) publishPolicyOrDelete(ctx context.Context, chatID, userID, messageID int64, policyKey models.PolicyKey, policies map[models.PolicyKey]models.PolicySpec) error {
-	for _, action := range policyOrDeleteActions(chatID, userID, messageID, policyKey, policies) {
+func (d *Dispatcher) publishPolicyOrDelete(ctx context.Context, chatID, userID, messageID int64, policyKey models.PolicyKey, policies map[models.PolicyKey]models.PolicySpec, lang locale.Lang) error {
+	for _, action := range policyOrDeleteActions(chatID, userID, messageID, policyKey, policies, lang) {
 		if err := d.pub.Publish(ctx, action.ActionSubject(), action); err != nil {
 			return err
 		}
@@ -126,7 +144,7 @@ func (d *Dispatcher) publishPolicyOrDelete(ctx context.Context, chatID, userID, 
 // preservation guarantee plan 032 exists to prove); otherwise, whatever
 // BuildActionsFromViolations' already-tested policy branch (plan 026)
 // builds from a single synthetic Violation carrying policyKey.
-func policyOrDeleteActions(chatID, userID, messageID int64, policyKey models.PolicyKey, policies map[models.PolicyKey]models.PolicySpec) []models.ActionRequest {
+func policyOrDeleteActions(chatID, userID, messageID int64, policyKey models.PolicyKey, policies map[models.PolicyKey]models.PolicySpec, lang locale.Lang) []models.ActionRequest {
 	spec, configured := policies[policyKey]
 	if !configured || !spec.Enabled {
 		return []models.ActionRequest{{
@@ -143,7 +161,7 @@ func policyOrDeleteActions(chatID, userID, messageID int64, policyKey models.Pol
 	// not the severity ladder, is what actually runs); 1 is the lowest
 	// real severity this codebase uses elsewhere.
 	v := models.Violation{Type: models.ViolationType(policyKey), Detail: "blocked by group lock", Severity: 1, PolicyKey: policyKey}
-	return models.BuildActionsFromViolations(event, []models.Violation{v}, policies)
+	return models.BuildActionsFromViolations(lang, event, []models.Violation{v}, policies)
 }
 
 // mediaTypeToPolicyKey mirrors structuralMediaLocked's own type switch —
@@ -163,6 +181,8 @@ func mediaTypeToPolicyKey(mediaType string) models.PolicyKey {
 		return "media.gif"
 	case "sticker":
 		return "media.sticker"
+	case "animated_sticker":
+		return "media.animated_sticker"
 	case "voice":
 		return "media.voice"
 	case "audio":
@@ -175,6 +195,29 @@ func mediaTypeToPolicyKey(mediaType string) models.PolicyKey {
 
 // groupSettings fetches a group's settings snapshot, nil-safe for callers
 // (tests, mainly) that construct a Dispatcher with no groupsettings.Store.
+// isRegisteredBot reports whether botID is one of groupID's own registered
+// Action Bots (plan 089 Phase 2, backs BlockGuestBot/ربات مهمان) — distinct
+// from BlockUnknownBots, which only ever gates a bot *joining*, not an
+// already-member bot's ongoing messages. false on any lookup failure or
+// when d.pg is unset (fail closed is wrong here — a Postgres hiccup must
+// never start deleting a legitimate Action Bot's own messages, e.g. its
+// /panel responses).
+func (d *Dispatcher) isRegisteredBot(ctx context.Context, groupID, botID int64) bool {
+	if d.pg == nil {
+		return true
+	}
+	perms, err := d.pg.GetBotGroupPermissions(ctx, groupID)
+	if err != nil {
+		return true
+	}
+	for _, p := range perms {
+		if p.BotID == botID {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Dispatcher) groupSettings(ctx context.Context, groupID int64) (groupsettings.Settings, bool) {
 	if d.settings == nil {
 		return groupsettings.Settings{}, false
@@ -184,6 +227,34 @@ func (d *Dispatcher) groupSettings(ctx context.Context, groupID int64) (groupset
 		return groupsettings.Settings{}, false
 	}
 	return snap.Settings, true
+}
+
+// commandLanguages returns the only global trigger languages accepted in a
+// group: English is the stable fallback/API language, plus that group's chosen
+// output language. Empty/unconfigured groups remain Persian-first; persisted
+// language values are validated by /setlanguage against the live locale set.
+func (d *Dispatcher) commandLanguages(ctx context.Context, groupID int64) []string {
+	lang := "fa"
+	if settings, ok := d.groupSettings(ctx, groupID); ok {
+		if configured := normalizeCommandLanguage(settings.Language); configured != "" {
+			lang = configured
+		}
+	}
+	if lang == "en" {
+		return []string{"en"}
+	}
+	return []string{"en", lang}
+}
+
+func normalizeCommandLanguage(lang string) string {
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if base, _, ok := strings.Cut(lang, "-"); ok {
+		return base
+	}
+	if base, _, ok := strings.Cut(lang, "_"); ok {
+		return base
+	}
+	return lang
 }
 
 func (d *Dispatcher) publishProfileScan(ctx context.Context, u rawUser) error {
@@ -197,15 +268,21 @@ func (d *Dispatcher) publishProfileScan(ctx context.Context, u rawUser) error {
 
 func (d *Dispatcher) publishMedia(ctx context.Context, updateID int64, m *rawMessage, mediaType string) error {
 	fileID := extractFileID(m, mediaType)
-	return d.pub.Publish(ctx, models.SubjectMedia, models.MediaEvent{
-		UpdateID:    updateID,
-		MessageID:   m.MessageID,
-		ChatID:      m.Chat.ID,
-		UserID:      m.From.ID,
-		FileID:      fileID,
-		MediaType:   mediaType,
-		Date:        m.Date,
-		IsForwarded: m.isForwarded(),
-		IsInlineBot: m.isInlineBot(),
-	})
+	fileUniqueID := extractFileUniqueID(m, mediaType)
+	event := models.MediaEvent{
+		UpdateID:     updateID,
+		MessageID:    m.MessageID,
+		ChatID:       m.Chat.ID,
+		UserID:       m.From.ID,
+		FileID:       fileID,
+		FileUniqueID: fileUniqueID,
+		MediaType:    mediaType,
+		Date:         m.Date,
+		IsForwarded:  m.isForwarded(),
+		IsInlineBot:  m.isInlineBot(),
+	}
+	if err := d.pub.Publish(ctx, models.SubjectMedia, event); err != nil {
+		return err
+	}
+	return d.pub.Publish(ctx, models.SubjectMediaFilter, event)
 }

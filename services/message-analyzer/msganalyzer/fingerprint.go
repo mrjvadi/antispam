@@ -39,7 +39,7 @@ func simHash64(text string) uint64 {
 		h := fnv.New64a()
 		_, _ = h.Write([]byte(tok))
 		v := h.Sum64()
-		for i := 0; i < 64; i++ {
+		for i := range 64 {
 			if v&(1<<uint(i)) != 0 {
 				votes[i]++
 			} else {
@@ -49,7 +49,7 @@ func simHash64(text string) uint64 {
 	}
 
 	var out uint64
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		if votes[i] > 0 {
 			out |= 1 << uint(i)
 		}

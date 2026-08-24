@@ -3,10 +3,10 @@ package cmdhandler
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -26,7 +26,7 @@ func parseNewLinkArgs(args string) (name string, expireDate int64, memberLimit i
 		case lower == "jr" || lower == "joinrequest":
 			joinRequest = true
 		case strings.HasPrefix(lower, "limit="):
-			if n, err := strconv.Atoi(lower[len("limit="):]); err == nil && n > 0 {
+			if n, err := commands.Atoi(lower[len("limit="):]); err == nil && n > 0 {
 				memberLimit = n
 			}
 		case strings.HasPrefix(lower, "expire="):
@@ -105,7 +105,7 @@ func (h *Handler) handleInviteLinksCommand(ctx context.Context, event models.Com
 			if name == "" {
 				name = locale.T(lang, "cmd.invitelinks_unnamed")
 			}
-			lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.invitelinks_line"), e.ID, name, e.JoinCount, status))
+			lines = append(lines, locale.TSafeHTML(lang, "cmd.invitelinks_line", e.ID, name, e.JoinCount, status))
 		}
 		body = strings.Join(lines, "\n")
 	}
@@ -122,7 +122,7 @@ func (h *Handler) handleInviteLinksCommand(ctx context.Context, event models.Com
 // "revoke isn't a fire-and-forget action a rule engine would ever queue").
 func (h *Handler) handleRevokeLinkCommand(ctx context.Context, event models.CommandEvent) {
 	lang := h.langFor(ctx, event.ChatID)
-	id, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	id, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
 	if err != nil || h.pg == nil {
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.revokelink_notfound", event.Args))
 		return
@@ -136,7 +136,7 @@ func (h *Handler) handleRevokeLinkCommand(ctx context.Context, event models.Comm
 
 	if err := h.revokeInviteLinkAPI(ctx, event.ChatID, entry.Link); err != nil {
 		h.log.Warn("revokelink: telegram call failed", logger.Error(err))
-		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.revokelink_failed", id))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.revokelink_failed"))
 		return
 	}
 	if err := h.pg.MarkInviteLinkRevoked(ctx, event.ChatID, id); err != nil {
@@ -157,7 +157,7 @@ func (h *Handler) handleRevokeLinkCommand(ctx context.Context, event models.Comm
 // status.
 func (h *Handler) handleLinkStatsCommand(ctx context.Context, event models.CommandEvent) {
 	lang := h.langFor(ctx, event.ChatID)
-	id, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	id, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
 	if err != nil || h.pg == nil {
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.linkstats_notfound", event.Args))
 		return
@@ -175,5 +175,5 @@ func (h *Handler) handleLinkStatsCommand(ctx context.Context, event models.Comma
 	} else if entry.Flagged {
 		status = locale.T(lang, "cmd.invitelinks_status_flagged")
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.linkstats_card", id, entry.JoinCount, status, entry.CreatedAt.Format("2006-01-02")))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.linkstats_card", id, entry.JoinCount, status, formatGroupDate(lang, entry.CreatedAt)))
 }

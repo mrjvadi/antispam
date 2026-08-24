@@ -20,18 +20,16 @@ import (
 //	ACTION_STATS_INTERVAL      (default: 5s)                Bot stats report interval
 //	BOT_TOKENS                 (required*)                  Comma-separated bot tokens
 //	BOT_TOKEN                  (required*)                  Single bot token fallback
-//	AUTO_DELETE_SECS           (default: 0)                 Auto-delete bot warn/reply messages after N seconds (0 = disabled)
 //
 // * At least one of BOT_TOKENS or BOT_TOKEN must be set.
 type Config struct {
-	ConsumerName   string
-	AckWait        time.Duration
-	MaxDeliver     int
-	MaxAckPending  int
-	APITimeout     time.Duration
-	StatsInterval  time.Duration
-	BotTokens      []string
-	AutoDeleteSecs int
+	ConsumerName  string
+	AckWait       time.Duration
+	MaxDeliver    int
+	MaxAckPending int
+	APITimeout    time.Duration
+	StatsInterval time.Duration
+	BotTokens     []string
 }
 
 func LoadConfig() (*Config, error) {
@@ -39,14 +37,13 @@ func LoadConfig() (*Config, error) {
 	tokens := parseTokens(rawTokens)
 
 	cfg := &Config{
-		ConsumerName:   sharedcfg.Env("ACTION_CONSUMER", "action-worker"),
-		AckWait:        sharedcfg.Duration("ACTION_ACK_WAIT", 30*time.Second),
-		MaxDeliver:     sharedcfg.Int("ACTION_MAX_DELIVER", 5),
-		MaxAckPending:  sharedcfg.Int("ACTION_MAX_ACK_PENDING", 2000),
-		APITimeout:     sharedcfg.Duration("ACTION_API_TIMEOUT", 15*time.Second),
-		StatsInterval:  sharedcfg.Duration("ACTION_STATS_INTERVAL", 5*time.Second),
-		BotTokens:      tokens,
-		AutoDeleteSecs: sharedcfg.Int("AUTO_DELETE_SECS", 0),
+		ConsumerName:  sharedcfg.Env("ACTION_CONSUMER", "action-worker"),
+		AckWait:       sharedcfg.Duration("ACTION_ACK_WAIT", 30*time.Second),
+		MaxDeliver:    sharedcfg.Int("ACTION_MAX_DELIVER", 5),
+		MaxAckPending: sharedcfg.Int("ACTION_MAX_ACK_PENDING", 2000),
+		APITimeout:    sharedcfg.Duration("ACTION_API_TIMEOUT", 15*time.Second),
+		StatsInterval: sharedcfg.Duration("ACTION_STATS_INTERVAL", 5*time.Second),
+		BotTokens:     tokens,
 	}
 
 	if len(cfg.BotTokens) == 0 {

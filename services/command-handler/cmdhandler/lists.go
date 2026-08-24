@@ -3,9 +3,9 @@ package cmdhandler
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -50,12 +50,16 @@ func (h *Handler) handleWarnsCommand(ctx context.Context, event models.CommandEv
 	if len(entries) > 0 {
 		lines := make([]string, 0, len(entries))
 		for i, e := range entries {
-			lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.warns_line"), i+1, e.Reason, e.CreatedAt.Format("2006-01-02")))
+			// The reason is censored for display only — the stored row keeps the
+			// real word (see censor.go) — and the timestamp now carries the
+			// hour, since "which of today's messages was this" is unanswerable
+			// from a date alone.
+			lines = append(lines, locale.TSafeHTML(lang, "cmd.warns_line", i+1, censorReason(e.Reason), formatGroupDateTime(lang, e.CreatedAt)))
 		}
 		body = strings.Join(lines, "\n")
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.warns_header", targetID, body))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.warns_header", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), body))
 }
 
 // handleClearWarnsCommand removes every warn for the target user in this
@@ -74,7 +78,7 @@ func (h *Handler) handleClearWarnsCommand(ctx context.Context, event models.Comm
 		return fmt.Errorf("ClearWarns: %w", err)
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.clearwarns_done", count, targetID))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.clearwarns_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), count))
 
 	if count > 0 {
 		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
@@ -100,7 +104,7 @@ func (h *Handler) handleBanlistCommand(ctx context.Context, event models.Command
 	if len(entries) > 0 {
 		lines := make([]string, 0, len(entries))
 		for i, e := range entries {
-			lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.banlist_line"), i+1, e.UserID, e.Reason))
+			lines = append(lines, locale.TSafeHTML(lang, "cmd.banlist_line", i+1, e.UserID, e.Reason))
 		}
 		body = strings.Join(lines, "\n")
 	}
@@ -124,7 +128,7 @@ func (h *Handler) handleMutelistCommand(ctx context.Context, event models.Comman
 	if len(entries) > 0 {
 		lines := make([]string, 0, len(entries))
 		for i, e := range entries {
-			lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.mutelist_line"), i+1, e.UserID))
+			lines = append(lines, locale.T(lang, "cmd.mutelist_line", i+1, locale.Mention(e.UserID, h.userLabel(ctx, event.ChatID, e.UserID))))
 		}
 		body = strings.Join(lines, "\n")
 	}
@@ -152,7 +156,7 @@ func (h *Handler) handleAdminsCommand(ctx context.Context, event models.CommandE
 		if name == "" {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.panel_admin_line"), name, adminStatusLabel(lang, a.Status)))
+		lines = append(lines, locale.TSafeHTML(lang, "cmd.panel_admin_line", name, adminStatusLabel(lang, a.Status)))
 	}
 
 	body := locale.T(lang, "cmd.admins_empty")
@@ -178,12 +182,12 @@ func (h *Handler) handleViolationsCommand(ctx context.Context, event models.Comm
 	if len(entries) > 0 {
 		lines := make([]string, 0, len(entries))
 		for _, e := range entries {
-			lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.violations_line"), e.ID, e.ViolationType, e.Status))
+			lines = append(lines, locale.TSafeHTML(lang, "cmd.violations_line", e.ID, e.ViolationType, e.Status))
 		}
 		body = strings.Join(lines, "\n")
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.violations_header", targetID, body))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.violations_header", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), body))
 }
 
 // handleResolveViolationCommand / handleIgnoreViolationCommand are thin
@@ -201,7 +205,7 @@ func (h *Handler) handleIgnoreViolationCommand(ctx context.Context, event models
 
 func (h *Handler) resolveViolationByCommand(ctx context.Context, event models.CommandEvent, approve bool, doneKey, notFoundKey string) {
 	lang := h.langFor(ctx, event.ChatID)
-	id, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	id, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
 	if err != nil {
 		h.replyAndCleanup(ctx, event, locale.T(lang, notFoundKey, event.Args))
 		return

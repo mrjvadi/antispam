@@ -30,7 +30,6 @@ package cmdhandler
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -123,9 +122,9 @@ func (h *Handler) renderUserGroupsPicker(ctx context.Context, lang locale.Lang, 
 		Style: navButtonStyle("close"), IconCustomEmojiID: navButtonIconCustomEmojiID("close"),
 	}})
 
-	header := fmt.Sprintf(locale.T(lang, "cmd.superpanel_finduser_header"), targetID)
+	header := locale.T(lang, "cmd.superpanel_finduser_header", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)))
 	if len(groupIDs) == 0 {
-		header = fmt.Sprintf(locale.T(lang, "cmd.superpanel_finduser_empty"), targetID)
+		header = locale.T(lang, "cmd.superpanel_finduser_empty")
 	}
 	if summary := h.behaviorSummary(ctx, lang, targetID); summary != "" {
 		header = summary + "\n\n" + header

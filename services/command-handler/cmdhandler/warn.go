@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -22,34 +23,50 @@ func (h *Handler) handleWarn(ctx context.Context, event models.CommandEvent, tar
 		return fmt.Errorf("AddWarn: %w", err)
 	}
 
-	// Get group warn limit (default 3) and language
+	// Group warn limit, language, and what happens at the limit. The
+	// escalation defaults to a mute — never a ban (2026-08-22 user
+	// request); see groupsettings.EffectiveWarnLimitAction.
 	warnLimit := 3
 	lang := locale.DefaultLang
+	escalation, escalationSecs := models.PolicyActionMute, int(groupsettings.DefaultWarnLimitDurationSecs)
 	if snap, err := h.settings.Get(ctx, event.ChatID); err == nil {
 		warnLimit = snap.Settings.WarnLimit
 		lang = locale.Lang(snap.Settings.Language)
+		escalation, escalationSecs = snap.Settings.EffectiveWarnLimitAction()
 	}
 
 	if warnCount >= int64(warnLimit) {
-		// Auto-ban: exceeded warn limit
-		h.log.Warn("warn limit reached — auto-banning",
-			logger.Int64("user_id", targetID),
-			logger.Int64("group_id", event.ChatID),
-			logger.Int64("warn_count", warnCount),
-		)
-		req := models.ActionRequest{
-			GroupID: event.ChatID,
-			UserID:  targetID,
-			Action:  models.ActionBan,
-			Reason:  fmt.Sprintf("auto-ban: %d/%d warns exceeded", warnCount, warnLimit),
+		// Warn limit reached. What happens now is the group's choice, and
+		// it is a mute unless its admins configured otherwise — this used
+		// to be an unconditional ban with no way to opt out.
+		action, ok := escalation.ToActionType()
+		if !ok {
+			// A delete-only/warn escalation restricts nobody; the warn
+			// itself is already recorded above.
+			h.log.Info("warn limit reached — escalation is non-restricting",
+				logger.Int64("user_id", targetID), logger.Int64("group_id", event.ChatID),
+				logger.String("escalation", string(escalation)))
+		} else {
+			h.log.Warn("warn limit reached — escalating",
+				logger.Int64("user_id", targetID),
+				logger.Int64("group_id", event.ChatID),
+				logger.Int64("warn_count", warnCount),
+				logger.String("escalation", string(escalation)),
+			)
+			req := models.ActionRequest{
+				GroupID: event.ChatID,
+				UserID:  targetID,
+				Action:  action,
+				Reason:  fmt.Sprintf("warn limit %d/%d reached", warnCount, warnLimit),
+			}
+			if action == models.ActionMute {
+				req.Duration = escalationSecs
+			}
+			// The confirmation rides on the action itself, so it is sent
+			// only after the action actually lands (see modconfirm.go).
+			req.ConfirmText = h.modActionConfirmText(ctx, event, action, targetID, req.Duration)
+			h.publishBestEffort(ctx, req.ActionSubject(), req)
 		}
-		h.publishBestEffort(ctx, req.ActionSubject(), req)
-
-		// ActionBan itself sends no Telegram-facing message (Reason above is
-		// audit-only) — same confirmation the manual /ban command now sends,
-		// so an auto-ban isn't any less visible than an admin-issued one.
-		confirm := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.mod_ban_done", targetID)}
-		h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
 	} else {
 		// Send warning message in group
 		req := models.ActionRequest{
@@ -57,7 +74,7 @@ func (h *Handler) handleWarn(ctx context.Context, event models.CommandEvent, tar
 			UserID:    targetID,
 			MessageID: event.MessageID,
 			Action:    models.ActionWarn,
-			Reason:    locale.T(lang, "cmd.warn_notice", targetID, warnCount, warnLimit, reason),
+			Reason:    locale.T(lang, "cmd.warn_notice", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), warnCount, warnLimit, reason),
 		}
 		h.publishBestEffort(ctx, req.ActionSubject(), req)
 	}
@@ -68,7 +85,7 @@ func (h *Handler) handleWarn(ctx context.Context, event models.CommandEvent, tar
 		ActorID:  event.UserID,
 		Action:   "warn",
 		Reason:   reason,
-		Metadata: map[string]any{"warn_count": warnCount, "warn_limit": warnLimit},
+		Metadata: map[string]any{"warn_count": warnCount, "warn_limit": warnLimit, "escalation": string(escalation)},
 	})
 
 	return nil

@@ -4,6 +4,7 @@ package logger
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -40,8 +41,30 @@ func New(level string) *Logger {
 }
 
 // Nop returns a logger that discards all output (used in tests).
+//
+// The sink MUST be io.Discard, not a file. This previously read
+// os.NewFile(0, os.DevNull), which does not open /dev/null — it wraps
+// **file descriptor 0, stdin**, and merely names it "/dev/null". Every
+// call produced a new *os.File owning fd 0, and os.NewFile sets a
+// finalizer that closes the fd when the File is collected. So a GC at
+// any point would close fd 0, the kernel would hand fd number 0 to the
+// next socket opened, and the next collected Nop() logger would close
+// that socket out from under whoever owned it.
+//
+// The symptom was random, unattributable connection failures across the
+// test suite ("connect: bad file descriptor", "connection reset by
+// peer") landing on a different test on every run — action-worker failed
+// 3 runs out of 3, never twice on the same test, while each of those
+// tests passed in isolation. Reproduced directly: 200 os.NewFile(0, ...)
+// plus a GC takes down the process with "runtime: epollwait on fd 0
+// failed with 9 / fatal error: runtime: netpoll failed", because the
+// runtime's own epoll descriptor gets reallocated into the closed fd 0.
+//
+// Only tests call Nop(), so production was never exposed — but an
+// unreliable suite is exactly how a real bug gets waved through as
+// "flaky, environmental."
 func Nop() *Logger {
-	h := slog.NewJSONHandler(os.NewFile(0, os.DevNull), &slog.HandlerOptions{Level: slog.LevelError + 100})
+	h := slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError + 100})
 	return &Logger{sl: slog.New(h)}
 }
 

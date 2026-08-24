@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/commands"
 	sharedcfg "github.com/mrjvadi/antispamV2/shared/config"
 	"github.com/mrjvadi/antispamV2/shared/deadletter"
+	"github.com/mrjvadi/antispamV2/shared/features"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/mongostore"
@@ -35,6 +37,8 @@ import (
 	"github.com/mrjvadi/antispamV2/services/dispatcher/dispatcher"
 	"github.com/mrjvadi/antispamV2/services/events-manager/eventsmanager"
 	"github.com/mrjvadi/antispamV2/services/gateway/gateway"
+	"github.com/mrjvadi/antispamV2/services/group-intelligence/giservice"
+	"github.com/mrjvadi/antispamV2/services/learning-worker/learningworker"
 	"github.com/mrjvadi/antispamV2/services/locale-service/localesvc"
 	"github.com/mrjvadi/antispamV2/services/message-analyzer/msganalyzer"
 	nsfwmodel "github.com/mrjvadi/antispamV2/services/nsfw-model/nsfwmodel"
@@ -125,6 +129,7 @@ func main() {
 
 	settingsTTL := sharedcfg.Duration("GROUP_SETTINGS_CACHE_TTL", 30*time.Minute)
 	settings := groupsettings.New(mongo, redis, settingsTTL, log)
+	featureStore := features.NewStore(mongo)
 
 	candidatesTTL := sharedcfg.Duration("BOT_CANDIDATES_CACHE_TTL", 5*time.Minute)
 	bots := botregistry.New(pg, redis, pub, candidatesTTL, log)
@@ -133,21 +138,35 @@ func main() {
 
 	sched := scheduler.New(pg, log)
 
+	// group-intelligence's own config carries one required secret
+	// (GROUPINTEL_HMAC_KEY — uid_hash cannot be computed without it) that
+	// every other service in this monolith doesn't need, so it's loaded
+	// and validated here explicitly, same fail-fast-at-startup reasoning
+	// as services/group-intelligence/cmd/main.go's own standalone
+	// entrypoint (§18 Phase C item 5) — a confusing per-event Redis error
+	// buried in warn logs would be far worse than refusing to start.
+	giCfg, err := giservice.LoadConfig()
+	if err != nil {
+		log.Fatal("group-intelligence config invalid", logger.Error(err))
+	}
+
 	// ── Wire all services ─────────────────────────────────────────────────────
 	all := map[string]Service{
-		"gateway":           gateway.NewManager(pub, pg, bots, log),
-		"dispatcher":        dispatcher.New(js, pub, redis, pg, settings, base.NATS, log),
-		"message-analyzer":  msganalyzer.New(js, pub, redis, mongo, pg, settings, base.NATS, log),
-		"command-handler":   cmdhandler.New(js, pub, redis, pg, mongo, settings, dl, sched, base.NATS, log),
-		"events-manager":    eventsmanager.New(js, pub, redis, pg, settings, bots, sched, base.NATS, log),
-		"sybil-detection":   sybil.New(js, pub, redis, sched, pg, base.NATS, log),
-		"nsfw-scanner":      nsfwscanner.New(js, pub, mongo, settings, dl, base.NATS, log),
-		"nsfw-model":        nsfwmodel.NewService(log),
-		"utility-market":    utilitymarket.New(js, pub, redis, settings, base.NATS, log),
-		"data-fetcher":      datafetcher.New(pub, redis, log),
-		"action-worker":     actionworker.New(js, pub, redis, pg, settings, bots, dl, sched, base.NATS, log),
-		"locale-service":    localesvc.New(js, log),
-		"behavior-analyzer": behavioranalyzer.New(js, pg, base.NATS, log),
+		"gateway":            gateway.NewManager(pub, pg, bots, log),
+		"dispatcher":         dispatcher.New(js, pub, redis, pg, settings, base.NATS, log),
+		"message-analyzer":   msganalyzer.New(js, pub, redis, mongo, pg, settings, base.NATS, log),
+		"command-handler":    cmdhandler.New(js, pub, redis, pg, mongo, settings, featureStore, bots, dl, sched, base.NATS, log),
+		"events-manager":     eventsmanager.New(js, pub, redis, pg, settings, bots, sched, base.NATS, log),
+		"sybil-detection":    sybil.New(js, pub, redis, sched, pg, base.NATS, log),
+		"nsfw-scanner":       nsfwscanner.New(js, pub, mongo, settings, dl, base.NATS, log),
+		"nsfw-model":         nsfwmodel.NewService(log),
+		"utility-market":     utilitymarket.New(js, pub, redis, settings, base.NATS, log),
+		"data-fetcher":       datafetcher.New(pub, redis, log),
+		"action-worker":      actionworker.New(js, pub, redis, pg, settings, bots, dl, sched, base.NATS, log),
+		"locale-service":     localesvc.New(js, log),
+		"behavior-analyzer":  behavioranalyzer.New(js, pg, base.NATS, log),
+		"learning-worker":    learningworker.New(pg, settings, log),
+		"group-intelligence": giservice.New(js, redis, bots, giCfg, base.NATS, log),
 	}
 
 	// ── Metrics + health/readiness server ────────────────────────────────────
@@ -155,6 +174,15 @@ func main() {
 	mux.Handle("/metrics", promhttp.Handler())
 	mux.HandleFunc("/healthz", bootstrap.Healthz)
 	mux.HandleFunc("/readyz", bootstrap.Readyz(nc, redis, pg, mongo))
+	// pprof — same internal-only :9090 port as /metrics, never exposed
+	// publicly (see docker-compose.yml — only /webhook's HTTP_PORT is
+	// published). Kept on unconditionally like /metrics itself, so a
+	// live profile is always one `go tool pprof` away without a redeploy.
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	metricsSrv := &http.Server{Addr: ":9090", Handler: mux}
 	go func() {
 		if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

@@ -19,6 +19,8 @@ func TestResolvePurgeMessageIDs(t *testing.T) {
 		{"reply range, small", 105, 100, "", []int64{100, 101, 102, 103, 104, 105}},
 		{"reply range takes priority over args", 105, 100, "50", []int64{100, 101, 102, 103, 104, 105}},
 		{"count-based, no reply", 110, 0, "3", []int64{107, 108, 109, 110}},
+		{"Persian count", 110, 0, "۳", []int64{107, 108, 109, 110}},
+		{"Devanagari count", 110, 0, "३", []int64{107, 108, 109, 110}},
 		{"no reply, no args — nothing to do", 110, 0, "", nil},
 		{"non-numeric args — nothing to do", 110, 0, "not-a-number", nil},
 		{"zero count — nothing to do", 110, 0, "0", nil},

@@ -1,0 +1,169 @@
+package msganalyzer
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/mrjvadi/antispamV2/shared/groupsettings"
+	"github.com/mrjvadi/antispamV2/shared/locale"
+	"github.com/mrjvadi/antispamV2/shared/logger"
+	"github.com/mrjvadi/antispamV2/shared/models"
+	"github.com/mrjvadi/antispamV2/shared/pgstore"
+)
+
+// tabchi.go decides which Rule Engine violations count as evidence that a
+// user is a تبچی (Tabchi — an automated advertising account; see
+// db/migrations/024_tabchi.sql). The scoring itself lives in
+// shared/pgstore.ScoreTabchi; this file only answers the narrower
+// question "is this particular message, in this particular place,
+// evidence at all?" — and it lives in message-analyzer specifically
+// because this is the one service that already holds both the violation
+// and the group's settings, so the check costs no extra lookup.
+
+// tabchiEvidenceKind maps an ad-shaped violation to its evidence kind.
+// Only these three count toward the ad ratio: they are the violation
+// types that actually mean "this message was promotional". Profanity,
+// emoji spam, flood and the rest say something about a user's manners,
+// not about them running an ad campaign, and including them would drag
+// ordinary rude users into a Tabchi verdict.
+func tabchiEvidenceKind(t models.ViolationType) (string, bool) {
+	switch t {
+	case models.ViolationCrossGroup:
+		return pgstore.TabchiEvidenceCrossGroup, true
+	case models.ViolationLink:
+		return pgstore.TabchiEvidenceLinkSpam, true
+	case models.ViolationForwarded:
+		return pgstore.TabchiEvidenceForwarded, true
+	}
+	return "", false
+}
+
+// tabchiEvidenceFor returns the evidence kinds this message contributes,
+// or nothing at all when the message must not count.
+//
+// The AdRestrictive gate is the important half. A group (or a single
+// forum topic) that permits both links and forwards has declared itself
+// an advertising venue; a promotional message there is what that room is
+// for, and counting it would flag every ordinary participant of an ad
+// group as a Tabchi — the exact failure mode the user called out
+// ("باعث میشه همه‌ی افراد داخل اون چت رو به عنوان تبچی شناسایی بشه").
+//
+// Note this runs off the violations the Rule Engine produced, which in an
+// ad-permissive group would mostly not exist anyway (the link/forward
+// rules are off there). The explicit gate matters for the cases that
+// survive that — above all CrossGroupRule, which is driven by
+// CrossGroupEnabled alone and fires regardless of a group's link/forward
+// policy.
+func tabchiEvidenceFor(settings groupsettings.Settings, topicID int64, violations []models.Violation) []string {
+	if !settings.AdRestrictive(topicID) {
+		return nil
+	}
+	var kinds []string
+	seen := make(map[string]bool, 3)
+	for _, v := range violations {
+		kind, ok := tabchiEvidenceKind(v.Type)
+		if !ok || seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		kinds = append(kinds, kind)
+	}
+	return kinds
+}
+
+// recordTabchiEvidence is the observation half: it records what this
+// message contributes and, if that tips the sender over the confirmation
+// line, hands off to enforcement. Entirely best-effort — a Tabchi
+// bookkeeping failure must never affect whether this message's real
+// moderation actions get published, so every error here is logged and
+// swallowed (the same contract archiveViolations already follows).
+func (a *Analyzer) recordTabchiEvidence(ctx context.Context, event models.TextEvent, settings groupsettings.Settings, violations []models.Violation) {
+	if a.pg == nil || event.UserID == 0 {
+		return
+	}
+	kinds := tabchiEvidenceFor(settings, event.MessageThreadID, violations)
+	if len(kinds) == 0 {
+		return
+	}
+
+	for _, kind := range kinds {
+		state, newlyConfirmed, err := a.pg.RecordTabchiEvidence(
+			ctx, event.UserID, kind, event.ChatID,
+			fmt.Sprintf("msg:%d", event.MessageID), pgstore.DefaultTabchiThresholds())
+		if err != nil {
+			a.log.Warn("tabchi: evidence record failed", logger.Error(err),
+				logger.Int64("user_id", event.UserID), logger.String("kind", kind))
+			continue
+		}
+		if newlyConfirmed {
+			a.log.Warn("tabchi: user confirmed",
+				logger.Int64("user_id", event.UserID),
+				logger.Float64("score", state.Score),
+				logger.Int64("ad_messages", state.AdMessages),
+				logger.Int64("groups_hit", state.GroupsHit))
+			a.enforceTabchi(ctx, event.UserID)
+		}
+	}
+}
+
+// enforceTabchi fans a freshly-confirmed Tabchi out to exactly the groups
+// that asked for it — the user's own description: "داخل هر گروهی که قفل
+// تبچی فعال شد چک میکنیم ببینیم این ایدی داخل گروهش هست یا نه".
+//
+// Deliberately NOT an ActionGlobalBan: that would ban across every group
+// the bot serves and add a blacklist row, overriding groups that never
+// opted in. Instead each opted-in group the user is actually known to be
+// in gets its own scoped ban, and every other group is left alone.
+func (a *Analyzer) enforceTabchi(ctx context.Context, userID int64) {
+	groupIDs, err := a.pg.GetGroupsForUser(ctx, userID)
+	if err != nil {
+		a.log.Warn("tabchi: group lookup failed", logger.Error(err), logger.Int64("user_id", userID))
+		return
+	}
+	for _, groupID := range groupIDs {
+		snap, err := a.settings.Get(ctx, groupID)
+		if err != nil || !snap.Settings.BlockTabchi {
+			continue
+		}
+		req := models.ActionRequest{
+			GroupID: groupID, UserID: userID, Action: models.ActionBan,
+			Reason: "tabchi: confirmed advertising account", RuleName: "tabchi",
+		}
+		if err := a.pub.Publish(ctx, req.ActionSubject(), req); err != nil {
+			a.log.Warn("tabchi: ban publish failed", logger.Error(err), logger.Int64("group_id", groupID))
+			continue
+		}
+		lang := locale.Lang(snap.Settings.Language)
+		notice := models.ActionRequest{
+			GroupID: groupID, Action: models.ActionSendMessage,
+			Reason: locale.T(lang, "auto.tabchi_banned", locale.Mention(userID, "")),
+		}
+		_ = a.pub.Publish(ctx, notice.ActionSubject(), notice)
+	}
+}
+
+// publishBestEffort publishes an action, logging rather than returning a
+// failure — used by the Tabchi enforcement paths, where a publish failure
+// must not Nak and redeliver the whole message (that would risk banning
+// the same user repeatedly on retry).
+func (a *Analyzer) publishBestEffort(ctx context.Context, req models.ActionRequest) {
+	if err := a.pub.Publish(ctx, req.ActionSubject(), req); err != nil {
+		a.log.Warn("tabchi: action publish failed", logger.Error(err),
+			logger.String("action", string(req.Action)), logger.Int64("group_id", req.GroupID))
+	}
+}
+
+// TabchiShouldBan reports whether userID is a confirmed Tabchi that this
+// group has opted into acting on. Used by the two enforcement entry
+// points a user hits after being confirmed elsewhere — joining a group
+// (events-manager) and speaking in one.
+func TabchiShouldBan(ctx context.Context, pg *pgstore.Store, settings groupsettings.Settings, userID int64) bool {
+	if pg == nil || !settings.BlockTabchi || userID == 0 {
+		return false
+	}
+	status, err := pg.TabchiStatus(ctx, userID)
+	if err != nil {
+		return false // fail open — never block traffic on a bookkeeping lookup
+	}
+	return status == pgstore.TabchiConfirmed
+}

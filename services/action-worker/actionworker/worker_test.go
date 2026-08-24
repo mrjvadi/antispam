@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -124,6 +125,76 @@ func TestExecute_ActionSendMessage_ZeroMessageIDIsError(t *testing.T) {
 	}
 }
 
+// TestExecute_ActionPing covers the 2026-08-16 super-admin /ping
+// diagnostic: sends a placeholder via sendMessage, then edits that exact
+// message with a final text combining command-handler's own two
+// pre-measured legs (ReceiveLatencyMS/ProcessingLatencyMS) with the just-
+// measured sendMessage round trip.
+func TestExecute_ActionPing(t *testing.T) {
+	w := &Worker{log: logger.Nop()}
+	c, captured := telegramClientTestServerWithMessageID(t)
+	req := models.ActionRequest{
+		Action:       models.ActionPing,
+		GroupID:      -100123,
+		PingDetailed: true, // the operator's per-leg breakdown
+		// Microseconds since 2026-08-23 — the previous millisecond fields
+		// truncated command-handler's own sub-millisecond handling time to
+		// zero, so /ping always reported "پردازش: 0.000".
+		ReceiveLatencyUS:    120_000, // 120 ms — the approximate Telegram hop
+		QueueLatencyUS:      3_200,   // 3.2 ms  — dispatcher -> command-handler
+		ProcessingLatencyUS: 450,     // 0.45 ms — would have shown as 0 before
+
+	}
+	if err := w.execute(context.Background(), c, req, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if captured.form("/sendMessage") == nil {
+		t.Fatal("expected a /sendMessage call for the placeholder")
+	}
+	edit := captured.form("/editMessageText")
+	if edit == nil {
+		t.Fatal("expected a follow-up /editMessageText call with the final latency breakdown")
+	}
+	if edit.Get("message_id") != "1" {
+		t.Errorf("editMessageText message_id = %q, want the sendMessage response's own id (1)", edit.Get("message_id"))
+	}
+	text := edit.Get("text")
+	// Rendered in milliseconds with two decimals: 120000µs -> "120.00",
+	// 450µs -> "0.45". The send leg is real elapsed time against a live
+	// httptest server, so only its presence is checked, not its value.
+	if !strings.Contains(text, "120") {
+		t.Errorf("edited text missing the Telegram-hop figure (~120 ms): %q", text)
+	}
+	if !strings.Contains(text, "3.20") {
+		t.Errorf("edited text missing the internal queue figure (3.20 ms) — this is the "+
+			"only leg that measures our own pipeline rather than the internet: %q", text)
+	}
+	if !strings.Contains(text, "0.45") {
+		t.Errorf("edited text missing the sub-millisecond processing figure (0.45 ms) — "+
+			"this is the value the old millisecond field truncated to zero: %q", text)
+	}
+}
+
+// TestExecute_ActionSetGroupTitle proves execute() actually routes
+// ActionSetGroupTitle to setChatTitle (plan 083) — the client method
+// itself existed since plan 017/030 but had zero callers anywhere until
+// this action/command wired it up; this is the regression guard for that
+// specific "built but unreachable" class of bug.
+func TestExecute_ActionSetGroupTitle(t *testing.T) {
+	w := &Worker{log: logger.Nop()}
+	c, captured := telegramClientTestServer(t)
+	req := models.ActionRequest{Action: models.ActionSetGroupTitle, GroupID: -100123, Reason: "New Group Title"}
+	if err := w.execute(context.Background(), c, req, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if got := captured.Get("title"); got != "New Group Title" {
+		t.Errorf("title = %q, want %q", got, "New Group Title")
+	}
+	if got := captured.Get("chat_id"); got != "-100123" {
+		t.Errorf("chat_id = %q, want %q", got, "-100123")
+	}
+}
+
 // TestExecute_ActionSendPhoto_ZeroMessageIDIsError mirrors the above for
 // ActionSendPhoto.
 func TestExecute_ActionSendPhoto_ZeroMessageIDIsError(t *testing.T) {
@@ -218,4 +289,38 @@ func TestExecute_PopulatesSentRef(t *testing.T) {
 			t.Errorf("sentRef = %+v, want zero value for a non-send action", ref)
 		}
 	})
+}
+
+// TestExecute_ActionPing_ShortFormByDefault covers the 2026-08-23 request:
+// everyone from a group's owner downwards gets "the bot is online" plus one
+// figure, not the four-leg diagnostic. The breakdown exists to tell the
+// operator which hop is slow; to anyone else it answers a question they did
+// not ask.
+func TestExecute_ActionPing_ShortFormByDefault(t *testing.T) {
+	w := &Worker{log: logger.Nop()}
+	c, captured := telegramClientTestServerWithMessageID(t)
+	req := models.ActionRequest{
+		Action:              models.ActionPing,
+		GroupID:             -100123,
+		ReceiveLatencyUS:    120_000,
+		QueueLatencyUS:      3_200,
+		ProcessingLatencyUS: 450,
+		// PingDetailed deliberately unset — this is the default path.
+	}
+	if err := w.execute(context.Background(), c, req, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	edit := captured.form("/editMessageText")
+	if edit == nil {
+		t.Fatal("expected the follow-up editMessageText")
+	}
+	text := edit.Get("text")
+	for _, leaked := range []string{"3.20", "120"} {
+		if strings.Contains(text, leaked) {
+			t.Errorf("short-form ping leaked a per-leg figure (%q): %q", leaked, text)
+		}
+	}
+	if strings.Count(text, "\n") > 2 {
+		t.Errorf("short-form ping has more than two lines: %q", text)
+	}
 }

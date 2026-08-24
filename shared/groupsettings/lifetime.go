@@ -233,8 +233,8 @@ func ResolveMessageLifetime(in LifetimePrecedenceInputs, bounds PlatformLifetime
 }
 
 // LegacyAutoDeleteSecsToPolicy adapts the pre-Plan-015 legacy
-// AutoDeleteSecs int (system config's AUTO_DELETE_SECS, or
-// groupsettings.Settings.AutoDeleteSecs) into a MessageLifetimePolicy,
+// AutoDeleteSecs stored in groupsettings.Settings into a
+// MessageLifetimePolicy,
 // preserving §5.2's explicit legacy semantics: "nil یعنی inherit. 0 در
 // legacy AutoDeleteSecs یعنی keep." A positive value becomes
 // LifetimeDeleteAfter. This is the one place that distinction is made

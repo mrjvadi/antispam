@@ -4,7 +4,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/mrjvadi/antispamV2/shared/locale"
 )
 
 // EventEnvelope is the compatibility-ready metadata contract for new events.
@@ -154,16 +158,42 @@ type ChatJoinRequestEvent struct {
 }
 
 type TextEvent struct {
-	UpdateID    int64           `json:"update_id"`
-	MessageID   int64           `json:"message_id"`
-	ChatID      int64           `json:"chat_id"`
-	UserID      int64           `json:"user_id"`
-	Username    string          `json:"username"`
+	UpdateID  int64  `json:"update_id"`
+	MessageID int64  `json:"message_id"`
+	ChatID    int64  `json:"chat_id"`
+	UserID    int64  `json:"user_id"`
+	Username  string `json:"username"`
+	// DispatchedAtUS is when dispatcher routed this event, in Unix
+	// microseconds. Unlike Date — which Telegram stamps in whole seconds on
+	// its own servers — this is taken on our own host, so the difference
+	// between it and a later reading on the same host is a real elapsed
+	// time. Clock skew cancels out, which matters here: this server's clock
+	// is not NTP-synced (UDP/123 is blocked outbound), so anything measured
+	// against Telegram's timestamp carries that skew as fake latency.
+	DispatchedAtUS int64 `json:"dispatched_at_us,omitempty"`
+	// FirstName is populated for private-chat commands, where the reply is
+	// addressed to the person by name ("سلام Mr Javadi عزیز"). Group
+	// routing leaves it empty — nothing there greets anyone by name, and
+	// carrying it would put a display name on every message event for no
+	// consumer.
+	FirstName   string          `json:"first_name,omitempty"`
 	Text        string          `json:"text"`
 	Date        int64           `json:"date"`
 	Entities    []MessageEntity `json:"entities,omitempty"`
 	IsForwarded bool            `json:"is_forwarded,omitempty"`
-	IsInlineBot bool            `json:"is_inline_bot,omitempty"` // sent via an inline bot (via_bot present)
+	// MessageThreadID (2026-08-18) is a forum topic's message_thread_id
+	// when present — see dispatcher's rawMessage field of the same name
+	// and groupsettings.Settings.TopicOverrides/EffectiveLock, which is
+	// what actually consumes this on the message-analyzer side.
+	MessageThreadID int64 `json:"message_thread_id,omitempty"`
+	// ForwardSource (plan 089 Phase 2, فوروارد مجاز) is set only for a
+	// channel-origin forward (Telegram's forward_origin type "channel") —
+	// "@username" when the channel has one, else its numeric chat id as a
+	// string. Empty for a non-forward, or a forward from a user/hidden
+	// user (Telegram gives no "source chat" identity to whitelist there).
+	// ForwardedRule checks this against Settings.AllowedForwardSources.
+	ForwardSource string `json:"forward_source,omitempty"`
+	IsInlineBot   bool   `json:"is_inline_bot,omitempty"` // sent via an inline bot (via_bot present)
 	// BotLabel is which configured bot (e.g. "bot1", matching BOT_LABELS/
 	// BOT_TOKEN_<LABEL>) this update arrived through — dispatcher already
 	// knows this from the NATS subject it consumed
@@ -192,6 +222,11 @@ type CommandEvent struct {
 	// Caption, which only exists on a media message) — used by /restore to
 	// read a /backup blob out of the message it's replying to.
 	ReplyText string `json:"reply_text,omitempty"`
+	// ReplyMediaUniqueID identifies the exact Telegram media object being
+	// replied to. Unlike file_id it is stable across bots and resends, so
+	// /filter can block that same photo/video/file/sticker reliably.
+	ReplyMediaUniqueID string `json:"reply_media_unique_id,omitempty"`
+	ReplyMediaType     string `json:"reply_media_type,omitempty"`
 	// LanguageCode (Plan 013 §8.1, plan 044) is the sender's Telegram
 	// client language (IETF BCP 47 tag), when Telegram reports it — raw
 	// signal only; no normalization/fallback-chain resolution happens yet,
@@ -204,10 +239,16 @@ type CommandEvent struct {
 // message (the panel) rather than being a freshly typed command, and needs
 // CallbackQueryID to (best-effort) dismiss Telegram's loading spinner.
 type PanelCallbackEvent struct {
-	UpdateID        int64  `json:"update_id"`
-	ChatID          int64  `json:"chat_id"`
-	MessageID       int64  `json:"message_id"` // the panel message being acted on
-	UserID          int64  `json:"user_id"`    // who clicked
+	UpdateID  int64 `json:"update_id"`
+	ChatID    int64 `json:"chat_id"`
+	MessageID int64 `json:"message_id"` // the panel message being acted on
+	UserID    int64 `json:"user_id"`    // who clicked
+	// Username/FirstName identify the clicker for callbacks whose reply
+	// addresses them by name — the /start language picker, whose welcome
+	// greets the user. Empty for every other callback, which needs only
+	// UserID.
+	Username        string `json:"username,omitempty"`
+	FirstName       string `json:"first_name,omitempty"`
 	CallbackQueryID string `json:"callback_query_id"`
 	Data            string `json:"data"` // callback_data, e.g. "pnl:fwd"
 	Date            int64  `json:"date"`
@@ -260,15 +301,16 @@ const (
 )
 
 type MediaEvent struct {
-	UpdateID    int64  `json:"update_id"`
-	MessageID   int64  `json:"message_id"`
-	ChatID      int64  `json:"chat_id"`
-	UserID      int64  `json:"user_id"`
-	FileID      string `json:"file_id"`
-	MediaType   string `json:"media_type"` // photo, video, document, sticker, gif
-	Date        int64  `json:"date"`
-	IsForwarded bool   `json:"is_forwarded,omitempty"`
-	IsInlineBot bool   `json:"is_inline_bot,omitempty"`
+	UpdateID     int64  `json:"update_id"`
+	MessageID    int64  `json:"message_id"`
+	ChatID       int64  `json:"chat_id"`
+	UserID       int64  `json:"user_id"`
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id,omitempty"`
+	MediaType    string `json:"media_type"` // photo, video, document, sticker, gif
+	Date         int64  `json:"date"`
+	IsForwarded  bool   `json:"is_forwarded,omitempty"`
+	IsInlineBot  bool   `json:"is_inline_bot,omitempty"`
 }
 
 type ChatActionEvent struct {
@@ -391,10 +433,19 @@ type ActionRequest struct {
 	// (`{"inline_keyboard":[[...]]}`) — passed through to the Bot API's
 	// reply_markup parameter untouched.
 	ReplyMarkup string `json:"reply_markup,omitempty"`
-	// ReplyToMessageID, set only for ActionSendMessage, threads the send as
-	// a Telegram reply to that message (e.g. /report quoting the reported
-	// message) instead of a plain top-level send.
+	// ReplyToMessageID, set for ActionSendMessage/ActionSendPhoto, threads the
+	// send as a Telegram reply to that message (e.g. command responses or
+	// /report quoting the reported message) instead of a plain top-level send.
 	ReplyToMessageID int64 `json:"reply_to_message_id,omitempty"`
+	// InteractivePanel marks a newly-sent /panel, private panel, or
+	// /superpanel message. Panels are excluded from ordinary bot-message
+	// dedup/auto-delete and instead use a sliding five-minute idle timeout.
+	InteractivePanel bool `json:"interactive_panel,omitempty"`
+	// DeleteAfterSeconds controls message lifecycle for this request. For a
+	// send action it deletes the message produced by Telegram after the
+	// delay; for ActionDelete it delays deletion of MessageID instead of
+	// deleting it immediately. Zero inherits the action-worker/group default.
+	DeleteAfterSeconds int `json:"delete_after_seconds,omitempty"`
 	// CallbackQueryID, set for ActionAnswerCallback, is the Telegram
 	// callback_query id being answered — Reason doubles as the toast text.
 	// Also usable on ActionSendMessage alongside Ephemeral/ReceiverUserID
@@ -405,13 +456,39 @@ type ActionRequest struct {
 	// Ephemeral and ReceiverUserID (plan 018 §Phase D, Bot API 10.2), set
 	// only for ActionSendMessage, make the send visible only to
 	// ReceiverUserID in a group/supergroup — never shown to the rest of
-	// the chat, so it needs no auto-delete task. This is only the
-	// contract/client capacity for ephemeral sends; deciding *which*
-	// messages should go ephemeral is Plan 013's UX job (see that plan's
-	// own "دوباره‌سازی موازی ممنوع" instruction) — no producer sets
-	// Ephemeral yet.
+	// the chat, so it needs no auto-delete task.
+	//
+	// The producer is appendAutoNotice: every *automated* moderation
+	// notice goes ephemeral (2026-08-21 user request), so the offender
+	// sees why their message vanished without the whole group watching
+	// them get told off. Admin command confirmations are deliberately
+	// NOT ephemeral — those are a public record of a human's decision.
+	//
+	// Telegram does not guarantee delivery of an ephemeral message ("it
+	// is not guaranteed that the user will receive the message,
+	// especially if they are offline"), so nothing may depend on it
+	// arriving. That is fine for a courtesy notice — the enforcement
+	// (delete/mute/ban) is a separate ActionRequest that lands
+	// regardless — and it is exactly why the join-gate prompts (captcha,
+	// forced-join) are NOT ephemeral: a user who never receives the
+	// button would stay muted forever.
 	Ephemeral      bool  `json:"ephemeral,omitempty"`
 	ReceiverUserID int64 `json:"receiver_user_id,omitempty"`
+	// ConfirmText, when set, is a user-facing confirmation action-worker
+	// sends **after** this action has actually executed (2026-08-21 user
+	// request: "اول باید اکشن انجام بشه بعد پیام ارسال بشه").
+	//
+	// Command-handler used to publish the confirmation as its own separate
+	// ActionRequest immediately after publishing the action itself. Both
+	// then raced through the action queues, so the group routinely saw
+	// "user X was banned" before — or without — the ban actually landing.
+	// Carrying the text on the request fixes the order by construction,
+	// and means a failed action produces no false confirmation at all.
+	ConfirmText string `json:"confirm_text,omitempty"`
+	// CustomTitle, set only for ActionPromote, is the custom admin title
+	// to apply after promotion — «ارتقا پشمک شمشیری» promotes and titles
+	// in one command. Telegram caps this at 16 characters.
+	CustomTitle string `json:"custom_title,omitempty"`
 	// BotID, when nonzero, pins execution to this exact bot instead of
 	// going through the normal candidate-bot selection — required for
 	// ActionEditMessage (and recommended for ActionAnswerCallback) since
@@ -432,6 +509,46 @@ type ActionRequest struct {
 	// testing when a log-channel-forward message merged with an unrelated
 	// settings-confirm message sent moments earlier to the same group.
 	SkipAggregation bool `json:"skip_aggregation,omitempty"`
+	// AllowInviteWhileMuted, set only for ActionMute, keeps can_invite_users
+	// true while every other ChatPermissions flag is muted off. Found
+	// 2026-08-15: forced-add's join-gate mute previously used the same
+	// all-flags-false payload as a punitive rule-engine mute, which also
+	// revokes the ability to invite others — but forced-add's entire
+	// mechanism is "invite N people to get unmuted," so a strict mute made
+	// the gate impossible for the muted member to ever satisfy themselves.
+	AllowInviteWhileMuted bool `json:"allow_invite_while_muted,omitempty"`
+	// ReceiveLatencyUS/ProcessingLatencyUS, set only for ActionPing, are
+	// measured by command-handler (the only component that knows both the
+	// originating Telegram message's own timestamp and how long its own
+	// handling took) before publishing — action-worker measures the third
+	// leg (actual Telegram send latency) itself, since only the component
+	// making the API call can time it, then combines all three into the
+	// final edited message text.
+	//
+	// MICROseconds, not milliseconds (corrected 2026-08-23 from a live
+	// report that /ping always showed "پردازش: 0.000 ثانیه"). The value was
+	// never wrong — command-handler's own handling of a ping really does
+	// take a few hundred microseconds — but .Milliseconds() truncates
+	// toward zero, so the entire measurement was thrown away before it was
+	// ever sent. A timing field whose unit is coarser than the thing it
+	// times can only ever report zero.
+	ReceiveLatencyUS    int64 `json:"receive_latency_us,omitempty"`
+	ProcessingLatencyUS int64 `json:"processing_latency_us,omitempty"`
+	// PingDetailed asks for the full per-leg breakdown instead of the
+	// one-line "the bot is online" answer (2026-08-23 user request:
+	// "پینگ برای مالک به پایین اینجوری نمایش داده بشه").
+	//
+	// Set only for the bot's own root admin. Everyone from a group's owner
+	// downwards gets the short form: the leg breakdown exists to tell the
+	// operator which hop is slow, and to anyone else it is four numbers
+	// that answer a question they did not ask.
+	PingDetailed bool `json:"ping_detailed,omitempty"`
+	// QueueLatencyUS is dispatcher → command-handler: NATS transit plus
+	// whatever the consumer was busy with. Both ends are read on the same
+	// host, so this is exact regardless of clock sync — it is the only leg
+	// of the four that measures this system's own responsiveness rather
+	// than the internet's.
+	QueueLatencyUS int64 `json:"queue_latency_us,omitempty"`
 }
 
 // MinActionDurationSecs/MaxActionDurationSecs are Telegram's own
@@ -522,6 +639,20 @@ const (
 	// list verbatim.
 	ActionApproveJoinRequest ActionType = "approve_join_request"
 	ActionDeclineJoinRequest ActionType = "decline_join_request"
+	// ActionSetGroupTitle changes the group's own Telegram title (Reason =
+	// new title, 1-128 chars) via setChatTitle — plan 083. That client
+	// method existed since plan 017/030's moderation-toolbox API-coverage
+	// pass but had zero callers anywhere until this action/command wired
+	// it up; same "built but unreachable" bug class this session found
+	// repeatedly in groupsettings fields (see plans 068/072/074-076), just
+	// this time in a Telegram client method instead of a settings field.
+	ActionSetGroupTitle ActionType = "set_group_title"
+	// ActionPing (super-admin /ping diagnostic, 2026-08-16) sends a
+	// placeholder message, times that send call, then edits it to show
+	// receive/processing/send latency in seconds — see
+	// ReceiveLatencyUS/ProcessingLatencyUS's own doc comments and
+	// action-worker's execute() ActionPing case for the full breakdown.
+	ActionPing ActionType = "ping"
 )
 
 // Priority Action Queue tiers (prog.md §19).
@@ -592,6 +723,15 @@ const (
 	ViolationZalgo       ViolationType = "zalgo_text"
 	ViolationEmoji       ViolationType = "excess_emoji"
 	ViolationMention     ViolationType = "mention_spam"
+
+	// Plan 089 Phase 2 (2026-08-16) — entity-based content locks (see
+	// rules/checks_lang.go's PlainTextRule/NumbersRule/CodeRule/BoldRule/
+	// ItalicRule).
+	ViolationPlainText ViolationType = "plain_text"
+	ViolationNumbers   ViolationType = "numbers"
+	ViolationCode      ViolationType = "code_format"
+	ViolationBold      ViolationType = "bold_format"
+	ViolationItalic    ViolationType = "italic_format"
 )
 
 type Violation struct {
@@ -641,7 +781,7 @@ type Violation struct {
 // or a miss/disabled entry falls through to exactly today's severity
 // behavior, unchanged. Plan 019's own Failure Handling clause: an
 // unavailable/invalid policy must fall back, never drop the violation.
-func BuildActionsFromViolations(event TextEvent, violations []Violation, policies map[PolicyKey]PolicySpec) []ActionRequest {
+func BuildActionsFromViolations(lang locale.Lang, event TextEvent, violations []Violation, policies map[PolicyKey]PolicySpec) []ActionRequest {
 	if len(violations) == 0 {
 		return nil
 	}
@@ -656,31 +796,67 @@ func BuildActionsFromViolations(event TextEvent, violations []Violation, policie
 	reason := string(worst.Type) + ": " + worst.Detail
 	// RuleName/RuleVersion/Confidence (prog.md §23/§45) identify which
 	// Rule Engine plugin drove this decision and how confident it was,
-	// threaded through to action-worker's audit log.
+	// threaded through to action-worker's audit log. reason itself stays
+	// internal (audit_log only) — see appendAutoNotice for the actual
+	// user-facing text, added 2026-08-18 at explicit user request.
 
 	if worst.PolicyKey != "" {
 		if spec, ok := policies[worst.PolicyKey]; ok && spec.Enabled {
-			return actionsFromPolicy(event, worst, spec, reason)
+			return appendAutoNotice(lang, event.ChatID, displayLabel(event), actionsFromPolicy(event, worst, spec, reason))
 		}
 	}
 
-	switch maxSev {
-	case 1:
-		return []ActionRequest{
-			{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: ActionDelete, Reason: reason, RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence},
-			{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: ActionWarn, Reason: reason, RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence},
-		}
-	case 2:
-		return []ActionRequest{
-			{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: ActionDelete, Reason: reason, RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence},
-			{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: ActionMute, Reason: reason, Duration: 3600, RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence},
-		}
-	case 3:
-		return []ActionRequest{
-			{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: ActionGlobalBan, Reason: reason, Global: true, RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence},
-		}
+	// Severity 0 is a detection-only finding — CrossGroupRule is the
+	// standing example: it exists to observe advertising patterns across
+	// groups and record them, never to act (see that rule's own doc
+	// comment and the 2026-08-19 requirement "باید نظارت و تشخیص باشه و
+	// نباید اکشنی داشته باشه"). The old severity ladder gave it nothing to
+	// match on and so returned nil; the delete-only default below would
+	// otherwise start deleting for it.
+	if maxSev <= 0 {
+		return nil
 	}
-	return nil
+
+	// Default when the group has configured no policy for this feature:
+	// delete the message, and nothing else.
+	//
+	// 2026-08-22, at explicit user request ("لینک و این چیزا همشون تنظیم
+	// پیش‌فرض پاک کردن باشه"). This replaces a three-step severity ladder
+	// that escalated on its own — severity 1 warned, severity 2 muted for
+	// an hour, and severity 3 issued an ActionGlobalBan, a ban across every
+	// group this bot serves, with no admin ever having asked for it.
+	//
+	// A lock's job is to keep the content out. What should happen to the
+	// *sender* beyond that is a judgement call belonging to the group's
+	// admins, who express it with "قفل <چیز> اخطار/سکوت/مسدود" (see
+	// command-handler's lockmode.go, which writes the PolicySpec consulted
+	// just above). Silence is the right default: deleting a link is
+	// self-explanatory, while muting or banning someone for one is a
+	// decision that needs an owner.
+	//
+	// Severity still exists and still ranks violations — it picks `worst`
+	// above, and drives the audit trail — it simply no longer selects a
+	// punishment by itself.
+	return appendAutoNotice(lang, event.ChatID, displayLabel(event), []ActionRequest{
+		{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID,
+			Action: ActionDelete, Reason: reason,
+			RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence},
+	})
+}
+
+// displayLabel is the best name this event carries for the user who sent
+// it. message-analyzer/dispatcher never look a display name up (that costs
+// a Telegram round trip on every message), so the username is the only one
+// available here; the numeric id is the honest fallback and is what these
+// notices showed before they had a name slot at all.
+func displayLabel(event TextEvent) string {
+	if n := strings.TrimSpace(event.FirstName); n != "" {
+		return n
+	}
+	if u := strings.TrimSpace(event.Username); u != "" {
+		return "@" + u
+	}
+	return strconv.FormatInt(event.UserID, 10)
 }
 
 // actionsFromPolicy builds the ActionRequest(s) an enabled PolicySpec
@@ -708,6 +884,84 @@ func actionsFromPolicy(event TextEvent, worst Violation, spec PolicySpec, reason
 		})
 	}
 	return actions
+}
+
+// appendAutoNotice adds one user-facing chat message to an automated
+// (Rule Engine / structural-lock) action set, but only when that set
+// contains something beyond a plain delete — added 2026-08-18 at explicit
+// user request: silently deleting a locked message (e.g. a link) needs no
+// explanation, but muting/warning/banning someone does. Never exposes the
+// internal rule name/detail (that stays in Reason, for the audit log
+// only) — just plain language describing what happened. A manual admin
+// command (e.g. /ban) never reaches this function at all; it already
+// builds its own confirmation text in command-handler.
+//
+// The notice is sent as an **ephemeral message** — Telegram's "only
+// visible to you", Bot API 10.2's receiver_user_id (2026-08-21 user
+// request). Only the offender sees it; the rest of the group sees the
+// offending message simply disappear. This is the right default for an
+// automated notice: it is feedback owed to one person, not an
+// announcement, and it removes the pile-up of bot scolding that a busy
+// group otherwise accumulates. Nothing depends on it arriving — see
+// ActionRequest.Ephemeral for why that matters.
+//
+// Setting UserID/ReceiverUserID also fixes a real pre-existing bug: the
+// notice used to carry no user identity at all, so action-worker's
+// botMessageFingerprint (GroupID + UserID + text + ReceiverUserID + …)
+// hashed identically for every offender. Two users tripping the same
+// lock inside the group's dedup window collapsed to one claim, and the
+// second user's notice was silently dropped as a duplicate.
+// who is the offender's display label for the notice's %[2]s slot,
+// falling back to their numeric id when no name is known — which renders
+// exactly what these templates used to show before they gained a name
+// argument, so the fallback is a real fallback and not a placeholder.
+func appendAutoNotice(lang locale.Lang, chatID int64, who string, actions []ActionRequest) []ActionRequest {
+	for _, a := range actions {
+		var text string
+		switch a.Action {
+		case ActionWarn:
+			// Deliberately no notice here. An automated warn's user-facing
+			// text has to state where the user now stands ("2/3"), and that
+			// count only exists after action-worker records the warn — so
+			// action-worker sends it (applyAutomatedWarn). Emitting one here
+			// too would double-message the offender, and the one from here
+			// would be the less informative of the two.
+			continue
+		case ActionMute:
+			text = locale.T(lang, "auto.action_mute", locale.Mention(a.UserID, who), humanizeSecondsForNotice(lang, a.Duration))
+		case ActionKick:
+			text = locale.T(lang, "auto.action_kick", locale.Mention(a.UserID, who))
+		case ActionBan, ActionGlobalBan:
+			text = locale.T(lang, "auto.action_ban", locale.Mention(a.UserID, who))
+		default:
+			continue
+		}
+		return append(actions, ActionRequest{
+			GroupID: chatID, UserID: a.UserID, Action: ActionSendMessage, Reason: text,
+			Ephemeral: true, ReceiverUserID: a.UserID,
+		})
+	}
+	return actions
+}
+
+// humanizeSecondsForNotice is a minimal fa/en duration phrase for
+// appendAutoNotice's mute notice — deliberately not shared with
+// command-handler's own humanDurationFa/En (that package already imports
+// shared/models, so the reverse import would cycle); same small-per-
+// package-duplicate precedent as permissionsForChatAdmin's own doc
+// comment elsewhere in this codebase.
+func humanizeSecondsForNotice(lang locale.Lang, seconds int) string {
+	hours := seconds / 3600
+	if lang == locale.En {
+		if hours <= 1 {
+			return "1 hour"
+		}
+		return fmt.Sprintf("%d hours", hours)
+	}
+	if hours <= 1 {
+		return "۱ ساعت"
+	}
+	return fmt.Sprintf("%d ساعت", hours)
 }
 
 // ── Misc ──────────────────────────────────────────────────────────────────────
@@ -782,10 +1036,15 @@ const (
 	SubjectRaw = "telegram.updates.raw.*"
 	// SubjectRawFmt builds the concrete per-bot publish subject:
 	// fmt.Sprintf(SubjectRawFmt, botLabel), e.g. "telegram.updates.raw.bot1".
-	SubjectRawFmt          = "telegram.updates.raw.%s"
-	SubjectText            = "events.message.text"
-	SubjectCommand         = "events.message.command"
-	SubjectMedia           = "events.message.media"
+	SubjectRawFmt  = "telegram.updates.raw.%s"
+	SubjectText    = "events.message.text"
+	SubjectCommand = "events.message.command"
+	SubjectMedia   = "events.message.media"
+	// SubjectMediaFilter is a separate copy of normalized media metadata
+	// for exact file_unique_id moderation. It must not overlap SubjectMedia:
+	// the TELEGRAM stream uses WorkQueuePolicy and nsfw-scanner already owns
+	// the SubjectMedia consumer.
+	SubjectMediaFilter     = "events.message.media_filter"
 	SubjectChatAction      = "events.chat.action"
 	SubjectChannelPost     = "events.channel.post"
 	SubjectChatJoinRequest = "events.chat.join_request"
@@ -892,14 +1151,28 @@ type CaptchaTimeoutTask struct {
 	UserID  int64 `json:"user_id"`
 }
 
-// TaskTypePanelTimeout — scheduled by command-handler every time it edits
-// an open /panel/pv/superpanel message (see cmdhandler.publishPanelEdit),
-// handled by action-worker (only it holds Telegram clients). Text is
-// carried pre-localized rather than looked up by action-worker itself —
-// action-worker has no shared/locale dependency anywhere, same convention
-// sendWarnMessage's callers already follow (pre-built text in, never a
-// locale key).
+// TaskTypeVIPExpire (plan 089 Phase 2 continued, 2026-08-16, تنظیم ویژه X Y
+// — DigiAnti's own time-limited VIP grant): scheduled by command-handler's
+// /addvip when a duration is given, handled by action-worker since that's
+// the pattern every other cross-service task type here already follows
+// (same reasoning as TaskTypeCaptchaTimeout above) — action-worker itself
+// has no special reason to hold groupsettings.Store over command-handler,
+// but consistency with the established split matters more than which
+// specific service happens to own the timer.
+const TaskTypeVIPExpire = "vip_expire"
+
+type VIPExpireTask struct {
+	GroupID int64 `json:"group_id"`
+	UserID  int64 `json:"user_id"`
+}
+
+// TaskTypePanelTimeout is scheduled once after the initial panel send and
+// again on every interaction. Action-worker deletes the panel only when the
+// sliding Redis activity flag has expired. Text remains for backward wire
+// compatibility with already-scheduled tasks and is no longer displayed.
 const TaskTypePanelTimeout = "panel_timeout"
+
+const DefaultPanelIdleSeconds = 5 * 60
 
 type PanelTimeoutTask struct {
 	ChatID    int64  `json:"chat_id"`
@@ -956,8 +1229,11 @@ type ScheduledPostTask struct {
 const TaskTypeNightModeCheck = "night_mode_check"
 
 type NightModeCheckTask struct {
-	GroupID    int64 `json:"group_id"`
-	ShouldLock bool  `json:"should_lock"`
+	GroupID    int64  `json:"group_id"`
+	ShouldLock bool   `json:"should_lock"`
+	StartHour  int    `json:"start_hour"`
+	EndHour    int    `json:"end_hour"`
+	Timezone   string `json:"timezone"`
 }
 
 // TaskTypeLotteryDraw — scheduled by command-handler when a lottery is

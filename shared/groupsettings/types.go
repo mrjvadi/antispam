@@ -50,11 +50,11 @@ const (
 	PermManageGroupIntelligence = 16384 // CanManageGroupIntelligence
 )
 
-// Settings is a group's full configuration. Pointer fields are "unset — use
-// the caller's system-default env var," matching the convention already
-// used for FloodMaxMsgs/MaxLinksAllowed before this package existed. This
-// struct's json tags are the exact shape cached in Redis — no separate
-// serialization layer.
+// Settings is a group's full durable configuration. Defaults are defined by
+// defaultSettings and persisted by /setup; runtime services never consult ENV
+// for these group policies. Pointer fields retain "unset" only where the
+// domain needs a third state. This struct's JSON tags are the exact shape
+// cached in Redis — no separate serialization layer.
 type Settings struct {
 	AntiSpamEnabled   bool `json:"anti_spam_enabled"`
 	NSFWEnabled       bool `json:"nsfw_scan_enabled"`
@@ -63,11 +63,30 @@ type Settings struct {
 	FloodWindowSecs   *int `json:"flood_window_secs,omitempty"`
 	MaxLinksAllowed   *int `json:"max_links_allowed,omitempty"`
 	WarnLimit         int  `json:"warn_limit"`
+	// WarnLimitAction is what happens when a user reaches WarnLimit
+	// (2026-08-22 user request: "کاربر نیازی نیست بن بشه و این اصلا نباید
+	// اتفاق بیفته مگر خود ادمین‌ها تنظیم بن بهش بدن").
+	//
+	// Defaults to mute. An automatic ban is a decision only a group's own
+	// admins should be able to make, so it is never the fallback — reaching
+	// a warn limit is evidence of nuisance, not of an account that must be
+	// removed, and a wrong ban costs far more than a wrong mute.
+	WarnLimitAction models.PolicyAction `json:"warn_limit_action,omitempty"`
+	// WarnLimitDuration is how long WarnLimitAction restricts for, in
+	// seconds, when the action is a timed one (mute). Zero means the
+	// package default.
+	WarnLimitDuration int64 `json:"warn_limit_duration,omitempty"`
 
 	BlockForwarded     bool `json:"block_forwarded"`
 	MaxHashtagsAllowed *int `json:"max_hashtags_allowed,omitempty"`
 	BlockInlineBots    bool `json:"block_inline_bots"`
 	AutoDeleteSecs     *int `json:"auto_delete_secs,omitempty"`
+	// BotMessageDedupSecs suppresses identical bot-authored output in one
+	// group for this many seconds. CommandCleanupSecs delays removal of an
+	// allowed command invocation. Both are durable per-group settings; zero
+	// disables the respective behavior.
+	BotMessageDedupSecs int `json:"bot_message_dedup_secs"`
+	CommandCleanupSecs  int `json:"command_cleanup_secs"`
 
 	// The remaining fields are /setup's named "locks" (prog.md's DigiAnti-
 	// style install message) — each backs a real enforcement path, not just
@@ -78,6 +97,38 @@ type Settings struct {
 	BlockBotAdder        bool `json:"block_bot_adder"`        // قفل اد کننده ربات: punish whoever added an unknown bot
 	BlockPublicCommands  bool `json:"block_public_commands"`  // قفل دستورات عمومی: utility commands (price/weather/...) admin-only
 	WelcomeEnabled       bool `json:"welcome_enabled"`        // خوش‌آمدگویی: send a welcome message on join
+	// BlockTabchi (قفل تبچی, 2026-08-18) is the ENFORCEMENT half of the
+	// Tabchi detector — see db/migrations/024_tabchi.sql for what a
+	// Tabchi is. Detection runs for every group unconditionally and is
+	// pure observation; this flag is what lets a group act on the shared
+	// result (ban a confirmed Tabchi on join, and on their next message).
+	// Off by default everywhere, including /setup: banning someone on a
+	// cross-group signal is exactly the behavior that produced false
+	// positives before this system existed, so a group opts in.
+	BlockTabchi bool `json:"block_tabchi,omitempty"`
+	// ShareGlobalPatterns (2026-08-18) opts this group into prog.md
+	// §32.8's Global Pattern Library. That section is explicit that the
+	// capability "Must be: Opt-in, Privacy-aware", so this defaults to
+	// false and nothing leaves the group without it. Even when enabled,
+	// the only thing that ever crosses a group boundary is an anonymized
+	// pattern string (today: a domain the group's own link lock already
+	// acted on) plus a count — never a message, a user, or this group's
+	// identity. See services/learning-worker.
+	ShareGlobalPatterns bool `json:"share_global_patterns,omitempty"`
+	// TabchiHoneypot (تله تبچی, 2026-08-18) marks this group as a trap.
+	// Tabchi accounts harvest invite links and auto-join whatever they
+	// find, so a group whose link is seeded purely as bait catches them
+	// by their own behavior — the user's own idea: "بعضی وقتا میایم لینک
+	// ی گروه رو میفرستیم که تله تبچی ها باشن چون تبچی ها میان لینک ها رو
+	// باز میکنن و وارد میشن و اونجا میشه تشخیص داد".
+	//
+	// Joining a honeypot is strong evidence but never sufficient on its
+	// own: it contributes no groups_hit (that only counts groups with
+	// real ad evidence), and ScoreTabchi refuses any status at all below
+	// MinGroups — so a trap join alone can never ban anyone, however
+	// suspicious. Only turn this on for a group that exists solely as
+	// bait; a real group with real members must never be one.
+	TabchiHoneypot bool `json:"tabchi_honeypot,omitempty"`
 
 	// Language selects which shared/locale catalog every reply to this
 	// group is rendered in (prog.md §53's "Group language"). Empty string
@@ -122,6 +173,37 @@ type Settings struct {
 	// use, not applied automatically.
 	Policies map[models.PolicyKey]models.PolicySpec `json:"policies,omitempty"`
 
+	// TopicOverrides (2026-08-18, explicit user request): per-forum-topic
+	// lock overrides — e.g. a group where every topic blocks links except
+	// one dedicated promotion topic. Keyed by message_thread_id (the
+	// group's default "General" topic, and every non-forum group, never
+	// appears here — see dispatcher's own MessageThreadID doc comment),
+	// then by the same short toggle key /panel's lockToggles/advToggles
+	// already use ("photo", "pin", "link", "forwarded", ...) — deliberately
+	// not models.PolicyKey, a separate, narrower concept (Plan 019's
+	// future per-feature punishment model) this feature has nothing to do
+	// with. true = force-blocked in this topic even if the group default
+	// allows it; false = force-allowed even if the group default blocks
+	// it. A key absent from the inner map, or the topic absent from the
+	// outer map, means "use the group-wide setting" — same
+	// nil-means-inherit convention as Policies above. See EffectiveLock.
+	TopicOverrides map[int64]map[string]bool `json:"topic_overrides,omitempty"`
+
+	// AppVersion (2026-08-18, explicit user request — "وقتی چیزی اضافه یا
+	// کم می‌کنیم ربات به‌هم نریزه") records which CurrentAppVersion this
+	// group's document was last fully written under. Store.Get compares
+	// it against CurrentAppVersion on every read; a mismatch (an older
+	// group whose doc predates a field this code now expects, or was
+	// never explicitly written for a field added later) triggers a
+	// best-effort background no-op UpdateSettings, which — exactly like
+	// /setup's own "materialize the complete current Settings shape"
+	// re-run — reads the doc, changes nothing about any existing value,
+	// and writes the FULL current shape back, so any newly added field
+	// gets its default persisted without touching what's already there.
+	// A brand-new group's own defaultSettings() sets this to
+	// CurrentAppVersion directly, so a fresh /setup never re-triggers it.
+	AppVersion int `json:"app_version,omitempty"`
+
 	// ── Lock/settings expansion (2026-07-28) — closes the granularity gap
 	// against Rose (missrose.org/docs) and DigiAnti's reference panels; see
 	// project memory reference_rose_bot_docs.md / reference_digianti_panel_screenshots.md.
@@ -152,6 +234,55 @@ type Settings struct {
 	BlockGiveaway  bool `json:"block_giveaway,omitempty"`
 	BlockChecklist bool `json:"block_checklist,omitempty"`
 
+	// Plan 089 Phase 1 (DigiAnti lock-parity batch, 2026-08-16): same
+	// structural-check-only shape as the block above — no new Telegram
+	// field carries a file_id, so none of these touch the media/NSFW
+	// pipeline.
+	BlockPin bool `json:"block_pin,omitempty"` // سنجاق: a dedicated toggle for the "pinned_message" service notification specifically, split out from the general BlockTelegramService catch-all
+	// BlockJoinViaLink/BlockMemberAdded (2026-08-18): DigiAnti splits the
+	// single "قفل سرویس" catch-all into "حذف پیام ورود با لینک" and "حذف
+	// پیام افزودن عضو" — added at the user's explicit request, matching
+	// their reference screenshot. Both key off the same new_chat_members
+	// service message BlockTelegramService already covers; the only
+	// distinguishing signal Telegram gives is whether the message's own
+	// sender is the joining user (self-join, typically via invite link) or
+	// someone else (that admin/member added them) — see routeMessage's
+	// join handling for exactly how this is split.
+	BlockJoinViaLink bool `json:"block_join_via_link,omitempty"` // ورود با لینک: a member who joined themselves (self == sender)
+	BlockMemberAdded bool `json:"block_member_added,omitempty"`  // افزودن عضو: a member added to the group by someone else
+	// BlockVideoChat (2026-08-18): DigiAnti's "حذف پیام‌های ویدیو چت" —
+	// the video_chat_started/ended/scheduled/participants_invited service
+	// messages, none of which carry a file_id (structural check only, same
+	// shape as every other lock in this block).
+	BlockVideoChat bool `json:"block_video_chat,omitempty"` // ویدیو چت: video_chat_started/ended/scheduled/participants_invited service messages
+	// BlockCommunity (2026-08-21, Bot API 10.2 "Communities"): the
+	// community_chat_added / community_chat_removed service messages
+	// Telegram posts when this chat is added to or removed from a
+	// Community (its new grouping of related chats). Same structural,
+	// no-file_id shape as BlockVideoChat directly above — and same reason
+	// for existing as a separate toggle rather than only living under the
+	// blanket tgservice lock: a group that wants its own membership
+	// churn quiet may still want to see community changes, which are
+	// rare and structurally significant.
+	BlockCommunity       bool `json:"block_community,omitempty"`        // کامیونیتی: community_chat_added/community_chat_removed service messages
+	BlockSpoiler         bool `json:"block_spoiler,omitempty"`          // اسپویلر: has_media_spoiler on a photo/video/animation message
+	BlockAnimatedSticker bool `json:"block_animated_sticker,omitempty"` // استیکر متحرک: distinct from the plain BlockSticker above
+	BlockEditedMessage   bool `json:"block_edited_message,omitempty"`   // ویرایش پیام: an edited_message update whose content is plain text
+	BlockEditedMedia     bool `json:"block_edited_media,omitempty"`     // ویرایش رسانه: an edited_message update whose content carries media
+	BlockReply           bool `json:"block_reply,omitempty"`            // ریپلای: any reply_to_message within this same chat
+	BlockExternalReply   bool `json:"block_external_reply,omitempty"`   // ریپلای خارجی: external_reply — quoting a message from a different chat
+
+	// Plan 089 Phase 2 (2026-08-16) — structural locks, same shape as
+	// Phase 1 above. See that plan's own "Phase 2 design decisions"
+	// section for the reasoning behind each mapping.
+	BlockGuestBot       bool `json:"block_guest_bot,omitempty"`       // ربات مهمان: a message from a bot that isn't one of this group's own registered Action Bots
+	BlockAnonymousAdmin bool `json:"block_anonymous_admin,omitempty"` // هویت مخفی: sender_chat present (Telegram's "send as the group" feature)
+	BlockPlainText      bool `json:"block_plain_text,omitempty"`      // متن: any ordinary text message, regardless of language/formatting
+	BlockNumbers        bool `json:"block_numbers,omitempty"`         // اعداد: a phone_number entity
+	BlockCode           bool `json:"block_code,omitempty"`            // کد: a code or pre (code block) entity
+	BlockBold           bool `json:"block_bold,omitempty"`            // بولد: a bold entity
+	BlockItalic         bool `json:"block_italic,omitempty"`          // ایتالیک: an italic entity
+
 	// Content locks (message-analyzer Rule Engine — see rules/checks_lang.go).
 	BlockCyrillic     bool `json:"block_cyrillic,omitempty"`
 	BlockEnglishText  bool `json:"block_english_text,omitempty"`
@@ -160,6 +291,15 @@ type Settings struct {
 	BlockEmoji        bool `json:"block_emoji,omitempty"`
 	BlockMention      bool `json:"block_mention,omitempty"`
 	BlockDuplicateMsg bool `json:"block_duplicate_msg,omitempty"` // پیام تکراری: same text reposted by the same user in this group
+	// BlockProfanity (plan 089 Phase 0): ProfanityRule (plan 088) has run
+	// unconditionally since it shipped — no groupsettings field, no /panel
+	// toggle, so an admin could never see it was on or turn it off. A
+	// pointer, not a plain bool, so an unset group (every group as of this
+	// field's introduction) keeps today's actual behavior (filter active)
+	// rather than a bare bool zero-value silently disabling already-live
+	// filtering the moment this field was added — same convention as
+	// BanRevokeMessages above. See ProfanityEnabled().
+	BlockProfanity *bool `json:"block_profanity,omitempty"`
 
 	// MaxTextLength generalizes LongTextRule's threshold (character count)
 	// from a hardcoded system default to a per-group override — nil means
@@ -270,9 +410,12 @@ type Settings struct {
 	// isExempt/matchFilter (services/message-analyzer/msganalyzer/
 	// filters.go) need zero additional Mongo or Redis calls at all — pure
 	// map lookups on a value the caller already has in hand.
-	Filters    map[string]FilterEntry    `json:"filters,omitempty"`
-	Exemptions map[string]ExemptionEntry `json:"exemptions,omitempty"`
-	Titles     map[string]TitleEntry     `json:"titles,omitempty"`
+	Filters      map[string]FilterEntry      `json:"filters,omitempty"`
+	MediaFilters map[string]MediaFilterEntry `json:"media_filters,omitempty"`
+	Exemptions   map[string]ExemptionEntry   `json:"exemptions,omitempty"`
+	Titles       map[string]TitleEntry       `json:"titles,omitempty"`
+	// VIPs (plan 089 Phase 2) — see VIPEntry's own doc comment.
+	VIPs map[string]VIPEntry `json:"vips,omitempty"`
 
 	// RulesTemplate is /rules' content — text/media/buttons, set by
 	// /setrules (plan 008 §8.4/§6.1). Supersedes the plain-text-only
@@ -302,6 +445,22 @@ type Settings struct {
 	// enforced at write time by AddDisabledCommand, not just at read time.
 	DisabledCommands          []string `json:"disabled_commands,omitempty"`
 	DeleteDisabledInvocations bool     `json:"delete_disabled_invocations,omitempty"`
+
+	// AllowedUsernames / AllowedForwardSources (plan 089 Phase 2, یوزرنیم
+	// مجاز / فوروارد مجاز): small per-group whitelists exempting specific
+	// @usernames from BlockMention and specific forward-origin chats
+	// (username or numeric chat id, as a string) from BlockForwarded — a
+	// plain []string, same shape as DisabledCommands, not a growing content
+	// log like notes/filters.
+	AllowedUsernames      []string `json:"allowed_usernames,omitempty"`
+	AllowedForwardSources []string `json:"allowed_forward_sources,omitempty"`
+
+	// TempMediaSecs (plan 089 Phase 2, رسانه موقت): when set, any
+	// user-sent media message is auto-deleted this many seconds after it's
+	// posted — reuses action-worker's existing scheduleMessageDelete/
+	// DeleteAfterSeconds mechanism (built for the bot's own sends) rather
+	// than a new scheduling path. nil means the feature is off (default).
+	TempMediaSecs *int `json:"temp_media_secs,omitempty"`
 
 	// ChatStatus (Plan 017 Phase B, sub-step 2 — plan 050) is a snapshot of
 	// getChat's ChatFullInfo group-status fields (join_by_request,
@@ -362,6 +521,38 @@ type ChatStatus struct {
 	// data might be, same transparency /report and /id already give around
 	// their own live-vs-cached data.
 	UpdatedAt int64 `json:"updated_at,omitempty"`
+	// Permissions is the group's own default ChatPermissions, captured by
+	// the same sweep — the fix for a real bug (found 2026-08-15): unmuting a
+	// user or reopening a locked group used to always set every one of
+	// Telegram's 16 ChatPermissions flags to true, discarding whatever
+	// restrictive defaults the group actually had (e.g. "members can't pin
+	// messages" or "members can't change info") in favor of "everyone can do
+	// everything." nil (no sweep snapshot yet) keeps the old all-true
+	// behavior — strictly no worse than before, not a regression.
+	Permissions *ChatPermissionsSnapshot `json:"permissions,omitempty"`
+}
+
+// ChatPermissionsSnapshot mirrors Telegram's own ChatPermissions object
+// (all 16 current flags, traced the same way action-worker's
+// allChatPermissionsJSON already was — see that function's own doc comment
+// for the changelog-entry-by-entry trace).
+type ChatPermissionsSnapshot struct {
+	CanSendMessages       bool `json:"can_send_messages"`
+	CanSendAudios         bool `json:"can_send_audios"`
+	CanSendDocuments      bool `json:"can_send_documents"`
+	CanSendPhotos         bool `json:"can_send_photos"`
+	CanSendVideos         bool `json:"can_send_videos"`
+	CanSendVideoNotes     bool `json:"can_send_video_notes"`
+	CanSendVoiceNotes     bool `json:"can_send_voice_notes"`
+	CanSendPolls          bool `json:"can_send_polls"`
+	CanSendOtherMessages  bool `json:"can_send_other_messages"`
+	CanAddWebPagePreviews bool `json:"can_add_web_page_previews"`
+	CanChangeInfo         bool `json:"can_change_info"`
+	CanInviteUsers        bool `json:"can_invite_users"`
+	CanPinMessages        bool `json:"can_pin_messages"`
+	CanManageTopics       bool `json:"can_manage_topics"`
+	CanEditTag            bool `json:"can_edit_tag"`
+	CanReactToMessages    bool `json:"can_react_to_messages"`
 }
 
 // RulePolicy is a group's Rule Engine configuration — plan 009 §15.1's
@@ -404,6 +595,51 @@ var ProtectedCommands = map[string]bool{
 // already be a canonical ID (the caller resolves triggers first).
 func (s Settings) IsCommandDisabled(cmd string) bool {
 	return slices.Contains(s.DisabledCommands, cmd)
+}
+
+// ProfanityEnabled resolves BlockProfanity's nil-means-true default — see
+// that field's own doc comment.
+func (s Settings) ProfanityEnabled() bool {
+	return s.BlockProfanity == nil || *s.BlockProfanity
+}
+
+// AdRestrictive reports whether this group — or, in a forum, this
+// specific topic — actually forbids advertising, which is the
+// precondition for treating a promotional message here as evidence of
+// anything (2026-08-18, explicit user requirement: "بعضی از گروه‌ها برای
+// تبلیغات هستن... اگه قفل لینک باز بود و فروارد باز بود خیلی روی
+// شناسایی تبچی‌ها تاثیر نزاره چون باعث میشه همه‌ی افراد داخل اون چت رو
+// به عنوان تبچی شناسایی بشه").
+//
+// The test is deliberately "does this group ban links OR forwards" — a
+// group that allows both has, by its own configuration, declared that
+// promotional content is welcome, so posting it there says nothing about
+// the sender. Resolved through EffectiveLock so a single advertising
+// TOPIC inside an otherwise strict forum group is excluded on its own,
+// without disarming detection for the rest of that group.
+func (s Settings) AdRestrictive(topicID int64) bool {
+	linkLocked := s.EffectiveLock(topicID, "link", s.MaxLinksAllowed != nil && *s.MaxLinksAllowed == 0)
+	forwardLocked := s.EffectiveLock(topicID, "fwd", s.BlockForwarded)
+	return linkLocked || forwardLocked
+}
+
+// EffectiveLock resolves whether a lock identified by key is active for a
+// specific message, honoring TopicOverrides before falling back to the
+// group-wide groupDefault (2026-08-18). topicID is the message's
+// message_thread_id — 0 for a non-forum group or a message in the
+// default "General" topic, which never has an override and always uses
+// groupDefault directly (the common case, checked first so it costs
+// nothing beyond the map's own nil check).
+func (s Settings) EffectiveLock(topicID int64, key string, groupDefault bool) bool {
+	if topicID == 0 || s.TopicOverrides == nil {
+		return groupDefault
+	}
+	if overrides, ok := s.TopicOverrides[topicID]; ok {
+		if v, ok := overrides[key]; ok {
+			return v
+		}
+	}
+	return groupDefault
 }
 
 // MaxTemplateTextLength bounds MessageTemplate.Text — Rules/Welcome/
@@ -450,9 +686,23 @@ type TemplateButton struct {
 	URL  string `json:"url"`
 }
 
-// FilterEntry is one auto-reply trigger→content pair — see Settings.Filters.
+// FilterEntry is one blocked word/phrase — see Settings.Filters. A message
+// containing it gets deleted (DigiAnti's کلمات فیلتر); this is deliberately
+// not an auto-reply — that's what notes (Settings via mongostore's own
+// notes collection) are for. Originally built the other way around
+// (trigger→reply content, Rose's own "filters" concept) — corrected
+// 2026-08-13 per direct user feedback: "فیلتر یعنی وقتی اون کلمه توی متن
+// بود حذف یا کاری بکن نه این که بیا اون رو پاسخ بده."
 type FilterEntry struct {
-	Content   string    `json:"content"`
+	SetBy     int64     `json:"set_by"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// MediaFilterEntry blocks one exact Telegram media object. The map key is
+// file_unique_id (stable across bots and resends); MediaType is retained for
+// readable administration output.
+type MediaFilterEntry struct {
+	MediaType string    `json:"media_type"`
 	SetBy     int64     `json:"set_by"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -460,6 +710,17 @@ type FilterEntry struct {
 // ExemptionEntry is one user's exemption in a group — see
 // Settings.Exemptions.
 type ExemptionEntry struct {
+	AddedBy   int64     `json:"added_by"`
+	Reason    string    `json:"reason,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// VIPEntry is one user's VIP status in a group (plan 089 Phase 2, اعضای
+// ویژه) — same shape and Rule-Engine-immunity behavior as ExemptionEntry,
+// kept a deliberately separate map (not aliased to Exemptions) so /panel's
+// لیست‌ها stats line can show two real, independently meaningful counts
+// (اعضای ویژه vs معاف‌شدگان), matching DigiAnti's own panel.
+type VIPEntry struct {
 	AddedBy   int64     `json:"added_by"`
 	Reason    string    `json:"reason,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -494,14 +755,39 @@ type Snapshot struct {
 // defaultSettings mirrors the old Postgres `groups` table's column defaults,
 // used when a group has no settings document yet.
 func defaultSettings() Settings {
+	autoDeleteSecs := DefaultAutoDeleteSecs
 	return Settings{
-		AntiSpamEnabled:   true,
-		NSFWEnabled:       true,
-		CrossGroupEnabled: true,
-		WarnLimit:         3,
-		Language:          "fa",
+		AntiSpamEnabled:     true,
+		NSFWEnabled:         true,
+		CrossGroupEnabled:   true,
+		WarnLimit:           3,
+		WarnLimitAction:     models.PolicyActionMute,
+		WarnLimitDuration:   DefaultWarnLimitDurationSecs,
+		Language:            "fa",
+		AutoDeleteSecs:      &autoDeleteSecs,
+		BotMessageDedupSecs: DefaultBotMessageDedupSecs,
+		CommandCleanupSecs:  DefaultCommandCleanupSecs,
+		AppVersion:          CurrentAppVersion,
 	}
 }
+
+const (
+	DefaultAutoDeleteSecs      = 180
+	DefaultBotMessageDedupSecs = 60
+	DefaultCommandCleanupSecs  = 180
+)
+
+// CurrentAppVersion (2026-08-18) is bumped by hand exactly once per
+// deploy that adds/renames/removes a Settings field an existing group's
+// document might be missing — never per every unrelated code change.
+// Store.Get uses it (see Settings.AppVersion's own doc comment) to
+// self-heal a group's persisted document without an admin ever needing
+// to manually re-run /setup.
+// Bumped to 2 on 2026-08-18 by BlockTabchi (قفل تبچی) — the first real
+// use of this mechanism: every existing group's document gets the new
+// field's default persisted on its next read, with no admin action and
+// no existing value touched.
+const CurrentAppVersion = 6
 
 // DefaultSettings is the exported form of defaultSettings, for callers (e.g.
 // the /setup command) that need to explicitly persist the system defaults

@@ -9,10 +9,28 @@ package rules
 import (
 	"context"
 	"fmt"
+	"slices"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
+
+// entityText extracts an entity's substring from text (plan 089 Phase 2,
+// backs MentionRule's AllowedUsernames check). Telegram's own Offset/Length
+// are UTF-16 code-unit counts, not byte or rune offsets — Go strings are
+// UTF-8, so this must round-trip through utf16.Encode/Decode rather than a
+// plain byte or rune slice, or any entity past the first non-BMP character
+// (e.g. most emoji) in the message would misalign. Returns "" for an
+// out-of-range offset/length rather than panicking — a malformed or
+// mismatched entity must never crash the pipeline.
+func entityText(text string, e models.MessageEntity) string {
+	units := utf16.Encode([]rune(text))
+	if e.Offset < 0 || e.Length < 0 || e.Offset+e.Length > len(units) {
+		return ""
+	}
+	return string(utf16.Decode(units[e.Offset : e.Offset+e.Length]))
+}
 
 // reviewOnlyConfidence (phase 3K, prog.md §45) marks every rule in this
 // file as "medium confidence" — heuristic/pattern-based text
@@ -174,11 +192,98 @@ func (r MentionRule) Applies(pctx *PipelineContext) bool { return pctx.Settings.
 
 func (r MentionRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
 	for _, e := range pctx.Event.Entities {
-		if e.Type == "mention" || e.Type == "text_mention" {
-			return RuleResult{Violations: []models.Violation{{Type: models.ViolationMention, Detail: "username mention", Severity: 1, Confidence: floatPtr(reviewOnlyConfidence), PolicyKey: "content.mention_spam"}}}, nil
+		if e.Type != "mention" && e.Type != "text_mention" {
+			continue
 		}
+		// AllowedUsernames (plan 089 Phase 2, یوزرنیم مجاز): only a plain
+		// "mention" entity has an @username substring to check — a
+		// text_mention (linking a user with no public username) has
+		// nothing to whitelist against and always violates.
+		if e.Type == "mention" && slices.Contains(pctx.Settings.AllowedUsernames, entityText(pctx.Event.Text, e)) {
+			continue
+		}
+		return RuleResult{Violations: []models.Violation{{Type: models.ViolationMention, Detail: "username mention", Severity: 1, Confidence: floatPtr(reviewOnlyConfidence), PolicyKey: "content.mention_spam"}}}, nil
 	}
 	return RuleResult{}, nil
+}
+
+// ── PlainTextRule / NumbersRule / CodeRule / BoldRule / ItalicRule ─────────
+// Plan 089 Phase 2 (2026-08-16, DigiAnti lock-parity batch): متن، اعداد،
+// کد، بولد، ایتالیک. Same shape as MentionRule — no per-word heuristic,
+// so (unlike the language-classification rules above) these don't set
+// Confidence and don't route through the Review Queue; a phone_number/
+// code/bold/italic entity is a deterministic fact Telegram itself already
+// classified, not a guess.
+
+// PlainTextRule (متن) is deliberately the blunt instrument its DigiAnti
+// name implies: "does this message carry text at all" — not a language or
+// formatting classification (those are their own separate locks/rules
+// above and below). A group using this lock is opting into text-free
+// (media/command-only) operation.
+type PlainTextRule struct{}
+
+func (r PlainTextRule) Name() string                       { return "plain_text" }
+func (r PlainTextRule) Version() string                    { return "v1" }
+func (r PlainTextRule) Priority() int                      { return 30 }
+func (r PlainTextRule) Applies(pctx *PipelineContext) bool { return pctx.Settings.BlockPlainText }
+
+func (r PlainTextRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
+	if pctx.Event.Text != "" {
+		return RuleResult{Violations: []models.Violation{{Type: models.ViolationPlainText, Detail: "plain text message", Severity: 1, PolicyKey: "content.plain_text"}}}, nil
+	}
+	return RuleResult{}, nil
+}
+
+// entityTypeRule is the shared Evaluate body for the four entity-presence
+// rules below — each differs only in which Telegram entity type(s) it
+// looks for and which ViolationType/PolicyKey it reports.
+func entityTypeRule(pctx *PipelineContext, vType models.ViolationType, policyKey string, types ...string) RuleResult {
+	for _, e := range pctx.Event.Entities {
+		if slices.Contains(types, e.Type) {
+			return RuleResult{Violations: []models.Violation{{Type: vType, Detail: e.Type, Severity: 1, PolicyKey: models.PolicyKey(policyKey)}}}
+		}
+	}
+	return RuleResult{}
+}
+
+type NumbersRule struct{}
+
+func (r NumbersRule) Name() string                       { return "numbers" }
+func (r NumbersRule) Version() string                    { return "v1" }
+func (r NumbersRule) Priority() int                      { return 30 }
+func (r NumbersRule) Applies(pctx *PipelineContext) bool { return pctx.Settings.BlockNumbers }
+func (r NumbersRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
+	return entityTypeRule(pctx, models.ViolationNumbers, "content.numbers", "phone_number"), nil
+}
+
+type CodeRule struct{}
+
+func (r CodeRule) Name() string                       { return "code_format" }
+func (r CodeRule) Version() string                    { return "v1" }
+func (r CodeRule) Priority() int                      { return 30 }
+func (r CodeRule) Applies(pctx *PipelineContext) bool { return pctx.Settings.BlockCode }
+func (r CodeRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
+	return entityTypeRule(pctx, models.ViolationCode, "content.code", "code", "pre"), nil
+}
+
+type BoldRule struct{}
+
+func (r BoldRule) Name() string                       { return "bold_format" }
+func (r BoldRule) Version() string                    { return "v1" }
+func (r BoldRule) Priority() int                      { return 30 }
+func (r BoldRule) Applies(pctx *PipelineContext) bool { return pctx.Settings.BlockBold }
+func (r BoldRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
+	return entityTypeRule(pctx, models.ViolationBold, "content.bold", "bold"), nil
+}
+
+type ItalicRule struct{}
+
+func (r ItalicRule) Name() string                       { return "italic_format" }
+func (r ItalicRule) Version() string                    { return "v1" }
+func (r ItalicRule) Priority() int                      { return 30 }
+func (r ItalicRule) Applies(pctx *PipelineContext) bool { return pctx.Settings.BlockItalic }
+func (r ItalicRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
+	return entityTypeRule(pctx, models.ViolationItalic, "content.italic", "italic"), nil
 }
 
 // ── DuplicateMessageRule ───────────────────────────────────────────────────

@@ -2,6 +2,7 @@ package actionworker
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,11 +83,7 @@ type Worker struct {
 	botsMu sync.RWMutex
 	// pending tracks in-flight count per bot — reported to the Bot Registry
 	// as one of the Health Score factors (prog.md §8).
-	pending map[int64]*atomic.Int64
-	// autoDeleteSecs is the system-default fallback, used when a group has
-	// no per-group override (> 0 deletes the bot's own warn/reply messages
-	// this many seconds after sending them; 0 = disabled, keep messages).
-	autoDeleteSecs int
+	pending        map[int64]*atomic.Int64
 	idempotencyTTL time.Duration
 	// aggregationWindow is how long the Action Aggregator (prog.md §18)
 	// buffers requests for the same decision before coalescing and
@@ -185,7 +182,6 @@ func New(
 		cfg:               cfg,
 		bots:              bots,
 		pending:           pending,
-		autoDeleteSecs:    sharedcfg.Int("AUTO_DELETE_SECS", 0),
 		idempotencyTTL:    sharedcfg.Duration("ACTION_IDEMPOTENCY_TTL", 5*time.Minute),
 		aggregationWindow: sharedcfg.Duration("ACTION_AGGREGATION_WINDOW", 300*time.Millisecond),
 		// Disabled by default (plan 037): a real fleet-wide autonomous
@@ -287,6 +283,7 @@ func (w *Worker) Start(ctx context.Context) error {
 		w.scheduler.Register(models.TaskTypeScheduledPost, w.handleScheduledPostTask)
 		w.scheduler.Register(models.TaskTypeNightModeCheck, w.handleNightModeCheckTask)
 		w.scheduler.Register(models.TaskTypeLotteryDraw, w.handleLotteryDrawTask)
+		w.scheduler.Register(models.TaskTypeVIPExpire, w.handleVIPExpireTask)
 		if w.adminReconcileEnabled && w.pg != nil && w.settings != nil && w.registry != nil {
 			w.scheduler.Register(taskTypeAdminReconcile, w.handleAdminReconcileTask)
 			if err := w.scheduler.Schedule(ctx, taskTypeAdminReconcile, nil, time.Now().Add(w.adminReconcileInterval), scheduler.WithDedupKey(adminReconcileDedupKey)); err != nil {
@@ -339,6 +336,66 @@ func idempotencyKeyFor(req models.ActionRequest) string {
 	return fmt.Sprintf("%d:%d:%s", req.GroupID, req.UserID, req.Action)
 }
 
+// isBotMessageAction identifies actions whose visible side effect is a new
+// bot-authored message. They use the short content-dedup window below instead
+// of the generic action idempotency key: plain sends otherwise all collapse to
+// group:0:send_message, even when their texts are unrelated.
+func isBotMessageAction(action models.ActionType) bool {
+	return action == models.ActionSendMessage || action == models.ActionSendPhoto || action == models.ActionWarn
+}
+
+// botMessageFingerprint deliberately hashes all user-visible and routing
+// inputs. The digest is safe to use as a Redis key without retaining private
+// message content, and changing the text/keyboard/recipient makes a new send.
+func botMessageFingerprint(req models.ActionRequest, renderedText string) string {
+	raw := fmt.Sprintf("%d\x00%d\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d\x00%d",
+		req.GroupID, req.UserID, req.Action, renderedText, req.PhotoFileID, req.ReplyMarkup,
+		req.ReplyToMessageID, req.ReceiverUserID, req.BotID)
+	sum := sha256.Sum256([]byte(raw))
+	return fmt.Sprintf("%x", sum[:])
+}
+
+// claimBotMessage returns duplicate=true only when the same rendered output
+// has already been sent/claimed inside the group's database cooldown. Redis failures
+// fail open so moderation notices are not lost because the dedup cache is down.
+func (w *Worker) claimBotMessage(ctx context.Context, req models.ActionRequest, renderedText string) (fingerprint string, duplicate bool) {
+	if w.store == nil || req.InteractivePanel {
+		return "", false
+	}
+	dedupTTL := w.botMessageDedupTTL(ctx, req.GroupID)
+	if dedupTTL <= 0 {
+		return "", false
+	}
+	fingerprint = botMessageFingerprint(req, renderedText)
+	claimed, err := w.store.TryClaimBotMessage(ctx, fingerprint, dedupTTL)
+	if err != nil {
+		w.log.Warn("bot-message dedup unavailable — sending normally", logger.Error(err), logger.Int64("group_id", req.GroupID))
+		return "", false
+	}
+	return fingerprint, !claimed
+}
+
+func (w *Worker) botMessageDedupTTL(ctx context.Context, groupID int64) time.Duration {
+	seconds := groupsettings.DefaultBotMessageDedupSecs
+	if w.settings != nil {
+		if snap, err := w.settings.Get(ctx, groupID); err == nil {
+			seconds = snap.Settings.BotMessageDedupSecs
+		} else {
+			w.log.Warn("groupsettings: dedup read failed — using database default", logger.Error(err), logger.Int64("group_id", groupID))
+		}
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (w *Worker) releaseBotMessageClaim(ctx context.Context, fingerprint string) {
+	if fingerprint == "" || w.store == nil {
+		return
+	}
+	if err := w.store.ReleaseBotMessageClaim(ctx, fingerprint); err != nil {
+		w.log.Warn("release bot-message dedup claim failed", logger.Error(err))
+	}
+}
+
 // capabilityFor maps an action to the Telegram admin right a candidate bot
 // must hold to execute it (prog.md §9 — selection must verify the bot has
 // the required capability, not just group membership).
@@ -388,22 +445,12 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 	// the same message coalesce into one Delete + the stronger of the two
 	// punitive actions, instead of both executing independently. Disabled
 	// (aggregationWindow == 0) falls straight through to normal handling.
-	if w.store != nil && w.aggregationWindow > 0 && !req.SkipAggregation {
+	// Independent sends are never moderation opinions about one underlying
+	// message. Aggregating them by group:0 used to merge unrelated replies and
+	// was itself a major source of missing/garbled bot output.
+	independentSend := req.Action == models.ActionSendMessage || req.Action == models.ActionSendPhoto
+	if w.store != nil && w.aggregationWindow > 0 && !req.SkipAggregation && !independentSend {
 		if handled := w.aggregate(ctx, msg, req); handled {
-			return
-		}
-	}
-
-	// Action-execution idempotency (prog.md §32): a redelivered/duplicate
-	// ActionRequest for the same decision becomes a no-op ack instead of a
-	// second Telegram call. Every candidate bot shares the same key, so this
-	// check happens once up front rather than per-candidate.
-	if w.store != nil {
-		key := idempotencyKeyFor(req)
-		claimed, err := w.store.TryClaimActionIdempotency(ctx, key, w.idempotencyTTL)
-		if err == nil && !claimed {
-			w.log.Debug("action already claimed — skipping duplicate", logger.String("idempotency_key", key))
-			_ = msg.Ack()
 			return
 		}
 	}
@@ -427,6 +474,36 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
+	// Action-execution idempotency (prog.md §32): a redelivered/duplicate
+	// ActionRequest for the same decision becomes a no-op ack instead of a
+	// second Telegram call. Every candidate bot shares the same key, so this
+	// check happens once up front rather than per-candidate.
+	//
+	// Claimed here — after the pause/candidate-lookup checks, not before them
+	// (found 2026-08-15: claiming earlier meant a Nak'd-and-retried message,
+	// e.g. because the group was paused or no bot was eligible yet, looked
+	// like an already-handled duplicate on redelivery and got silently
+	// Ack'd/dropped without ever reaching Telegram). Any Nak below this point
+	// must call w.store.ReleaseActionIdempotency(ctx, idempotencyKey) first,
+	// so a legitimate retry isn't shadowed by its own earlier claim.
+	var idempotencyKey string
+	if w.store != nil && !isBotMessageAction(req.Action) {
+		idempotencyKey = idempotencyKeyFor(req)
+		claimed, err := w.store.TryClaimActionIdempotency(ctx, idempotencyKey, w.idempotencyTTL)
+		if err == nil && !claimed {
+			w.log.Debug("action already claimed — skipping duplicate", logger.String("idempotency_key", idempotencyKey))
+			_ = msg.Ack()
+			return
+		}
+	}
+	releaseIdempotency := func() {
+		if idempotencyKey != "" {
+			if err := w.store.ReleaseActionIdempotency(ctx, idempotencyKey); err != nil {
+				w.log.Warn("release action idempotency failed", logger.Error(err), logger.String("idempotency_key", idempotencyKey))
+			}
+		}
+	}
+
 	for _, botID := range candidates {
 		w.botsMu.RLock()
 		client, ok := w.bots[botID]
@@ -444,6 +521,10 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 
 		if err == nil {
 			actionsExecuted.WithLabelValues(string(req.Action), "ok").Inc()
+			// Confirmation strictly after execution (2026-08-21 user
+			// request). Publishing it as its own queued ActionRequest, as
+			// command-handler used to, raced the action it described.
+			w.sendConfirmText(ctx, client, req)
 			w.finish(ctx, msg, req, botID, "ok", sentRef)
 			return
 		}
@@ -467,6 +548,7 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 			}
 			w.reportFlood(ctx, botID, tgErr.RetryAfter)
 			rateLimitHits.Inc()
+			releaseIdempotency()
 			w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, pause, subj, err)
 			return
 
@@ -512,6 +594,7 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 
 	// Every candidate failed with a retryable/permission error.
 	actionsExecuted.WithLabelValues(string(req.Action), "error").Inc()
+	releaseIdempotency()
 	w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 0, subj, errors.New("all candidate bots failed"))
 }
 
@@ -589,6 +672,22 @@ func (w *Worker) finish(ctx context.Context, msg jetstream.Msg, req models.Actio
 // actually need it would be a much larger, purely mechanical diff than
 // the value case; callers that don't need the ref (candidateBotsFor's
 // other two call sites) simply pass nil.
+// restorePermissionsFor returns the group's own captured default
+// ChatPermissions (chatstatussweep.go's snapshot) for use when unmuting a
+// user or reopening a locked group — nil when w.settings isn't wired
+// (tests) or the sweep hasn't captured this group yet, which both callers
+// treat as "fall back to the old all-true behavior," never an error.
+func (w *Worker) restorePermissionsFor(ctx context.Context, groupID int64) *groupsettings.ChatPermissionsSnapshot {
+	if w.settings == nil {
+		return nil
+	}
+	snap, err := w.settings.Get(ctx, groupID)
+	if err != nil || snap.Settings.ChatStatus == nil {
+		return nil
+	}
+	return snap.Settings.ChatStatus.Permissions
+}
+
 func (w *Worker) execute(ctx context.Context, client *telegramClient, req models.ActionRequest, sentRef *TelegramMessageRef) error {
 	w.log.Info("executing action",
 		logger.String("action", string(req.Action)),
@@ -598,6 +697,10 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 
 	switch req.Action {
 	case models.ActionDelete:
+		if req.DeleteAfterSeconds > 0 {
+			w.scheduleMessageDelete(ctx, client, req.GroupID, req.MessageID, req.DeleteAfterSeconds)
+			return nil
+		}
 		return client.deleteMessage(ctx, req.GroupID, req.MessageID)
 
 	case models.ActionPurge:
@@ -642,30 +745,71 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 			return nil
 		}
 		until := time.Now().Add(time.Duration(req.Duration) * time.Second).Unix()
-		if err := client.restrictUser(ctx, req.GroupID, req.UserID, until, false); err != nil {
+		var muteProfile *groupsettings.ChatPermissionsSnapshot
+		if req.AllowInviteWhileMuted {
+			muteProfile = &groupsettings.ChatPermissionsSnapshot{CanInviteUsers: true}
+		}
+		if err := client.restrictUser(ctx, req.GroupID, req.UserID, until, false, muteProfile); err != nil {
 			return err
 		}
 		w.recordMuteTracking(ctx, req)
 		return nil
 
 	case models.ActionUnlock:
-		if err := client.restrictUser(ctx, req.GroupID, req.UserID, 0, true); err != nil {
+		if err := client.restrictUser(ctx, req.GroupID, req.UserID, 0, true, w.restorePermissionsFor(ctx, req.GroupID)); err != nil {
 			return err
 		}
 		w.clearMuteTracking(ctx, req.GroupID, req.UserID)
 		return nil
 
 	case models.ActionWarn:
-		return w.sendWarnMessage(ctx, client, req.GroupID, locale.PlainEmoji("warn", "⚠️")+" "+req.Reason)
+		if req.RuleName != "" {
+			// Automated (Rule Engine / structural lock) warn. req.Reason is
+			// the INTERNAL explanation — "<violation type>: <detail>", e.g.
+			// "link_spam: rubika.ir" — built for the audit log, and echoing
+			// it here published the rule's internals straight into the
+			// group. Seen live 2026-08-21: "⚠️ link_spam: rubika.ir",
+			// "⚠️ forwarded: forwarded message", and once "⚠️ link_spam:"
+			// with an empty detail.
+			//
+			// The user-facing text for an automated action is
+			// models.appendAutoNotice's job, and it already publishes one
+			// (ephemeral, so only the offender sees it). This send was
+			// duplicate output on top of leaking internals, so it goes
+			// away entirely rather than being reworded. sendWarnMessage
+			// does no warn bookkeeping — it only sends — so nothing else
+			// is lost.
+			//
+			// An admin's own /warn leaves RuleName empty and still shows
+			// the reason that admin typed, as does the welcome message
+			// that reuses this action.
+			return w.applyAutomatedWarn(ctx, client, req)
+		}
+		return w.sendWarnMessage(ctx, client, req, locale.PlainEmoji("warn", "⚠️")+" "+req.Reason)
 
 	case models.ActionLockGroup:
-		return client.setChatPermissions(ctx, req.GroupID, false)
+		return client.setChatPermissions(ctx, req.GroupID, false, nil)
 
 	case models.ActionReopenGroup:
-		return client.setChatPermissions(ctx, req.GroupID, true)
+		return client.setChatPermissions(ctx, req.GroupID, true, w.restorePermissionsFor(ctx, req.GroupID))
 
 	case models.ActionPromote:
-		return client.promoteUser(ctx, req.GroupID, req.UserID, true)
+		if err := client.promoteUser(ctx, req.GroupID, req.UserID, true); err != nil {
+			return err
+		}
+		if req.CustomTitle != "" {
+			// Best-effort: the promotion itself is the action, and it has
+			// already succeeded. Telegram rejects a title over 16 chars or
+			// containing emoji, and a promoted admin with no title is a far
+			// better outcome than an admin who was never promoted because
+			// their title was invalid.
+			if err := client.setChatAdministratorCustomTitle(ctx, req.GroupID, req.UserID, req.CustomTitle); err != nil {
+				w.log.Warn("promote: custom title rejected — user is promoted without one",
+					logger.Error(err), logger.Int64("group_id", req.GroupID),
+					logger.Int64("user_id", req.UserID), logger.String("title", req.CustomTitle))
+			}
+		}
+		return nil
 
 	case models.ActionDemote:
 		return client.promoteUser(ctx, req.GroupID, req.UserID, false)
@@ -679,23 +823,92 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 		}
 		return client.unpinAllMessages(ctx, req.GroupID)
 
+	case models.ActionSetGroupTitle:
+		return client.setChatTitle(ctx, req.GroupID, req.Reason)
+
 	case models.ActionGlobalBan:
 		return w.executeGlobalBan(ctx, client, req)
 
 	case models.ActionSendPhoto:
-		msgID, err := client.sendPhotoResult(ctx, req.GroupID, req.PhotoFileID, req.Reason, req.ReplyMarkup)
+		fingerprint, duplicate := w.claimBotMessage(ctx, req, req.Reason)
+		if duplicate {
+			return nil
+		}
+		msgID, err := client.sendPhotoResult(ctx, req.GroupID, req.PhotoFileID, req.Reason, req.ReplyMarkup, req.ReplyToMessageID)
 		if err != nil {
+			w.releaseBotMessageClaim(ctx, fingerprint)
 			return err
 		}
 		if msgID == 0 {
+			w.releaseBotMessageClaim(ctx, fingerprint)
 			return errSendReturnedNoMessageID("sendPhoto")
 		}
 		if sentRef != nil {
 			*sentRef = TelegramMessageRef{ChatID: req.GroupID, MessageID: msgID, SenderBotID: client.botID(), SentAt: time.Now()}
 		}
+		if secs := w.deleteAfterSeconds(ctx, req); secs > 0 {
+			w.scheduleMessageDelete(ctx, client, req.GroupID, msgID, secs)
+		}
 		return nil
 
+	case models.ActionPing:
+		// /ping (super-admin diagnostic, 2026-08-16): command-handler
+		// already measured ReceiveLatencyMS (time from the Telegram
+		// message's own timestamp to command-handler receiving it) and
+		// ProcessingLatencyMS (command-handler's own handling time) before
+		// publishing this request — only this component can measure the
+		// third leg, the actual sendMessage round trip, since it's the one
+		// making the call. Deliberately bypasses claimBotMessage/dedup
+		// below: every /ping is a fresh, deliberate diagnostic request, not
+		// interchangeable bot-authored content that should ever be
+		// suppressed as a duplicate.
+		sendStart := time.Now()
+		msgID, err := client.sendMessageResult(ctx, req.GroupID, "🏓 …")
+		sendLatency := time.Since(sendStart)
+		if err != nil {
+			return err
+		}
+		if msgID == 0 {
+			return errSendReturnedNoMessageID("ping")
+		}
+		// Milliseconds, with decimals. Seconds hid every leg but the first:
+		// receive is tens of milliseconds and processing is a fraction of
+		// one, so a single "%.3f seconds" format could not show both.
+		receiveMS := float64(req.ReceiveLatencyUS) / 1000
+		queueMS := float64(req.QueueLatencyUS) / 1000
+		processMS := float64(req.ProcessingLatencyUS) / 1000
+		sendMS := float64(sendLatency.Microseconds()) / 1000
+		lang := locale.DefaultLang
+		if w.settings != nil {
+			if snap, err := w.settings.Get(ctx, req.GroupID); err == nil && snap.Settings.Language != "" {
+				lang = locale.Lang(snap.Settings.Language)
+			}
+		}
+		// Two forms. The short one answers "is it alive and how quick" and
+		// is what everyone from a group's owner downwards sees. The full
+		// breakdown is an operator's diagnostic — it exists to say WHICH
+		// hop is slow — so it is shown only to the bot's root admin.
+		//
+		// The Telegram leg appears only in the detailed form, and marked
+		// approximate: it is derived from Telegram's whole-second timestamp
+		// and this host's clock, so it carries up to a second of
+		// quantisation plus any clock skew. The other three are measured
+		// end to end on this host and are exact — which is also why the
+		// short form's single figure is built from those three and not
+		// from the Telegram leg.
+		totalMS := queueMS + processMS + sendMS
+		final := locale.T(lang, "cmd.ping_simple", totalMS/1000)
+		if req.PingDetailed {
+			final = locale.T(lang, "cmd.ping_result",
+				queueMS, processMS, sendMS, totalMS, receiveMS)
+		}
+		return client.editMessageText(ctx, req.GroupID, msgID, final, "")
+
 	case models.ActionSendMessage:
+		fingerprint, duplicate := w.claimBotMessage(ctx, req, req.Reason)
+		if duplicate {
+			return nil
+		}
 		// Always routed through sendMessageWithOptions now (plan 015 Phase
 		// C, "send result parity") — it already returns the sent message's
 		// id via callResult and already threads ReplyToMessageID through
@@ -723,13 +936,32 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 			CallbackQueryID:  req.CallbackQueryID,
 		})
 		if err != nil {
+			w.releaseBotMessageClaim(ctx, fingerprint)
 			return err
 		}
 		if msgID == 0 {
+			w.releaseBotMessageClaim(ctx, fingerprint)
 			return errSendReturnedNoMessageID("sendMessage")
+		}
+		if req.Ephemeral {
+			// msgID here is an ephemeral_message_id, a different id space
+			// from message_id (see unmarshalSentIDs). It must not reach
+			// sentRef: sentRef feeds recordMessageReceipt, whose whole job
+			// is to schedule a later deleteMessage(chat_id, message_id) —
+			// which would delete whichever ordinary message happens to
+			// hold that number. An ephemeral message needs no cleanup
+			// anyway; only its recipient ever saw it.
+			return nil
 		}
 		if sentRef != nil {
 			*sentRef = TelegramMessageRef{ChatID: req.GroupID, MessageID: msgID, SenderBotID: client.botID(), SentAt: time.Now()}
+		}
+		if req.InteractivePanel {
+			w.startPanelIdleLifecycle(ctx, client, req.GroupID, msgID)
+		} else {
+			if secs := w.deleteAfterSeconds(ctx, req); secs > 0 {
+				w.scheduleMessageDelete(ctx, client, req.GroupID, msgID, secs)
+			}
 		}
 		return nil
 
@@ -796,7 +1028,6 @@ func NewWithConfig(
 		cfg:               cfg,
 		bots:              bots,
 		pending:           pending,
-		autoDeleteSecs:    acfg.AutoDeleteSecs,
 		idempotencyTTL:    sharedcfg.Duration("ACTION_IDEMPOTENCY_TTL", 5*time.Minute),
 		aggregationWindow: sharedcfg.Duration("ACTION_AGGREGATION_WINDOW", 300*time.Millisecond),
 		log:               log,

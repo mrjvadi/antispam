@@ -43,55 +43,73 @@ func permissionsForChatAdmin(a chatAdmin) int {
 	})
 }
 
-func (h *Handler) handleReloadAdminsCommand(ctx context.Context, event models.CommandEvent) {
-	lang := h.langFor(ctx, event.ChatID)
-
-	admins, err := h.getChatAdministrators(ctx, event.ChatID)
+// syncAdminsFromTelegram fetches a group's live admin list from Telegram
+// and reconciles it into group_admins: every current admin is upserted
+// with freshly-derived permissions, every admin no longer present is
+// removed. Factored out of handleReloadAdminsCommand (2026-08-19) so
+// /setup can call the exact same live-Telegram resync as a self-heal
+// fallback — see handleSetupCommand's own comment for the real incident
+// this closes (a database reset leaves group_admins empty for even the
+// group's real owner, and Telegram never resends a status-change event
+// just because our own state was wiped).
+func (h *Handler) syncAdminsFromTelegram(ctx context.Context, groupID int64) (updated, removed int, err error) {
+	admins, err := h.getChatAdministrators(ctx, groupID)
 	if err != nil {
-		h.log.Warn("reloadadmins: getChatAdministrators failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
-		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.reloadadmins_failed")}
-		h.publishBestEffort(ctx, reply.ActionSubject(), reply)
-		h.cleanupCommandMessage(ctx, event)
-		return
+		return 0, 0, err
 	}
-
-	snap, err := h.settings.Get(ctx, event.ChatID)
+	snap, err := h.settings.Get(ctx, groupID)
 	if err != nil {
-		h.log.Warn("reloadadmins: settings.Get failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
-		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.reloadadmins_failed")}
-		h.publishBestEffort(ctx, reply.ActionSubject(), reply)
-		h.cleanupCommandMessage(ctx, event)
-		return
+		return 0, 0, err
 	}
 
 	inTelegram := make(map[int64]bool, len(admins))
-	updated := 0
 	for _, a := range admins {
 		if a.IsBot {
 			continue // a bot's own admin status is the Bot Registry's concern, never group_admins
 		}
 		inTelegram[a.UserID] = true
-		if _, err := h.settings.AddAdmin(ctx, event.ChatID, groupsettings.Admin{
+		if _, err := h.settings.AddAdmin(ctx, groupID, groupsettings.Admin{
 			UserID:      a.UserID,
 			Permissions: permissionsForChatAdmin(a),
 			Source:      "reloadadmins",
 		}); err != nil {
-			h.log.Warn("reloadadmins: AddAdmin failed", logger.Error(err), logger.Int64("group_id", event.ChatID), logger.Int64("user_id", a.UserID))
+			h.log.Warn("syncAdminsFromTelegram: AddAdmin failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", a.UserID))
 			continue
 		}
 		updated++
 	}
 
-	removed := 0
 	for _, existing := range snap.Admins {
 		if inTelegram[existing.UserID] {
 			continue
 		}
-		if _, err := h.settings.RemoveAdmin(ctx, event.ChatID, existing.UserID); err != nil {
-			h.log.Warn("reloadadmins: RemoveAdmin failed", logger.Error(err), logger.Int64("group_id", event.ChatID), logger.Int64("user_id", existing.UserID))
+		// A manually-granted bot admin (see botadmin.go) is never going to
+		// show up in getChatAdministrators by definition — that's the whole
+		// point of the feature — so it must survive this reconciliation
+		// instead of being wiped the next time /reloadadmins or /setup's
+		// self-heal runs. Added 2026-08-18 alongside the /botadmin command.
+		if existing.Source == botAdminSource {
+			continue
+		}
+		if _, err := h.settings.RemoveAdmin(ctx, groupID, existing.UserID); err != nil {
+			h.log.Warn("syncAdminsFromTelegram: RemoveAdmin failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", existing.UserID))
 			continue
 		}
 		removed++
+	}
+	return updated, removed, nil
+}
+
+func (h *Handler) handleReloadAdminsCommand(ctx context.Context, event models.CommandEvent) {
+	lang := h.langFor(ctx, event.ChatID)
+
+	updated, removed, err := h.syncAdminsFromTelegram(ctx, event.ChatID)
+	if err != nil {
+		h.log.Warn("reloadadmins: sync failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
+		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.reloadadmins_failed")}
+		h.publishBestEffort(ctx, reply.ActionSubject(), reply)
+		h.cleanupCommandMessage(ctx, event)
+		return
 	}
 
 	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{

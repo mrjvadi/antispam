@@ -1,0 +1,40 @@
+services:
+  nats:
+    ports: !override
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+
+  redis:
+    ports: !override
+      - "127.0.0.1:6379:6379"
+
+  postgres:
+    ports: !override
+      - "127.0.0.1:5432:5432"
+
+  mongo:
+    ports: !override
+      - "127.0.0.1:27017:27017"
+
+  jaeger:
+    ports: !override
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4318:4318"
+
+  prometheus:
+    ports: !override
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    ports: !override
+      - "127.0.0.1:3000:3000"
+
+  gateway:
+    ports: !override
+      # Polling mode does not start the webhook listener on container port 8080.
+      # Expose the always-on metrics/health server (9090) on host port 8080.
+      - "127.0.0.1:8080:9090"
+
+  nsfw-model:
+    ports: !override
+      - "127.0.0.1:8001:8001"

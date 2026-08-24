@@ -8,10 +8,10 @@ package cmdhandler
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -27,7 +27,7 @@ func parseLotteryArgs(args string) (duration time.Duration, winnerCount int, pri
 	if secs <= 0 {
 		return 0, 0, "", false
 	}
-	n, err := strconv.Atoi(fields[1])
+	n, err := commands.Atoi(fields[1])
 	if err != nil || n <= 0 {
 		return 0, 0, "", false
 	}
@@ -54,14 +54,14 @@ func (h *Handler) handleLotteryCommand(ctx context.Context, event models.Command
 	if h.sched != nil {
 		task := models.LotteryDrawTask{
 			LotteryID:      id,
-			ResultTemplate: locale.T(lang, "cmd.lottery_result_template"),
-			EmptyTemplate:  locale.T(lang, "cmd.lottery_result_empty"),
+			ResultTemplate: locale.TPlain(lang, "cmd.lottery_result_template"),
+			EmptyTemplate:  locale.TPlain(lang, "cmd.lottery_result_empty"),
 		}
 		if err := h.sched.Schedule(ctx, models.TaskTypeLotteryDraw, task, endsAt); err != nil {
 			h.log.Warn("lottery: schedule draw failed", logger.Error(err))
 		}
 	}
-	text := locale.T(lang, "cmd.lottery_started", id, prize, winnerCount, endsAt.UTC().Format("2006-01-02 15:04")+" UTC")
+	text := locale.T(lang, "cmd.lottery_started", id, prize, winnerCount, formatGroupDateTime(lang, endsAt))
 	req := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text}
 	h.publishBestEffort(ctx, req.ActionSubject(), req)
 	h.cleanupCommandMessage(ctx, event)
@@ -69,7 +69,7 @@ func (h *Handler) handleLotteryCommand(ctx context.Context, event models.Command
 
 func (h *Handler) handleJoinLotteryCommand(ctx context.Context, event models.CommandEvent) {
 	lang := h.langFor(ctx, event.ChatID)
-	id, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	id, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
 	if err != nil || h.pg == nil {
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.joinlottery_usage"))
 		return
@@ -94,7 +94,7 @@ func (h *Handler) handleJoinLotteryCommand(ctx context.Context, event models.Com
 // resolveOwnedLottery mirrors resolveOwnedPost — an admin of one group
 // must never end/cancel another group's lottery by guessing its id.
 func (h *Handler) resolveOwnedLottery(ctx context.Context, event models.CommandEvent) (int64, bool) {
-	id, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	id, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
 	if err != nil || h.pg == nil {
 		return 0, false
 	}
@@ -115,8 +115,8 @@ func (h *Handler) handleEndLotteryCommand(ctx context.Context, event models.Comm
 	if h.sched != nil {
 		task := models.LotteryDrawTask{
 			LotteryID:      id,
-			ResultTemplate: locale.T(lang, "cmd.lottery_result_template"),
-			EmptyTemplate:  locale.T(lang, "cmd.lottery_result_empty"),
+			ResultTemplate: locale.TPlain(lang, "cmd.lottery_result_template"),
+			EmptyTemplate:  locale.TPlain(lang, "cmd.lottery_result_empty"),
 		}
 		if err := h.sched.Schedule(ctx, models.TaskTypeLotteryDraw, task, time.Now()); err != nil {
 			h.log.Warn("endlottery: schedule failed", logger.Error(err))

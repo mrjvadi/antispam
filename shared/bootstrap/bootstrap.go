@@ -19,6 +19,7 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/commands"
 	sharedcfg "github.com/mrjvadi/antispamV2/shared/config"
 	"github.com/mrjvadi/antispamV2/shared/deadletter"
+	"github.com/mrjvadi/antispamV2/shared/features"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
@@ -34,12 +35,14 @@ import (
 // Infra holds every shared client a service might need.
 // Services that don't need PG (e.g. gateway) just ignore that field.
 type Infra struct {
-	Log        *logger.Logger
-	JS         jetstream.JetStream
-	Redis      *redisstore.Store
-	PG         *pgstore.Store
-	Mongo      *mongostore.Store
-	Settings   *groupsettings.Store
+	Log      *logger.Logger
+	JS       jetstream.JetStream
+	Redis    *redisstore.Store
+	PG       *pgstore.Store
+	Mongo    *mongostore.Store
+	Settings *groupsettings.Store
+	// Features is the fleet-wide capability kill-switch (shared/features).
+	Features   *features.Store
 	Bots       *botregistry.Store
 	DeadLetter *deadletter.Store
 	Scheduler  *scheduler.Store
@@ -155,6 +158,7 @@ func Run(serviceName string, fn ServiceFunc) {
 		PG:         pg,
 		Mongo:      mongo,
 		Settings:   settings,
+		Features:   features.NewStore(mongo),
 		Bots:       bots,
 		DeadLetter: dl,
 		Scheduler:  sched,

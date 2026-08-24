@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"net/http"
@@ -13,9 +14,11 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/mrjvadi/antispamV2/shared/botregistry"
 	"github.com/mrjvadi/antispamV2/shared/commands"
 	sharedcfg "github.com/mrjvadi/antispamV2/shared/config"
 	"github.com/mrjvadi/antispamV2/shared/deadletter"
+	"github.com/mrjvadi/antispamV2/shared/features"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -35,6 +38,11 @@ type Handler struct {
 	pg       *pgstore.Store
 	mongo    *mongostore.Store
 	settings *groupsettings.Store
+	// features is the fleet-wide capability kill-switch. Nil-safe: a nil
+	// store reports everything enabled, so a Handler built without one
+	// (unit tests) behaves exactly as before this existed.
+	features *features.Store
+	bots     *botregistry.Store
 	dl       *deadletter.Store
 	// sched backs the panel-inactivity auto-close (see publishPanelEdit/
 	// schedulePanelTimeout) — nil-safe (schedulePanelTimeout no-ops) so
@@ -45,8 +53,12 @@ type Handler struct {
 	// botToken is used only for the read-only getChatMember lookup behind
 	// /info's rank display — any configured bot that's a member of the
 	// group works, this isn't the action-execution bot-selection path.
-	botToken   string
-	httpClient *http.Client
+	botToken string
+	// botUser/botUserOnce cache this bot's own @username from a single
+	// getMe — see botUsername() in telegram.go.
+	botUser     string
+	botUserOnce sync.Once
+	httpClient  *http.Client
 	// rootSuperAdminIDs is /superpanel's root/bootstrap authorization tier
 	// (SUPER_ADMIN_IDS, env-config, always trusted even if the database is
 	// unreachable) — additional super admins the root tier grants live in
@@ -61,7 +73,7 @@ type Handler struct {
 	log                    *logger.Logger
 }
 
-func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Store, pg *pgstore.Store, mongo *mongostore.Store, settings *groupsettings.Store, dl *deadletter.Store, sched *scheduler.Store, cfg sharedcfg.NATSConfig, log *logger.Logger) *Handler {
+func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Store, pg *pgstore.Store, mongo *mongostore.Store, settings *groupsettings.Store, feats *features.Store, bots *botregistry.Store, dl *deadletter.Store, sched *scheduler.Store, cfg sharedcfg.NATSConfig, log *logger.Logger) *Handler {
 	rawTokens := sharedcfg.Env("BOT_TOKENS", sharedcfg.Env("BOT_TOKEN", ""))
 	firstToken, _, _ := strings.Cut(rawTokens, ",")
 
@@ -72,6 +84,8 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Sto
 		pg:                     pg,
 		mongo:                  mongo,
 		settings:               settings,
+		features:               feats,
+		bots:                   bots,
 		dl:                     dl,
 		sched:                  sched,
 		cfg:                    cfg,
@@ -85,6 +99,31 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Sto
 }
 
 func (h *Handler) Name() string { return "command-handler" }
+
+type commandInvocationContextKey struct{}
+
+type commandInvocation struct {
+	chatID    int64
+	messageID int64
+}
+
+func withCommandInvocation(ctx context.Context, chatID, messageID int64) context.Context {
+	if messageID == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, commandInvocationContextKey{}, commandInvocation{chatID: chatID, messageID: messageID})
+}
+
+func replyToCommandInvocation(ctx context.Context, req models.ActionRequest) models.ActionRequest {
+	invocation, ok := ctx.Value(commandInvocationContextKey{}).(commandInvocation)
+	if !ok || invocation.messageID == 0 || req.GroupID != invocation.chatID || req.ReplyToMessageID != 0 {
+		return req
+	}
+	if req.Action == models.ActionSendMessage || req.Action == models.ActionSendPhoto {
+		req.ReplyToMessageID = invocation.messageID
+	}
+	return req
+}
 
 // publishBestEffort is the standard wrapper for every fire-and-forget
 // publish this package makes (replies, confirmations, cleanup deletes,
@@ -101,6 +140,17 @@ func (h *Handler) Name() string { return "command-handler" }
 // line carries the action type and target group so an operator can tell
 // exactly what silently failed to happen.
 func (h *Handler) publishBestEffort(ctx context.Context, subject string, v any) {
+	if req, ok := v.(models.ActionRequest); ok {
+		req = replyToCommandInvocation(ctx, req)
+		if req.Action == models.ActionDelete && req.Reason == "command message cleanup" && req.DeleteAfterSeconds == 0 {
+			var publish bool
+			req, publish = withCommandCleanupDelay(req, h.commandCleanupSeconds(ctx, req.GroupID))
+			if !publish {
+				return
+			}
+		}
+		v = req
+	}
 	if err := h.pub.Publish(ctx, subject, v); err != nil {
 		if req, ok := v.(models.ActionRequest); ok {
 			h.log.Warn("publish failed", logger.Error(err), logger.String("subject", subject),
@@ -109,6 +159,23 @@ func (h *Handler) publishBestEffort(ctx context.Context, subject string, v any) 
 		}
 		h.log.Warn("publish failed", logger.Error(err), logger.String("subject", subject))
 	}
+}
+
+func (h *Handler) commandCleanupSeconds(ctx context.Context, groupID int64) int {
+	if h.settings != nil {
+		if snap, err := h.settings.Get(ctx, groupID); err == nil {
+			return snap.Settings.CommandCleanupSecs
+		}
+	}
+	return groupsettings.DefaultCommandCleanupSecs
+}
+
+func withCommandCleanupDelay(req models.ActionRequest, configuredSeconds int) (models.ActionRequest, bool) {
+	if configuredSeconds <= 0 {
+		return req, false
+	}
+	req.DeleteAfterSeconds = configuredSeconds
+	return req, true
 }
 
 func (h *Handler) Start(ctx context.Context) error {
@@ -173,6 +240,9 @@ var modActionConfirmKey = map[models.ActionType]string{
 }
 
 func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
+	start := time.Now()
+	defer func() { handleDuration.Observe(time.Since(start).Seconds()) }()
+
 	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
 	ctx, span := tracer.Start(ctx, "handle")
 	defer span.End()
@@ -182,9 +252,26 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		_ = msg.Term()
 		return
 	}
+	ctx = withCommandInvocation(ctx, event.ChatID, event.MessageID)
 
 	// Dedup
 	if dup, _ := h.redis.IsDuplicate(ctx, event.ChatID, event.MessageID, h.dedupTTL); dup {
+		_ = msg.Ack()
+		return
+	}
+
+	// ── Fleet-wide feature kill-switch (shared/features) ──────────────────────
+	// The owner-level layer above the per-group policy below: when a
+	// capability is switched off in /superpanel it stops existing for
+	// everyone, in every group and in private chat alike, so this is
+	// checked first and without the ChatID<0 restriction.
+	//
+	// Silently acked, exactly like an unrecognized command: a switched-off
+	// feature should look absent, not forbidden. Telling a user "that is
+	// disabled" would advertise a capability they cannot have and invite
+	// them to ask an admin who also cannot grant it.
+	if h.features != nil && !h.features.CommandEnabled(ctx, event.Command) {
+		commandsProcessed.WithLabelValues(event.Command, "feature_disabled").Inc()
 		_ = msg.Ack()
 		return
 	}
@@ -211,6 +298,15 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	// Handled before the generic permission gate below: a brand-new group has
 	// no synced admin list yet, so gating /setup the same as other settings
 	// commands would make it unusable exactly when it's needed for bootstrap.
+	// /start — private-chat onboarding. Placed with /setup, before the
+	// generic permission gate: someone opening a DM for the first time is
+	// in no group and has no permissions to check.
+	if event.Command == string(commands.Start) {
+		h.handleStartCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	}
+
 	if event.Command == string(commands.Setup) {
 		h.handleSetupCommand(ctx, event)
 		_ = msg.Ack()
@@ -285,6 +381,18 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		h.handleFindUserCommand(ctx, event)
 		_ = msg.Ack()
 		return
+	case string(commands.Ping):
+		h.handlePingCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.Bot):
+		h.handleBotCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.BotStatus):
+		h.handleBotStatusCommand(ctx, event)
+		_ = msg.Ack()
+		return
 	}
 
 	// ── Rules / Report (public, read-only or member-usable — no admin
@@ -350,6 +458,20 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	}
 	commandsProcessed.WithLabelValues(event.Command, "allowed").Inc()
 
+	// ── Echo («اکو») — admin-only by virtue of reaching this point at all.
+	if event.Command == string(commands.Echo) {
+		h.handleEchoCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	}
+
+	// ── Warn limit + escalation («تنظیم اخطار») ──────────────────────────────
+	if event.Command == string(commands.WarnSettings) {
+		h.handleWarnSettingsCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	}
+
 	// ── Set custom title/nickname ───────────────────────────────────────────────
 	if event.Command == string(commands.SetTitle) {
 		h.handleSetTitleCommand(ctx, event)
@@ -365,6 +487,18 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	}
 	if event.Command == string(commands.Unexempt) {
 		h.handleExemptCommand(ctx, event, false)
+		_ = msg.Ack()
+		return
+	}
+
+	// ── VIP / un-VIP (اعضای ویژه — no Telegram action, just a DB write) ───────
+	if event.Command == string(commands.AddVIP) {
+		h.handleVIPCommand(ctx, event, true)
+		_ = msg.Ack()
+		return
+	}
+	if event.Command == string(commands.RemoveVIP) {
+		h.handleVIPCommand(ctx, event, false)
 		_ = msg.Ack()
 		return
 	}
@@ -441,6 +575,14 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		h.handleListFiltersCommand(ctx, event)
 		_ = msg.Ack()
 		return
+	case string(commands.ClearFilters):
+		h.handleClearFiltersCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.ClearVIPs):
+		h.handleClearVIPsCommand(ctx, event)
+		_ = msg.Ack()
+		return
 	}
 
 	// ── Settings panel (inline keyboard) ────────────────────────────────────────
@@ -502,6 +644,33 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	// ── ReloadAdmins command (manual admin-permission resync — plan 081) ────
 	if event.Command == string(commands.ReloadAdmins) {
 		h.handleReloadAdminsCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	}
+
+	// ── BotAdmin / RemoveBotAdmin (bot-only admin, independent of
+	// Telegram's own admin status — 2026-08-18) ─────────────────────────────
+	if event.Command == string(commands.BotAdmin) {
+		h.handleBotAdminCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	}
+	if event.Command == string(commands.RemoveBotAdmin) {
+		h.handleRemoveBotAdminCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	}
+
+	// ── Help command (standalone command list, PermBan-tier — plan 082) ────
+	if event.Command == string(commands.Help) {
+		h.handleHelpCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	}
+
+	// ── SetGroupTitle command (renames the group itself — plan 083) ────────
+	if event.Command == string(commands.SetGroupTitle) {
+		h.handleSetGroupTitleCommand(ctx, event)
 		_ = msg.Ack()
 		return
 	}
@@ -620,6 +789,14 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	case string(commands.NightMode):
 		h.handleNightModeCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.RemAutoLock):
+		h.handleRemoveAutoLockCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.AutoLockStatus):
+		h.handleAutoLockStatusCommand(ctx, event)
 		_ = msg.Ack()
 		return
 	case string(commands.Lottery):
@@ -801,6 +978,82 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
+	// /lock and /unlock are verbs that always require an explicit object.
+	// "قفل گروه"/"باز کردن گروه" affect the whole group; "قفل اینلاین"/
+	// "باز کردن اینلاین" toggle one setting. Bare or unknown input is
+	// rejected because closing/reopening a group is too consequential to
+	// infer from an incomplete command.
+	if action == models.ActionLockGroup || action == models.ActionReopenGroup {
+		// "قفل <name> این تاپیک" / "unlock <name> topic" (2026-08-18,
+		// explicit user request): a trailing topic qualifier scopes this
+		// one lock to the forum topic the command was sent in, instead of
+		// the whole group. A whole-group action ("قفل گروه این تاپیک")
+		// isn't a meaningful combination, so the qualifier is only
+		// consulted once resolveLockCommand below confirms this resolved
+		// to a single named lock, not the group-wide verb.
+		unqualifiedArgs, topicScoped := splitTopicQualifier(event.Args)
+		lockArgs := event.Args
+		if topicScoped {
+			lockArgs = unqualifiedArgs
+		}
+		// "قفل <name> اخطار|سکوت|مسدود" — an optional action mode, peeled
+		// off after the topic qualifier so both can appear. Only meaningful
+		// when locking; "باز کردن لینک اخطار" would be contradictory, so
+		// the mode is ignored on the unlock verb.
+		var lockMode string
+		if action == models.ActionLockGroup {
+			lockArgs, lockMode = splitLockMode(lockArgs)
+		}
+		toggle, groupWide, ok := resolveLockCommand(lockArgs)
+		if !ok {
+			_ = msg.Ack()
+			return
+		}
+		if !groupWide {
+			if topicScoped {
+				if event.MessageThreadID == 0 {
+					lang := h.langFor(ctx, event.ChatID)
+					reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.locktopic_not_in_topic")}
+					h.publishBestEffort(ctx, reply.ActionSubject(), reply)
+					h.cleanupCommandMessage(ctx, event)
+					_ = msg.Ack()
+					return
+				}
+				h.handleLockNameCommandForTopic(ctx, event, toggle, action == models.ActionLockGroup, event.MessageThreadID)
+				_ = msg.Ack()
+				return
+			}
+			if lockMode != "" {
+				h.handleLockModeCommand(ctx, event, toggle, lockMode)
+				_ = msg.Ack()
+				return
+			}
+			h.handleLockNameCommand(ctx, event, toggle, action == models.ActionLockGroup)
+			_ = msg.Ack()
+			return
+		}
+	}
+
+	// ── Protect the group creator and fellow admins from harmful actions ─────
+	// See isProtectedTarget's own doc comment for the incident this closes.
+	if harmfulModerationActions[action] && targetID != 0 {
+		blocked, targetIsCreator, checkErr := h.isProtectedTarget(ctx, event.ChatID, event.UserID, targetID)
+		if checkErr != nil {
+			h.log.Warn("target-protection check failed — allowing (fail-open, same as other live-Telegram lookups)", logger.Error(checkErr), logger.Int64("group_id", event.ChatID), logger.Int64("target_id", targetID))
+		} else if blocked {
+			lang := h.langFor(ctx, event.ChatID)
+			key := "cmd.mod_target_protected_admin"
+			if targetIsCreator {
+				key = "cmd.mod_target_protected_owner"
+			}
+			reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, key)}
+			h.publishBestEffort(ctx, reply.ActionSubject(), reply)
+			h.cleanupCommandMessage(ctx, event)
+			_ = msg.Ack()
+			return
+		}
+	}
+
 	// ── Special handling for warn (needs DB counter + auto-ban threshold) ─────
 	if action == models.ActionWarn {
 		if err := h.handleWarn(ctx, event, targetID); err != nil {
@@ -822,10 +1075,43 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		Duration:  duration,
 	}
 
+	// «ارتقا پشمک شمشیری» — promote and set that admin's custom title in
+	// one command (2026-08-21 user request). The client call for this
+	// existed already and had only ever been reached from a test.
+	if action == models.ActionPromote {
+		req.CustomTitle = promoteTitleFromArgs(event)
+	}
+
+	// The confirmation rides along with the action instead of being
+	// published as its own request, so action-worker sends it only after
+	// the action has actually succeeded (2026-08-21 user request: "اول
+	// باید اکشن انجام بشه بعد پیام ارسال بشه"). Two independently queued
+	// requests could otherwise arrive in either order, and the message was
+	// sent even when the action itself failed.
+	req.ConfirmText = h.modActionConfirmText(ctx, event, action, targetID, duration)
+
 	if err := h.pub.Publish(ctx, req.ActionSubject(), req); err != nil {
 		h.log.Error("publish action", logger.Error(err))
 		h.dl.HandleNak(ctx, msg, h.cfg.MaxDeliver, 0, models.SubjectCommand, err)
 		return
+	}
+
+	// Learning capture (prog.md §32.4): snapshot what this decision was
+	// about before anything else, while the target's recent-message buffer
+	// is still warm. Best-effort and non-blocking — see
+	// moderationevidence.go.
+	if manualModerationActions[action] {
+		h.recordModerationEvidence(ctx, event.ChatID, targetID, event.UserID, string(action))
+	}
+
+	// The offending message itself — found missing 2026-08-18 at explicit
+	// user request: banning/muting/kicking/warning a user by replying to
+	// their message left that message sitting in chat, only the /command
+	// invocation got cleaned up. harmfulModerationActions is the same set
+	// already gated above by the owner/admin target-protection check.
+	if harmfulModerationActions[action] && event.ReplyToID != 0 {
+		del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.ReplyToID, Action: models.ActionDelete, Reason: fmt.Sprintf("cmd:%s target message cleanup", event.Command)}
+		h.publishBestEffort(ctx, del.ActionSubject(), del)
 	}
 
 	// A visible confirmation for every moderation action this dispatch
@@ -833,17 +1119,12 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	// ban/unban/kick/mute/unmute/promote/demote/lock/unlock previously
 	// produced zero Telegram-facing message at all, only the restriction/
 	// removal itself and whatever native service message Telegram may add.
-	if key, ok := modActionConfirmKey[action]; ok {
-		lang := h.langFor(ctx, event.ChatID)
-		text := locale.T(lang, key, targetID)
-		if action == models.ActionLockGroup || action == models.ActionReopenGroup {
-			text = locale.T(lang, key) // group-scoped — no target user to mention
-		}
-		confirm := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text}
-		h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
-	}
+	// (The confirmation is attached to req above and sent by action-worker
+	// after the action succeeds — see modActionConfirmText.)
 
-	// Always delete the command message itself
+	// Remove the admin command after the configured grace period. This is
+	// intentionally delayed; deleting it immediately made the bot appear to
+	// erase an admin's message before answering.
 	cleanup := models.ActionRequest{
 		GroupID:   event.ChatID,
 		UserID:    event.UserID,

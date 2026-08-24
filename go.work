@@ -11,6 +11,7 @@ use (
 	./services/events-manager
 	./services/gateway
 	./services/group-intelligence
+	./services/learning-worker
 	./services/locale-service
 	./services/message-analyzer
 	./services/nsfw-model

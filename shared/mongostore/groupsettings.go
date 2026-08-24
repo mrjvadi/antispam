@@ -21,18 +21,22 @@ const groupSettingsCollection = "group_settings"
 type GroupSettingsDoc struct {
 	GroupID int64 `bson:"_id"`
 
-	AntiSpamEnabled   bool `bson:"anti_spam_enabled"`
-	NSFWEnabled       bool `bson:"nsfw_scan_enabled"`
-	CrossGroupEnabled bool `bson:"cross_group_enabled"`
-	FloodMaxMsgs      *int `bson:"flood_max_msgs,omitempty"`
-	FloodWindowSecs   *int `bson:"flood_window_secs,omitempty"`
-	MaxLinksAllowed   *int `bson:"max_links_allowed,omitempty"`
-	WarnLimit         int  `bson:"warn_limit"`
+	AntiSpamEnabled   bool   `bson:"anti_spam_enabled"`
+	NSFWEnabled       bool   `bson:"nsfw_scan_enabled"`
+	CrossGroupEnabled bool   `bson:"cross_group_enabled"`
+	FloodMaxMsgs      *int   `bson:"flood_max_msgs,omitempty"`
+	FloodWindowSecs   *int   `bson:"flood_window_secs,omitempty"`
+	MaxLinksAllowed   *int   `bson:"max_links_allowed,omitempty"`
+	WarnLimit         int    `bson:"warn_limit"`
+	WarnLimitAction   string `bson:"warn_limit_action,omitempty"`
+	WarnLimitDuration int64  `bson:"warn_limit_duration,omitempty"`
 
-	BlockForwarded     bool `bson:"block_forwarded"`
-	MaxHashtagsAllowed *int `bson:"max_hashtags_allowed,omitempty"`
-	BlockInlineBots    bool `bson:"block_inline_bots"`
-	AutoDeleteSecs     *int `bson:"auto_delete_secs,omitempty"`
+	BlockForwarded      bool `bson:"block_forwarded"`
+	MaxHashtagsAllowed  *int `bson:"max_hashtags_allowed,omitempty"`
+	BlockInlineBots     bool `bson:"block_inline_bots"`
+	AutoDeleteSecs      *int `bson:"auto_delete_secs,omitempty"`
+	BotMessageDedupSecs *int `bson:"bot_message_dedup_secs,omitempty"`
+	CommandCleanupSecs  *int `bson:"command_cleanup_secs,omitempty"`
 
 	BlockFiles           bool                                   `bson:"block_files"`
 	BlockTelegramService bool                                   `bson:"block_telegram_service"`
@@ -40,61 +44,117 @@ type GroupSettingsDoc struct {
 	BlockBotAdder        bool                                   `bson:"block_bot_adder"`
 	BlockPublicCommands  bool                                   `bson:"block_public_commands"`
 	WelcomeEnabled       bool                                   `bson:"welcome_enabled"`
-	Language             string                                 `bson:"language,omitempty"`
-	DryRunEnabled        bool                                   `bson:"dry_run_enabled,omitempty"`
+	BlockTabchi          bool                                   `bson:"block_tabchi"`
+	ShareGlobalPatterns  bool                                   `bson:"share_global_patterns"`
+	TabchiHoneypot       bool                                   `bson:"tabchi_honeypot"`
+	Language             string                                 `bson:"language"`
+	DryRunEnabled        bool                                   `bson:"dry_run_enabled"`
 	BanRevokeMessages    *bool                                  `bson:"ban_revoke_messages,omitempty"`
 	RulePolicy           *RulePolicyDoc                         `bson:"rule_policy,omitempty"`
 	Policies             map[models.PolicyKey]models.PolicySpec `bson:"policies,omitempty"`
+	// TopicOverrides (2026-08-18) — see groupsettings.Settings's own field
+	// of the same name.
+	TopicOverrides map[int64]map[string]bool `bson:"topic_overrides,omitempty"`
+	// AppVersion (2026-08-18) — see groupsettings.Settings's own field of
+	// the same name. omitempty here: a document written by pre-migration
+	// code simply lacks this key, which decodes as the Go zero value (0),
+	// != CurrentAppVersion — exactly the "needs a backfill" signal
+	// Store.Get is looking for, no special-casing required.
+	AppVersion int `bson:"app_version,omitempty"`
 
-	BlockPhoto     bool `bson:"block_photo,omitempty"`
-	BlockVideo     bool `bson:"block_video,omitempty"`
-	BlockGif       bool `bson:"block_gif,omitempty"`
-	BlockSticker   bool `bson:"block_sticker,omitempty"`
-	BlockVoice     bool `bson:"block_voice,omitempty"`
-	BlockAudio     bool `bson:"block_audio,omitempty"`
-	BlockVideoNote bool `bson:"block_video_note,omitempty"`
-	BlockPoll      bool `bson:"block_poll,omitempty"`
-	BlockContact   bool `bson:"block_contact,omitempty"`
-	BlockLocation  bool `bson:"block_location,omitempty"`
+	// Every plain bool/int/string field below deliberately dropped
+	// `omitempty` 2026-08-13, at the user's direct request ("توی نصب
+	// اولیه باید همه‌ی چیزایی که داخل سورس داریم رو داخل دیتابیس ذخیره
+	// کنی" — /setup should persist everything defined in the source, not
+	// just a curated subset) — a `false`/`0` value now round-trips
+	// explicitly present in the document instead of being silently
+	// omitted, so inspecting group_settings directly shows every
+	// setting's real current state. Read-side behavior is unchanged
+	// (settingsFromDoc already treated "key absent" and "key present as
+	// the zero value" identically); this only affects what's visible on
+	// a raw Mongo read and what /setup now writes (see
+	// cmdhandler.handleSetupCommand). Pointer fields (nil = "unset," a
+	// genuine three-state meaning
+	// distinct from any concrete value) and map/nested-struct fields
+	// (empty = "nothing configured," already correctly represented by
+	// absence) keep `omitempty` — those aren't the same class of gap.
+	BlockPhoto     bool `bson:"block_photo"`
+	BlockVideo     bool `bson:"block_video"`
+	BlockGif       bool `bson:"block_gif"`
+	BlockSticker   bool `bson:"block_sticker"`
+	BlockVoice     bool `bson:"block_voice"`
+	BlockAudio     bool `bson:"block_audio"`
+	BlockVideoNote bool `bson:"block_video_note"`
+	BlockPoll      bool `bson:"block_poll"`
+	BlockContact   bool `bson:"block_contact"`
+	BlockLocation  bool `bson:"block_location"`
 
-	BlockDice      bool `bson:"block_dice,omitempty"`
-	BlockVenue     bool `bson:"block_venue,omitempty"`
-	BlockGame      bool `bson:"block_game,omitempty"`
-	BlockStory     bool `bson:"block_story,omitempty"`
-	BlockGiveaway  bool `bson:"block_giveaway,omitempty"`
-	BlockChecklist bool `bson:"block_checklist,omitempty"`
+	BlockDice      bool `bson:"block_dice"`
+	BlockVenue     bool `bson:"block_venue"`
+	BlockGame      bool `bson:"block_game"`
+	BlockStory     bool `bson:"block_story"`
+	BlockGiveaway  bool `bson:"block_giveaway"`
+	BlockChecklist bool `bson:"block_checklist"`
 
-	BlockCyrillic     bool `bson:"block_cyrillic,omitempty"`
-	BlockEnglishText  bool `bson:"block_english_text,omitempty"`
-	BlockPersianText  bool `bson:"block_persian_text,omitempty"`
-	BlockZalgo        bool `bson:"block_zalgo,omitempty"`
-	BlockEmoji        bool `bson:"block_emoji,omitempty"`
-	BlockMention      bool `bson:"block_mention,omitempty"`
-	BlockDuplicateMsg bool `bson:"block_duplicate_msg,omitempty"`
-	MaxTextLength     *int `bson:"max_text_length,omitempty"`
+	// Plan 089 Phase 1 — see groupsettings.Settings's own fields of the same
+	// name for the full rationale.
+	BlockPin bool `bson:"block_pin"`
+	// 2026-08-18 — see groupsettings.Settings's own fields of the same name.
+	BlockJoinViaLink     bool `bson:"block_join_via_link"`
+	BlockMemberAdded     bool `bson:"block_member_added"`
+	BlockVideoChat       bool `bson:"block_video_chat"`
+	BlockCommunity       bool `bson:"block_community"`
+	BlockSpoiler         bool `bson:"block_spoiler"`
+	BlockAnimatedSticker bool `bson:"block_animated_sticker"`
+	BlockEditedMessage   bool `bson:"block_edited_message"`
+	BlockEditedMedia     bool `bson:"block_edited_media"`
+	BlockReply           bool `bson:"block_reply"`
+	BlockExternalReply   bool `bson:"block_external_reply"`
 
-	CaptchaEnabled     bool   `bson:"captcha_enabled,omitempty"`
+	// Plan 089 Phase 2 — see groupsettings.Settings's own fields of the
+	// same name for the full rationale.
+	BlockGuestBot       bool `bson:"block_guest_bot"`
+	BlockAnonymousAdmin bool `bson:"block_anonymous_admin"`
+	BlockPlainText      bool `bson:"block_plain_text"`
+	BlockNumbers        bool `bson:"block_numbers"`
+	BlockCode           bool `bson:"block_code"`
+	BlockBold           bool `bson:"block_bold"`
+	BlockItalic         bool `bson:"block_italic"`
+
+	BlockCyrillic     bool `bson:"block_cyrillic"`
+	BlockEnglishText  bool `bson:"block_english_text"`
+	BlockPersianText  bool `bson:"block_persian_text"`
+	BlockZalgo        bool `bson:"block_zalgo"`
+	BlockEmoji        bool `bson:"block_emoji"`
+	BlockMention      bool `bson:"block_mention"`
+	BlockDuplicateMsg bool `bson:"block_duplicate_msg"`
+	// BlockProfanity — plan 089 Phase 0, see groupsettings.Settings's own
+	// field of the same name (pointer: nil means unset/defaults-enabled).
+	BlockProfanity *bool `bson:"block_profanity,omitempty"`
+	MaxTextLength  *int  `bson:"max_text_length,omitempty"`
+
+	CaptchaEnabled     bool   `bson:"captcha_enabled"`
 	CaptchaKickSecs    *int   `bson:"captcha_kick_secs,omitempty"`
 	CaptchaType        string `bson:"captcha_type,omitempty"`
 	CaptchaMaxAttempts *int   `bson:"captcha_max_attempts,omitempty"`
-	SkipVerifiedUsers  bool   `bson:"skip_verified_users,omitempty"`
+	SkipVerifiedUsers  bool   `bson:"skip_verified_users"`
 	ForcedJoinChannel  string `bson:"forced_join_channel,omitempty"`
-	ForcedAddEnabled   bool   `bson:"forced_add_enabled,omitempty"`
-	ForcedAddCount     int    `bson:"forced_add_count,omitempty"`
+	ForcedAddEnabled   bool   `bson:"forced_add_enabled"`
+	ForcedAddCount     int    `bson:"forced_add_count"`
 	LogChannelID       int64  `bson:"log_channel_id,omitempty"`
 
 	EmergencyJoinPolicy          string `bson:"emergency_join_policy,omitempty"`
 	EmergencyDefaultDurationSecs *int   `bson:"emergency_default_duration_secs,omitempty"`
 
-	NightModeEnabled   bool   `bson:"night_mode_enabled,omitempty"`
-	NightModeStartHour int    `bson:"night_mode_start_hour,omitempty"`
-	NightModeEndHour   int    `bson:"night_mode_end_hour,omitempty"`
+	NightModeEnabled   bool   `bson:"night_mode_enabled"`
+	NightModeStartHour int    `bson:"night_mode_start_hour"`
+	NightModeEndHour   int    `bson:"night_mode_end_hour"`
 	NightModeTimezone  string `bson:"night_mode_timezone,omitempty"`
 
-	PointsEnabled      bool `bson:"points_enabled,omitempty"`
-	PointsPerMessage   int  `bson:"points_per_message,omitempty"`
-	PointsCooldownSecs int  `bson:"points_cooldown_secs,omitempty"`
-	PointsPerLevel     int  `bson:"points_per_level,omitempty"`
+	PointsEnabled      bool `bson:"points_enabled"`
+	PointsPerMessage   int  `bson:"points_per_message"`
+	PointsCooldownSecs int  `bson:"points_cooldown_secs"`
+	PointsPerLevel     int  `bson:"points_per_level"`
 
 	// Filters/Exemptions/Titles: folded into this same document at the
 	// user's request ("همشون رو داخل یه چیزی می‌ذاریم... با یه ریکوئست
@@ -107,21 +167,33 @@ type GroupSettingsDoc struct {
 	// strconv.FormatInt(userID, 10) for Exemptions/Titles — Mongo/BSON
 	// field names are strings, not int64, so this is the natural map key
 	// shape.
-	Filters    map[string]FilterEntry    `bson:"filters,omitempty"`
-	Exemptions map[string]ExemptionEntry `bson:"exemptions,omitempty"`
-	Titles     map[string]TitleEntry     `bson:"titles,omitempty"`
+	Filters      map[string]FilterEntry    `bson:"filters,omitempty"`
+	MediaFilters []MediaFilterEntry        `bson:"media_filters,omitempty"`
+	Exemptions   map[string]ExemptionEntry `bson:"exemptions,omitempty"`
+	Titles       map[string]TitleEntry     `bson:"titles,omitempty"`
+	// VIPs — plan 089 Phase 2, see groupsettings.VIPEntry's own doc comment.
+	VIPs map[string]VIPEntry `bson:"vips,omitempty"`
 
 	// RulesTemplate/WelcomeTemplate/GoodbyeTemplate/GoodbyeEnabled — see
 	// groupsettings.MessageTemplate for sizing/scope notes.
 	RulesTemplate   MessageTemplateDoc `bson:"rules_template,omitempty"`
 	WelcomeTemplate MessageTemplateDoc `bson:"welcome_template,omitempty"`
-	GoodbyeEnabled  bool               `bson:"goodbye_enabled,omitempty"`
+	GoodbyeEnabled  bool               `bson:"goodbye_enabled"`
 	GoodbyeTemplate MessageTemplateDoc `bson:"goodbye_template,omitempty"`
 
 	// DisabledCommands/DeleteDisabledInvocations — see
-	// groupsettings.Settings for the full rationale.
+	// groupsettings.Settings for the full rationale. DisabledCommands
+	// keeps omitempty (a nil vs. empty-but-present slice carries no
+	// distinct meaning here — "no commands disabled" is correctly
+	// absence either way).
 	DisabledCommands          []string `bson:"disabled_commands,omitempty"`
-	DeleteDisabledInvocations bool     `bson:"delete_disabled_invocations,omitempty"`
+	DeleteDisabledInvocations bool     `bson:"delete_disabled_invocations"`
+
+	// AllowedUsernames/AllowedForwardSources/TempMediaSecs — plan 089
+	// Phase 2, see groupsettings.Settings's own fields of the same name.
+	AllowedUsernames      []string `bson:"allowed_usernames,omitempty"`
+	AllowedForwardSources []string `bson:"allowed_forward_sources,omitempty"`
+	TempMediaSecs         *int     `bson:"temp_media_secs,omitempty"`
 
 	// ChatStatus (Plan 017 Phase B sub-step 2 — plan 050) — see
 	// groupsettings.Settings.ChatStatus for the full rationale. Found
@@ -165,6 +237,33 @@ type ChatStatusDoc struct {
 	HasAggressiveAntiSpamEnabled bool  `bson:"has_aggressive_anti_spam_enabled,omitempty"`
 	UnrestrictBoostCount         int   `bson:"unrestrict_boost_count,omitempty"`
 	UpdatedAt                    int64 `bson:"updated_at,omitempty"`
+	// Permissions — see groupsettings.ChatPermissionsSnapshot's own doc
+	// comment. Wired through here deliberately, in the same commit as the
+	// field itself: this exact struct already carries one documented
+	// scar (2026-08-07) from a field existing on groupsettings.ChatStatus
+	// with no Mongo-side mirror, silently discarding every write.
+	Permissions *ChatPermissionsSnapshotDoc `bson:"permissions,omitempty"`
+}
+
+// ChatPermissionsSnapshotDoc mirrors groupsettings.ChatPermissionsSnapshot
+// for Mongo storage.
+type ChatPermissionsSnapshotDoc struct {
+	CanSendMessages       bool `bson:"can_send_messages"`
+	CanSendAudios         bool `bson:"can_send_audios"`
+	CanSendDocuments      bool `bson:"can_send_documents"`
+	CanSendPhotos         bool `bson:"can_send_photos"`
+	CanSendVideos         bool `bson:"can_send_videos"`
+	CanSendVideoNotes     bool `bson:"can_send_video_notes"`
+	CanSendVoiceNotes     bool `bson:"can_send_voice_notes"`
+	CanSendPolls          bool `bson:"can_send_polls"`
+	CanSendOtherMessages  bool `bson:"can_send_other_messages"`
+	CanAddWebPagePreviews bool `bson:"can_add_web_page_previews"`
+	CanChangeInfo         bool `bson:"can_change_info"`
+	CanInviteUsers        bool `bson:"can_invite_users"`
+	CanPinMessages        bool `bson:"can_pin_messages"`
+	CanManageTopics       bool `bson:"can_manage_topics"`
+	CanEditTag            bool `bson:"can_edit_tag"`
+	CanReactToMessages    bool `bson:"can_react_to_messages"`
 }
 
 // MessageTemplateDoc mirrors groupsettings.MessageTemplate for Mongo
@@ -199,15 +298,23 @@ type RulePolicyDoc struct {
 	ReviewThresholds       map[string]float64 `bson:"review_thresholds,omitempty"`
 }
 
-// FilterEntry is one auto-reply trigger→content pair (Rose's filters /
-// DigiAnti's کلمات فیلتر) — unlike a note (manual /get retrieval), a
-// filter fires automatically whenever its trigger appears anywhere in an
-// incoming message. Matching is case-insensitive substring — the trigger
-// itself (the map key in GroupSettingsDoc.Filters) is stored lowercase.
+// FilterEntry is one blocked word/phrase (DigiAnti's کلمات فیلتر) — unlike
+// a note (manual /get retrieval), a filter fires automatically whenever
+// its trigger appears anywhere in an incoming message, deleting it.
+// Matching is case-insensitive substring — the trigger itself (the map
+// key in GroupSettingsDoc.Filters) is stored lowercase. Deliberately not
+// an auto-reply (see groupsettings.FilterEntry's own doc comment for why
+// that was the original, incorrect design).
 type FilterEntry struct {
-	Content   string    `bson:"content"`
 	SetBy     int64     `bson:"set_by"`
 	UpdatedAt time.Time `bson:"updated_at"`
+}
+
+type MediaFilterEntry struct {
+	FileUniqueID string    `bson:"file_unique_id"`
+	MediaType    string    `bson:"media_type"`
+	SetBy        int64     `bson:"set_by"`
+	UpdatedAt    time.Time `bson:"updated_at"`
 }
 
 // ExemptionEntry is one user's exemption ("معاف") in a group — Rose's
@@ -215,6 +322,14 @@ type FilterEntry struct {
 // makes a user immune to message-analyzer's automated Rule Engine actions
 // without granting any actual moderation power.
 type ExemptionEntry struct {
+	AddedBy   int64     `bson:"added_by"`
+	Reason    string    `bson:"reason,omitempty"`
+	CreatedAt time.Time `bson:"created_at"`
+}
+
+// VIPEntry — plan 089 Phase 2, see groupsettings.VIPEntry's own doc
+// comment for why this is a separate list from ExemptionEntry.
+type VIPEntry struct {
 	AddedBy   int64     `bson:"added_by"`
 	Reason    string    `bson:"reason,omitempty"`
 	CreatedAt time.Time `bson:"created_at"`

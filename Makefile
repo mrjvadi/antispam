@@ -2,7 +2,7 @@
 
 SERVICES := gateway dispatcher message-analyzer command-handler events-manager \
             sybil-detection nsfw-scanner nsfw-model utility-market data-fetcher action-worker \
-            locale-service behavior-analyzer
+            locale-service behavior-analyzer group-intelligence
 
 VERSION := $(shell git describe --tags --always 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)

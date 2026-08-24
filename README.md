@@ -66,7 +66,7 @@ Enterprise-scale Telegram anti-spam system.
 | معافیت | `/exempt` (معاف)، `/unexempt` |
 | نوت | `/save` (ذخیره)، `/get` (دریافت)، `/notes` (نوت‌ها)، `/clear` (پاک‌کن) |
 | فیلتر | `/filter` (فیلتر)، `/stop` (توقف)، `/filters` (فیلترها) |
-| تنظیمات مقداری | `/setforward` (فوروارد)، `/sethashtag` (هشتگ)، `/setinline` (اینلاین)، `/setautodelete`، `/setlogchannel` (کانال گزارش رویدادهای مدیریتی) |
+| تنظیمات مقداری | `/setforward`، `/sethashtag`، `/setinline`، `/setautodelete`، `/setbotmessagededup`، `/setcommandcleanup` و `/setlogchannel`؛ همهٔ مقادیر به‌صورت مستقل برای هر گروه در دیتابیس ذخیره می‌شوند. |
 | حالت اضطراری | `/underattack [مدت]` (فعال‌سازی lockdown موقت — mute/kick/reject روی عضو جدید طبق `EmergencyJoinPolicy`)، `/noattack` (غیرفعال‌سازی زودهنگام) |
 | کاربران تاییدشده سراسری | `/verifystats` (تعداد کل)، `/unverify` (لغو تایید یک کاربر) |
 | فدراسیون | `/newfed <نام>`، `/renamefed`، `/joinfed <شناسه>`، `/leavefed`، `/fedinfo`، `/fedadmins`، `/addfedadmin`، `/removefedadmin`، `/fban`، `/unfban`، `/fedbans` |
@@ -450,7 +450,6 @@ echo "\t./services/my-service" >> go.work
 | `REDIS_DEDUP_TTL` | `120s` | پنجره‌ی dedup پیام/رویداد |
 | `GROUP_SETTINGS_CACHE_TTL` | `30m` | TTL کش Group Snapshot |
 | `ACTION_AGGREGATION_WINDOW` | `300ms` | پنجره‌ی ادغام اکشن‌ها |
-| `AUTO_DELETE_SECS` | `0` | حذف خودکار پیام‌های خود ربات (۰ = غیرفعال) |
 | `WELCOME_NEW_MEMBERS` | `false` | fallback سراسری برای گروه‌های setup‌نشده |
 | `KICK_UNKNOWN_BOTS` | `false` | fallback سراسری برای گروه‌های setup‌نشده |
 | `PROFANITY_LIST_PATH` | — | فایل لیست کلمات رکیک |

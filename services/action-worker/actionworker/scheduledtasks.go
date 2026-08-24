@@ -213,16 +213,34 @@ func (w *Worker) handleEmergencyExpireTask(ctx context.Context, payload []byte) 
 	return nil
 }
 
+// startPanelIdleLifecycle begins the sliding idle clock as soon as Telegram
+// returns the initial panel message id. This closes the old gap where a panel
+// that was opened and never clicked had no timeout at all.
+func (w *Worker) startPanelIdleLifecycle(ctx context.Context, client *telegramClient, chatID, messageID int64) {
+	idle := time.Duration(models.DefaultPanelIdleSeconds) * time.Second
+	if w.store != nil {
+		if err := w.store.SetPanelActive(ctx, chatID, messageID, idle); err != nil {
+			w.log.Warn("panel: failed to start activity flag", logger.Error(err), logger.Int64("chat_id", chatID), logger.Int64("message_id", messageID))
+		}
+	}
+	if w.scheduler == nil {
+		return
+	}
+	task := models.PanelTimeoutTask{ChatID: chatID, MessageID: messageID, BotID: client.botID()}
+	if err := w.scheduler.Schedule(ctx, models.TaskTypePanelTimeout, task, time.Now().Add(idle)); err != nil {
+		w.log.Warn("panel: failed to schedule initial idle timeout", logger.Error(err), logger.Int64("chat_id", chatID), logger.Int64("message_id", messageID))
+	}
+}
+
 // handlePanelTimeoutTask is the durable-scheduler handler for
-// models.TaskTypePanelTimeout — closes an open /panel/pv/superpanel
-// message nobody has touched in panelIdleTimeout (command-handler's own
-// constant; this handler just trusts whatever deadline it was scheduled
-// for). IsPanelActive is the staleness check: command-handler refreshes
+// models.TaskTypePanelTimeout — deletes an open /panel/pv/superpanel
+// message nobody has touched during DefaultPanelIdleSeconds. IsPanelActive
+// is the staleness check: command-handler refreshes
 // this flag on every button press, so if it's still set, a later press
 // already covers the real timeout and this particular task is stale —
 // no-op rather than closing a panel that's actively being used. Clears
 // the flag itself on the way out so a redelivered/duplicate copy of this
-// same task doesn't re-edit an already-closed message.
+// same task doesn't re-delete an already-closed message.
 func (w *Worker) handlePanelTimeoutTask(ctx context.Context, payload []byte) error {
 	var t models.PanelTimeoutTask
 	if err := json.Unmarshal(payload, &t); err != nil {
@@ -250,13 +268,10 @@ func (w *Worker) handlePanelTimeoutTask(ctx context.Context, payload []byte) err
 	client, ok := w.bots[t.BotID]
 	w.botsMu.RUnlock()
 	if !ok {
-		return nil // bot no longer configured — nothing to edit through
+		return nil // bot no longer configured — nothing to delete through
 	}
 
-	// Empty inline_keyboard, not an omitted reply_markup: editMessageText
-	// treats "" as "leave whatever markup is already there" (see its own
-	// doc comment), which would leave the stale buttons live.
-	err = client.editMessageText(ctx, t.ChatID, t.MessageID, t.Text, `{"inline_keyboard":[]}`)
+	err = client.deleteMessage(ctx, t.ChatID, t.MessageID)
 	if err == nil {
 		return nil
 	}
@@ -265,8 +280,8 @@ func (w *Worker) handlePanelTimeoutTask(ctx context.Context, payload []byte) err
 	// but any panel_timeout task scheduled by an earlier button press
 	// during that same session is still sitting in the scheduler — it
 	// fires later, sees IsPanelActive == false (correctly, since Close
-	// cleared it), and lands right here trying to edit an already-deleted
-	// message. "message to edit not found" is exactly
+	// cleared it), and lands right here trying to delete an already-deleted
+	// message. "message to delete not found" is exactly
 	// ClassifyTelegramError's ErrClassAlreadyApplied case (same
 	// classifier execute()'s own candidate-bot loop already applies to
 	// every other action) — the desired end state (panel closed) is

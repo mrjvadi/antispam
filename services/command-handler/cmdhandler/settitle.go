@@ -31,11 +31,19 @@ func (h *Handler) handleSetTitleCommand(ctx context.Context, event models.Comman
 			title = ""
 		}
 	}
+	lang := h.langFor(ctx, event.ChatID)
+
 	if title == "" {
-		// Info, not Debug — this project's default LOG_LEVEL is Info, so a
-		// Debug-only line here left no visible trace unless LOG_LEVEL=debug
-		// was explicitly set.
-		h.log.Info("settitle: empty title — skipping", logger.Int64("group_id", event.ChatID), logger.Int64("user_id", event.UserID))
+		// Answer instead of vanishing. An admin who types «لقب» with no
+		// text got nothing at all before — no reply, no error, just
+		// silence — which reads as the bot being broken rather than as a
+		// command that needs an argument (2026-08-22 user request).
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.settitle_usage"))
+		return
+	}
+
+	if allowed, reasonKey := h.mayTitleTarget(ctx, event.ChatID, event.UserID, targetID); !allowed {
+		h.replyAndCleanup(ctx, event, locale.T(lang, reasonKey))
 		return
 	}
 
@@ -44,15 +52,10 @@ func (h *Handler) handleSetTitleCommand(ctx context.Context, event models.Comman
 		return
 	}
 
-	lang := locale.DefaultLang
-	if snap, err := h.settings.Get(ctx, event.ChatID); err == nil {
-		lang = locale.Lang(snap.Settings.Language)
-	}
-
 	confirm := models.ActionRequest{
 		GroupID: event.ChatID,
 		Action:  models.ActionSendMessage,
-		Reason:  locale.T(lang, "cmd.settitle_confirm", title),
+		Reason:  locale.T(lang, "cmd.settitle_confirm", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), title),
 	}
 	h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
 

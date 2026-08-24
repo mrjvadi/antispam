@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/redact"
 	"github.com/mrjvadi/antispamV2/shared/telegramapi"
@@ -94,14 +95,38 @@ func (c *telegramClient) botID() int64 {
 // trace instead of being silently indistinguishable from Telegram
 // returning no message at all.
 func (c *telegramClient) unmarshalMessageID(result json.RawMessage) int64 {
+	msgID, _ := c.unmarshalSentIDs(result)
+	return msgID
+}
+
+// unmarshalSentIDs reads both identifiers a send can come back with.
+//
+// An ephemeral send returns a Message whose message_id is **0** — the Bot
+// API documents message_id as "Unique message identifier inside this
+// chat; 0 for ephemeral messages" — and carries the real handle in
+// ephemeral_message_id instead. They are separate id spaces, and an
+// ephemeral id "may be reused for another ephemeral message after the
+// message is deleted or expires," so the two must never be conflated: a
+// deleteMessage(chat_id, ephemeral_id) would delete some unrelated
+// message that happens to hold that number.
+//
+// This is why the caller checks the right one. Before this split, a
+// successful ephemeral send looked exactly like a failed normal send
+// (message_id 0), so worker.go returned errSendReturnedNoMessageID and
+// NATS redelivered — the offender would have been warned again on every
+// retry. Latent since the ephemeral capability was added in plan 018
+// §Phase D; it could only surface once a producer actually set
+// ReceiverUserID, which first happened 2026-08-21.
+func (c *telegramClient) unmarshalSentIDs(result json.RawMessage) (messageID, ephemeralID int64) {
 	var sent struct {
-		MessageID int64 `json:"message_id"`
+		MessageID          int64 `json:"message_id"`
+		EphemeralMessageID int64 `json:"ephemeral_message_id"`
 	}
 	if err := json.Unmarshal(result, &sent); err != nil {
 		c.log.Warn("unmarshal message_id failed", logger.Error(err))
-		return 0
+		return 0, 0
 	}
-	return sent.MessageID
+	return sent.MessageID, sent.EphemeralMessageID
 }
 
 func (c *telegramClient) get(ctx context.Context, method string) (json.RawMessage, error) {
@@ -565,17 +590,40 @@ func (c *telegramClient) unpinMessage(ctx context.Context, chatID, msgID int64) 
 // semantics (every flag toggles together on canSend) — unmute restoring the
 // group's own default permission profile instead of "everything true" is
 // plan 018 Phase A's job, not this fix's.
-func (c *telegramClient) restrictUser(ctx context.Context, chatID, userID, untilDate int64, unmute bool) error {
+//
+// restore, when non-nil, replaces the uniform all-true/all-false payload
+// with its exact flags. Two callers use this: unmuting a user with the
+// group's own captured default ChatPermissions (groupsettings.ChatStatus.
+// Permissions, refreshed by chatstatussweep.go) instead of granting every
+// permission Telegram has (found 2026-08-15); and a deliberately partial
+// mute — e.g. forced-add's ActionRequest.AllowInviteWhileMuted — that keeps
+// exactly one flag on while muting everything else. nil keeps the pre-fix
+// uniform behavior.
+func (c *telegramClient) restrictUser(ctx context.Context, chatID, userID, untilDate int64, unmute bool, restore *groupsettings.ChatPermissionsSnapshot) error {
 	params := map[string]string{
 		"chat_id":                          strconv.FormatInt(chatID, 10),
 		"user_id":                          strconv.FormatInt(userID, 10),
-		"permissions":                      allChatPermissionsJSON(unmute),
+		"permissions":                      chatPermissionsJSON(unmute, restore),
 		"use_independent_chat_permissions": "true",
 	}
 	if untilDate > 0 {
 		params["until_date"] = strconv.FormatInt(untilDate, 10)
 	}
 	return c.call(ctx, "restrictChatMember", params)
+}
+
+// chatPermissionsJSON builds the ChatPermissions JSON object restrictUser/
+// setChatPermissions send: profile's exact flags when one is supplied
+// (whether restoring a group's own captured defaults on unmute, or a
+// deliberately partial mute like forced-add's invite-still-allowed one),
+// otherwise the uniform all-flags-same-value fallback (allChatPermissionsJSON).
+func chatPermissionsJSON(allow bool, profile *groupsettings.ChatPermissionsSnapshot) string {
+	if profile != nil {
+		if b, err := json.Marshal(profile); err == nil {
+			return string(b)
+		}
+	}
+	return allChatPermissionsJSON(allow)
 }
 
 // allChatPermissionsJSON builds the 16-flag ChatPermissions JSON object
@@ -622,19 +670,25 @@ type SendOptions struct {
 	// ReceiverUserID and CallbackQueryID (plan 018 §Phase D, Bot API 10.2)
 	// make the send an ephemeral message in a group/supergroup: visible
 	// only to ReceiverUserID, never shown to the rest of the chat, so it
-	// needs no auto-delete task — the whole point of this capability
-	// (verified field-by-field against the live PaulSonOfLars/
-	// telegram-bot-api-spec mirror, since core.telegram.org is
-	// DNS-filtered on this sandbox host; only these two parameters were
-	// confirmed to exist for 10.2 — no dedicated edit/delete-ephemeral
-	// methods were found, so none are assumed here). CallbackQueryID is
-	// optional context (which callback triggered this send, if any);
-	// ReceiverUserID alone is what makes the send ephemeral. Coordinated
-	// with Plan 013 the same way as every other SendOptions field: this is
-	// only the client's capability, not a policy decision about which
-	// messages should go ephemeral — that's Plan 013's UX job, and Plan
-	// 015 §1.1 was corrected to exclude ephemeral sends from its cleanup
-	// inventory accordingly.
+	// needs no auto-delete task — the whole point of this capability.
+	// CallbackQueryID is optional context (which callback triggered this
+	// send, if any); ReceiverUserID alone is what makes the send
+	// ephemeral, so an ephemeral message can be sent proactively, with no
+	// button press involved — which is what the automated moderation
+	// notices in models.appendAutoNotice do.
+	//
+	// Correction (2026-08-21, re-verified against the PaulSonOfLars/
+	// telegram-bot-api-spec mirror at Bot API 10.2): the earlier note here
+	// claimed "no dedicated edit/delete-ephemeral methods were found."
+	// They do exist — deleteEphemeralMessage, editEphemeralMessageText/
+	// Media/Caption/ReplyMarkup, each addressed by (chat_id,
+	// receiver_user_id, ephemeral_message_id). None are implemented here
+	// because nothing needs them yet: the only ephemeral producer is a
+	// fire-and-forget notice that is never edited and never deleted.
+	// Adding them unused would repeat this codebase's most common defect —
+	// a capability built with no caller, which then rots untested until
+	// someone wires it up and discovers it never worked (exactly what
+	// happened to this very field; see unmarshalSentIDs).
 	ReceiverUserID  int64
 	CallbackQueryID string
 	// ReplyMarkup, when set, is a raw JSON-encoded Telegram inline
@@ -678,7 +732,16 @@ func (c *telegramClient) sendMessageWithOptions(ctx context.Context, chatID int6
 	if err != nil {
 		return 0, err
 	}
-	return c.unmarshalMessageID(result), nil
+	msgID, ephemeralID := c.unmarshalSentIDs(result)
+	if opts.ReceiverUserID != 0 {
+		// Ephemeral send: message_id is always 0 here, and the ephemeral
+		// id is this message's only handle. Returned so the caller can
+		// tell success from failure — NOT so it can be fed to
+		// deleteMessage/editMessageText, which address a different id
+		// space (see unmarshalSentIDs).
+		return ephemeralID, nil
+	}
+	return msgID, nil
 }
 
 func (c *telegramClient) sendMessage(ctx context.Context, chatID int64, text string) error {
@@ -725,7 +788,7 @@ func (c *telegramClient) sendMessageWithMarkupResult(ctx context.Context, chatID
 }
 
 // sendPhotoResult mirrors sendMessageWithMarkupResult for a photo post.
-func (c *telegramClient) sendPhotoResult(ctx context.Context, chatID int64, fileID, caption, replyMarkup string) (int64, error) {
+func (c *telegramClient) sendPhotoResult(ctx context.Context, chatID int64, fileID, caption, replyMarkup string, replyToMessageID int64) (int64, error) {
 	params := map[string]string{
 		"chat_id":    strconv.FormatInt(chatID, 10),
 		"photo":      fileID,
@@ -734,6 +797,9 @@ func (c *telegramClient) sendPhotoResult(ctx context.Context, chatID int64, file
 	}
 	if replyMarkup != "" {
 		params["reply_markup"] = replyMarkup
+	}
+	if replyToMessageID != 0 {
+		params["reply_parameters"] = fmt.Sprintf(`{"message_id":%d}`, replyToMessageID)
 	}
 	result, err := c.callResult(ctx, "sendPhoto", params)
 	if err != nil {
@@ -772,10 +838,13 @@ func (c *telegramClient) answerCallbackQuery(ctx context.Context, callbackQueryI
 	return c.call(ctx, "answerCallbackQuery", params)
 }
 
-func (c *telegramClient) setChatPermissions(ctx context.Context, chatID int64, open bool) error {
+// restore is the group's own captured default ChatPermissions — see
+// restrictUser's own doc comment for the full rationale; the same
+// all-true-by-default bug applied here to reopening a locked group.
+func (c *telegramClient) setChatPermissions(ctx context.Context, chatID int64, open bool, restore *groupsettings.ChatPermissionsSnapshot) error {
 	return c.call(ctx, "setChatPermissions", map[string]string{
 		"chat_id":                          strconv.FormatInt(chatID, 10),
-		"permissions":                      allChatPermissionsJSON(open),
+		"permissions":                      chatPermissionsJSON(open, restore),
 		"use_independent_chat_permissions": "true",
 	})
 }
@@ -1234,6 +1303,11 @@ type chatFullInfoStatus struct {
 	SlowModeDelay                int
 	HasAggressiveAntiSpamEnabled bool
 	UnrestrictBoostCount         int
+	// Permissions is the group's own default ChatPermissions, when Telegram
+	// includes one (omitted entirely for a chat with no admin-configured
+	// restrictions) — see groupsettings.ChatPermissionsSnapshot's own doc
+	// comment for why this is captured.
+	Permissions *groupsettings.ChatPermissionsSnapshot
 }
 
 // getChatFullInfo calls getChat and extracts the group-status subset of its
@@ -1254,11 +1328,12 @@ func (c *telegramClient) getChatFullInfo(ctx context.Context, chatID int64) (cha
 		return chatFullInfoStatus{}, err
 	}
 	var raw struct {
-		JoinByRequest                bool `json:"join_by_request"`
-		HasVisibleHistory            bool `json:"has_visible_history"`
-		SlowModeDelay                int  `json:"slow_mode_delay"`
-		HasAggressiveAntiSpamEnabled bool `json:"has_aggressive_anti_spam_enabled"`
-		UnrestrictBoostCount         int  `json:"unrestrict_boost_count"`
+		JoinByRequest                bool                                   `json:"join_by_request"`
+		HasVisibleHistory            bool                                   `json:"has_visible_history"`
+		SlowModeDelay                int                                    `json:"slow_mode_delay"`
+		HasAggressiveAntiSpamEnabled bool                                   `json:"has_aggressive_anti_spam_enabled"`
+		UnrestrictBoostCount         int                                    `json:"unrestrict_boost_count"`
+		Permissions                  *groupsettings.ChatPermissionsSnapshot `json:"permissions"`
 	}
 	if err := json.Unmarshal(result, &raw); err != nil {
 		return chatFullInfoStatus{}, fmt.Errorf("unmarshal getChat: %w", err)
@@ -1269,6 +1344,7 @@ func (c *telegramClient) getChatFullInfo(ctx context.Context, chatID int64) (cha
 		SlowModeDelay:                raw.SlowModeDelay,
 		HasAggressiveAntiSpamEnabled: raw.HasAggressiveAntiSpamEnabled,
 		UnrestrictBoostCount:         raw.UnrestrictBoostCount,
+		Permissions:                  raw.Permissions,
 	}, nil
 }
 

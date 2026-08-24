@@ -24,7 +24,16 @@ func resolveForcedAddCount(configured int) int {
 // via this user's invite — is already tracked by RecordMemberAdd; see
 // checkForcedAddSatisfied, called right after that same write.
 func (m *Manager) startForcedAdd(ctx context.Context, groupID, userID int64, lang locale.Lang, required int) {
-	mute := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionMute, Reason: locale.T(lang, "em.forced_add_notice", required)}
+	// AllowInviteWhileMuted (found 2026-08-15): a plain mute revokes
+	// can_invite_users along with everything else, which made this gate
+	// impossible for the muted member to ever satisfy themselves — they'd
+	// need to invite people, but couldn't generate/share an invite link
+	// while muted. Every other permission still stays off.
+	mute := models.ActionRequest{
+		GroupID: groupID, UserID: userID, Action: models.ActionMute,
+		Reason:                locale.T(lang, "em.forced_add_notice", required),
+		AllowInviteWhileMuted: true,
+	}
 	m.emit(ctx, mute.ActionSubject(), mute)
 
 	if m.redis != nil {

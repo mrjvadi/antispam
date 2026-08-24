@@ -1,0 +1,27 @@
+# Persian (fa) profanity/vulgar word list — same whole-word, case-fold
+# matching rules as en.txt (Persian has no case, but ToLower is still
+# applied uniformly by loadProfanity/ProfanityRule). One word per line,
+# "#" comments ignored.
+کیری
+کیر
+کص
+کصکش
+کسکش
+جنده
+جاکش
+کونی
+گاییدم
+گاییدن
+گائیدم
+ننتو
+ننت
+مادرجنده
+مادرقحبه
+حرومزاده
+حرامزاده
+عوضی
+لاشی
+پفیوز
+کثافت
+احمق
+خارکسه

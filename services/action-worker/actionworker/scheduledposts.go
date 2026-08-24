@@ -76,7 +76,7 @@ func (w *Worker) handleScheduledPostTask(ctx context.Context, payload []byte) er
 			continue
 		}
 		if post.PhotoFileID != "" {
-			msgID, sendErr = client.sendPhotoResult(ctx, post.GroupID, post.PhotoFileID, post.Text, replyMarkup)
+			msgID, sendErr = client.sendPhotoResult(ctx, post.GroupID, post.PhotoFileID, post.Text, replyMarkup, 0)
 		} else {
 			msgID, sendErr = client.sendMessageWithMarkupResult(ctx, post.GroupID, post.Text, replyMarkup)
 		}

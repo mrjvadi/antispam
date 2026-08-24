@@ -2,10 +2,13 @@ package actionworker
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
+	"github.com/mrjvadi/antispamV2/shared/scheduler"
 )
 
 // recordMuteTracking/clearMuteTracking back /mutelist (plan 008 §8.3) —
@@ -59,27 +62,42 @@ func (w *Worker) clearMuteTracking(ctx context.Context, groupID, userID int64) {
 // auto-delete duration is set, schedules deletion of that specific message
 // after the configured delay — keeps groups tidy the same way DigiAnti's
 // auto-cleanup does.
-func (w *Worker) sendWarnMessage(ctx context.Context, client *telegramClient, chatID int64, text string) error {
-	autoDeleteSecs := w.resolveAutoDeleteSecs(ctx, chatID)
-	if autoDeleteSecs <= 0 {
-		return client.sendMessage(ctx, chatID, text)
-	}
-
-	msgID, err := client.sendMessageResult(ctx, chatID, text)
-	if err != nil {
-		return err
-	}
-	if msgID == 0 {
+func (w *Worker) sendWarnMessage(ctx context.Context, client *telegramClient, req models.ActionRequest, text string) error {
+	fingerprint, duplicate := w.claimBotMessage(ctx, req, text)
+	if duplicate {
 		return nil
 	}
 
-	runAt := time.Now().Add(time.Duration(autoDeleteSecs) * time.Second)
+	chatID := req.GroupID
+	msgID, err := client.sendMessageResult(ctx, chatID, text)
+	if err != nil {
+		w.releaseBotMessageClaim(ctx, fingerprint)
+		return err
+	}
+	if msgID == 0 {
+		w.releaseBotMessageClaim(ctx, fingerprint)
+		return errSendReturnedNoMessageID("sendMessage")
+	}
+	autoDeleteSecs := w.deleteAfterSeconds(ctx, req)
+	if autoDeleteSecs <= 0 {
+		return nil
+	}
+	w.scheduleMessageDelete(ctx, client, chatID, msgID, autoDeleteSecs)
+	return nil
+}
+
+// scheduleMessageDelete uses the durable scheduler when available and keeps a
+// nil-scheduler fallback for unit tests/dev. A stable task dedup key prevents
+// ACK redelivery from creating several delete jobs for the same Telegram
+// message.
+func (w *Worker) scheduleMessageDelete(ctx context.Context, client *telegramClient, chatID, msgID int64, afterSeconds int) error {
+	runAt := time.Now().Add(time.Duration(afterSeconds) * time.Second)
 	if w.scheduler == nil {
 		// No durable scheduler wired (e.g. tests) — fall back to the
 		// original in-process timer rather than silently dropping the
 		// auto-delete.
 		go func() {
-			time.Sleep(time.Duration(autoDeleteSecs) * time.Second)
+			time.Sleep(time.Duration(afterSeconds) * time.Second)
 			if err := client.deleteMessage(context.Background(), chatID, msgID); err != nil {
 				w.log.Warn("auto-delete failed", logger.Error(err))
 			}
@@ -88,27 +106,30 @@ func (w *Worker) sendWarnMessage(ctx context.Context, client *telegramClient, ch
 	}
 
 	task := deleteMessageTask{BotID: client.botID(), ChatID: chatID, MessageID: msgID}
-	if err := w.scheduler.Schedule(ctx, taskTypeDeleteMessage, task, runAt); err != nil {
+	if err := w.scheduler.Schedule(ctx, taskTypeDeleteMessage, task, runAt,
+		scheduler.WithDedupKey(fmt.Sprintf("delete_message:%d:%d", chatID, msgID))); err != nil {
 		w.log.Warn("schedule auto-delete failed", logger.Error(err))
+		// The message was already sent. Preserve the cleanup contract even if
+		// durable storage is temporarily unavailable; the fallback is lost on
+		// process restart, but is preferable to silently keeping the message.
+		go func() {
+			time.Sleep(time.Duration(afterSeconds) * time.Second)
+			if deleteErr := client.deleteMessage(context.Background(), chatID, msgID); deleteErr != nil {
+				w.log.Warn("auto-delete fallback failed", logger.Error(deleteErr))
+			}
+		}()
 	}
 	return nil
 }
 
-// resolveAutoDeleteSecs returns the group's per-group auto-delete duration
-// when set, falling back to the system default (AUTO_DELETE_SECS) when the
-// group has no override or the settings lookup is unavailable/fails —
-// Mongo/Redis issues must never block sending the warn message.
-func (w *Worker) resolveAutoDeleteSecs(ctx context.Context, groupID int64) int {
-	if w.settings == nil {
-		return w.autoDeleteSecs
+func (w *Worker) deleteAfterSeconds(ctx context.Context, req models.ActionRequest) int {
+	if req.DeleteAfterSeconds > 0 {
+		return req.DeleteAfterSeconds
 	}
-	snap, err := w.settings.Get(ctx, groupID)
-	if err != nil {
-		w.log.Warn("groupsettings: get failed — using system default auto-delete", logger.Int64("group_id", groupID), logger.Error(err))
-		return w.autoDeleteSecs
+	policy := w.resolveMessageLifetimePolicy(ctx, req.GroupID)
+	lifetime, err := groupsettings.ToTelegramUILifetime(policy)
+	if err != nil || lifetime.Permanent || lifetime.AfterSeconds <= 0 {
+		return 0
 	}
-	if snap.Settings.AutoDeleteSecs != nil {
-		return *snap.Settings.AutoDeleteSecs
-	}
-	return w.autoDeleteSecs
+	return int(lifetime.AfterSeconds)
 }

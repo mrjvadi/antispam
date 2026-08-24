@@ -8,33 +8,34 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/mrjvadi/antispamV2/shared/enumwords"
 )
 
-// persianDigits maps ASCII '0'-'9' to their Extended Arabic-Indic
-// equivalents (U+06F0-U+06F9), the digit set Persian-locale Telegram
-// clients render natively — distinct from the Arabic-Indic digits
-// (U+0660-U+0669) some other RTL languages use.
-var persianDigits = [10]rune{'۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'}
-
 // ToLocaleDigits renders an ASCII-digit string (typically the output of
-// strconv.Itoa/fmt's %d) in lang's native digit set. Only Fa has a
-// distinct digit set among currently-shipped locales (see
-// DefaultManifest); every other Lang, including En, passes s through
-// unchanged since Western Arabic numerals are already its native set.
-// Non-digit characters (a leading '-', a decimal separator) pass through
-// unchanged in every case.
+// strconv.Itoa/fmt's %d) in lang's native digit set, via enumwords'
+// "digit" catalog (settings/enums.json) rather than a hardcoded Go array
+// — 2026-08-18, explicit user request ("1 تو فارسی میشه ۱"), same
+// treatment as this file's own doc comment already called out: Persian's
+// Extended Arabic-Indic digits (U+06F0-U+06F9) are a distinct set from
+// the Arabic-Indic digits (U+0660-U+0669) some other RTL languages use —
+// a future language with its own digit set registers it as new catalog
+// entries, not a new Go array + branch here. A digit with no registered
+// glyph for lang (every currently-shipped non-Fa locale) passes through
+// unchanged, since Western Arabic numerals are that language's own
+// native set. Non-digit characters (a leading '-', a decimal separator)
+// always pass through unchanged.
 func ToLocaleDigits(lang Lang, s string) string {
-	if lang != Fa {
-		return s
-	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
 		if r >= '0' && r <= '9' {
-			b.WriteRune(persianDigits[r-'0'])
-		} else {
-			b.WriteRune(r)
+			if glyph, ok := enumwords.DisplayWord("digit", string(lang), string(r)); ok {
+				b.WriteString(glyph)
+				continue
+			}
 		}
+		b.WriteRune(r)
 	}
 	return b.String()
 }

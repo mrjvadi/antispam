@@ -54,6 +54,21 @@ const settingsUICallbackPrefix = "set:"
 // "jg:join_request:<group_id>:<user_id>" (see routeCallbackQuery).
 const joinGateCallbackPrefix = "jg:"
 
+// helpCallbackPrefix identifies a /help button press (data format
+// "hlp:<route>") — plan 082's standalone /help command. Routed through the
+// exact same PanelCallbackEvent/SubjectPanelCallback plumbing as pnl:/pnv:/
+// sap:/set: above; command-handler tells it apart by Data's prefix and
+// gates it at CanBan (PermBan), not CanManageSettings, matching /help's own
+// PermBan registry tier rather than /panel's stricter one.
+const helpCallbackPrefix = "hlp:"
+
+// langCallbackPrefix is the private-chat language picker shown on the very
+// first /start ("lng:<code>"). Routed through the same PanelCallbackEvent
+// as every other inline keyboard here — it needs the same two things
+// (which bot owns the message, so it can be edited in place; and the
+// callback id, so the spinner stops) and nothing else.
+const langCallbackPrefix = "lng:"
+
 func (d *Dispatcher) routeCallbackQuery(ctx context.Context, updateID int64, cq *rawCallbackQuery) error {
 	if cq.Message == nil {
 		return nil
@@ -66,7 +81,7 @@ func (d *Dispatcher) routeCallbackQuery(ctx context.Context, updateID int64, cq 
 		d.recordGroupMember(ctx, cq.Message.Chat, &cq.From)
 	}
 
-	if strings.HasPrefix(cq.Data, panelCallbackPrefix) || strings.HasPrefix(cq.Data, panelCallbackPrefixPV) || strings.HasPrefix(cq.Data, superPanelCallbackPrefix) || strings.HasPrefix(cq.Data, settingsUICallbackPrefix) {
+	if strings.HasPrefix(cq.Data, panelCallbackPrefix) || strings.HasPrefix(cq.Data, panelCallbackPrefixPV) || strings.HasPrefix(cq.Data, superPanelCallbackPrefix) || strings.HasPrefix(cq.Data, settingsUICallbackPrefix) || strings.HasPrefix(cq.Data, helpCallbackPrefix) || strings.HasPrefix(cq.Data, langCallbackPrefix) {
 		var botID int64
 		if cq.Message.From != nil {
 			// cq.Message.From is the message's own sender — for a message
@@ -79,6 +94,8 @@ func (d *Dispatcher) routeCallbackQuery(ctx context.Context, updateID int64, cq 
 			ChatID:          cq.Message.Chat.ID,
 			MessageID:       cq.Message.MessageID,
 			UserID:          cq.From.ID,
+			Username:        cq.From.Username,
+			FirstName:       cq.From.FirstName,
 			CallbackQueryID: cq.ID,
 			Data:            cq.Data,
 			Date:            time.Now().Unix(),

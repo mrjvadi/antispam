@@ -26,11 +26,11 @@ func TestIsExempt(t *testing.T) {
 func TestMatchFilter(t *testing.T) {
 	settings := groupsettings.Settings{
 		Filters: map[string]groupsettings.FilterEntry{
-			"spam": {Content: "این پیام اسپم است"},
+			"spam": {},
 		},
 	}
-	if content, found := matchFilter(settings, "این یک پیام spam است"); !found || content != "این پیام اسپم است" {
-		t.Fatalf("matchFilter(spam) = (%q, %v), want match", content, found)
+	if trigger, found := matchFilter(settings, "این یک پیام spam است"); !found || trigger != "spam" {
+		t.Fatalf("matchFilter(spam) = (%q, %v), want match", trigger, found)
 	}
 	if _, found := matchFilter(settings, "پیام عادی"); found {
 		t.Error("no trigger present — should not match")
@@ -43,6 +43,58 @@ func TestMatchFilter(t *testing.T) {
 	}
 }
 
+func TestMatchMediaFilterUsesExactStableUniqueID(t *testing.T) {
+	settings := groupsettings.Settings{MediaFilters: map[string]groupsettings.MediaFilterEntry{
+		"stable-unique-id": {MediaType: "sticker"},
+	}}
+	if entry, found := matchMediaFilter(settings, "stable-unique-id"); !found || entry.MediaType != "sticker" {
+		t.Fatalf("exact media identity did not match: (%+v, %v)", entry, found)
+	}
+	for _, id := range []string{"", "temporary-file-id", "STABLE-UNIQUE-ID", "stable-unique-id-copy"} {
+		if _, found := matchMediaFilter(settings, id); found {
+			t.Errorf("non-exact media identity %q matched", id)
+		}
+	}
+}
+
+func TestMatchFilter_BlocksPersianElongationEvasion(t *testing.T) {
+	settings := groupsettings.Settings{Filters: map[string]groupsettings.FilterEntry{"سلام": {}}}
+	for _, text := range []string{"سلاــــــــم", "سلاااام", "س\u200cلام", "سَلَام"} {
+		if trigger, found := matchFilter(settings, text); !found || trigger != "سلام" {
+			t.Errorf("matchFilter(%q) = (%q, %v), want سلام match", text, trigger, found)
+		}
+	}
+	if _, found := matchFilter(settings, "سللام"); found {
+		t.Error("a legitimate double letter must not be collapsed into سلام")
+	}
+}
+
+func TestMatchFilter_NormalizesLegacyStoredTrigger(t *testing.T) {
+	settings := groupsettings.Settings{Filters: map[string]groupsettings.FilterEntry{"سلاــــم": {}}}
+	if _, found := matchFilter(settings, "سلام دوست من"); !found {
+		t.Error("legacy non-normalized stored filter must still match canonical text")
+	}
+}
+
+func TestMatchFilter_BlocksInsertedPunctuationAndEmoji(t *testing.T) {
+	settings := groupsettings.Settings{Filters: map[string]groupsettings.FilterEntry{"سلام": {}}}
+	for _, text := range []string{"س!لام", "س🔥لام", "س✅ل⚠️ا💥م", "قبل از س...لام بعدش"} {
+		if _, found := matchFilter(settings, text); !found {
+			t.Errorf("inserted punctuation/emoji bypassed filter: %q", text)
+		}
+	}
+}
+
+func TestMatchFilter_PunctuationBearingTriggerStaysExact(t *testing.T) {
+	settings := groupsettings.Settings{Filters: map[string]groupsettings.FilterEntry{"C++": {}}}
+	if _, found := matchFilter(settings, "I use C++ daily"); !found {
+		t.Error("exact punctuation-bearing trigger did not match")
+	}
+	if _, found := matchFilter(settings, "plain c text"); found {
+		t.Error("C++ filter degraded to a broad C filter")
+	}
+}
+
 // TestMatchFilter_SubstringNotWordBoundary pins plan 004's step 3: matching
 // is a plain case-insensitive substring check, not word-boundary — "spam"
 // matches "antispammer" too. This is documented current intended behavior;
@@ -51,7 +103,7 @@ func TestMatchFilter(t *testing.T) {
 func TestMatchFilter_SubstringNotWordBoundary(t *testing.T) {
 	settings := groupsettings.Settings{
 		Filters: map[string]groupsettings.FilterEntry{
-			"spam": {Content: "این پیام اسپم است"},
+			"spam": {},
 		},
 	}
 	if _, found := matchFilter(settings, "this user is an antispammer"); !found {

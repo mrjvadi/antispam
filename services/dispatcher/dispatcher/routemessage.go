@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/commands"
+	"github.com/mrjvadi/antispamV2/shared/groupsettings"
+	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
@@ -23,6 +25,7 @@ func (d *Dispatcher) routeChannelPost(ctx context.Context, updateID int64, m *ra
 // recognizes when typed directly to the bot in a private chat — anything
 // else typed there is silently ignored (no group message to act on).
 var privateAdminCommands = map[commands.ID]bool{
+	commands.Start:            true,
 	commands.Panel:            true,
 	commands.SuperPanel:       true,
 	commands.AddSuperAdmin:    true,
@@ -34,6 +37,9 @@ var privateAdminCommands = map[commands.ID]bool{
 	commands.GlobalExempt:     true,
 	commands.GlobalTitle:      true,
 	commands.FindUser:         true,
+	commands.Ping:             true,
+	commands.Bot:              true,
+	commands.BotStatus:        true,
 }
 
 // routePrivateAdminCommand recognizes any registered trigger word for one
@@ -57,14 +63,16 @@ func (d *Dispatcher) routePrivateAdminCommand(ctx context.Context, updateID int6
 
 	evt := models.CommandEvent{
 		TextEvent: models.TextEvent{
-			UpdateID:  updateID,
-			MessageID: m.MessageID,
-			ChatID:    m.Chat.ID,
-			UserID:    m.From.ID,
-			Username:  m.From.Username,
-			Text:      m.Text,
-			Date:      m.Date,
-			BotLabel:  botLabel,
+			UpdateID:       updateID,
+			MessageID:      m.MessageID,
+			ChatID:         m.Chat.ID,
+			UserID:         m.From.ID,
+			Username:       m.From.Username,
+			FirstName:      m.From.FirstName,
+			Text:           m.Text,
+			Date:           m.Date,
+			BotLabel:       botLabel,
+			DispatchedAtUS: time.Now().UnixMicro(),
 		},
 		Command:      string(id),
 		Args:         args,
@@ -133,6 +141,32 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 		return nil // channel post, no user — skip
 	}
 
+	// getGroupSettings memoizes d.groupSettings for the rest of this call —
+	// found 2026-08-17 via a load-test latency profile that a message
+	// matching more than one of the checks below (e.g. a media message
+	// with TempMediaSecs configured hits both the structural-lock check
+	// and the temp-media check, a few lines apart) paid for the same
+	// Redis/Mongo round trip twice, sometimes three times. A message that
+	// matches none of these checks (the common case — plain text) still
+	// costs zero fetches, exactly as before this change.
+	var (
+		settingsFetched bool
+		cachedSettings  groupsettings.Settings
+		cachedOK        bool
+	)
+	getGroupSettings := func() (groupsettings.Settings, bool) {
+		if !settingsFetched {
+			cachedSettings, cachedOK = d.groupSettings(ctx, m.Chat.ID)
+			settingsFetched = true
+		}
+		return cachedSettings, cachedOK
+	}
+	// topicID (2026-08-18, explicit user request): every structural lock
+	// check below resolves through settings.EffectiveLock(topicID, ...)
+	// instead of reading a Block* field directly, so a forum topic can
+	// override specific locks — see groupsettings.Settings.TopicOverrides.
+	topicID := m.MessageThreadID
+
 	// Cache username → user_id on every message we see a sender for — the
 	// only place this mapping is ever populated. command-handler's
 	// resolveTarget (for e.g. "/ban @username") depends on this cache and
@@ -163,7 +197,83 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 		d.publishMessageObserved(ctx, updateID, m, observationKind)
 	}
 
+	// ویرایش پیام / ویرایش رسانه (plan 089 Phase 1): an edited_message
+	// update previously received no special handling at all — it ran
+	// through the exact same routing as a brand-new message, so there was
+	// no way to block an edit specifically. Checked first, before every
+	// other branch below, since an edit can carry any content type.
+	if observationKind == observationKindEdited {
+		if settings, ok := getGroupSettings(); ok {
+			edited := settings.EffectiveLock(topicID, "edited_message", settings.BlockEditedMessage)
+			if d.detectMedia(m) != "" || m.Caption != "" {
+				edited = settings.EffectiveLock(topicID, "edited_media", settings.BlockEditedMedia)
+			}
+			if edited {
+				if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+					return err
+				}
+				return nil
+			}
+		}
+	}
+
 	d.recordGroupMember(ctx, m.Chat, m.From)
+
+	// ریپلای / ریپلای خارجی (plan 089 Phase 1): checked ahead of every
+	// content-specific branch below so a reply is caught regardless of
+	// what it contains (text, media, or otherwise).
+	if m.ReplyToMessage != nil || m.ExternalReply != nil {
+		if settings, ok := getGroupSettings(); ok {
+			locked := (m.ReplyToMessage != nil && settings.EffectiveLock(topicID, "reply", settings.BlockReply)) ||
+				(m.ExternalReply != nil && settings.EffectiveLock(topicID, "external_reply", settings.BlockExternalReply))
+			if locked {
+				if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.reply", settings.Policies, locale.Lang(settings.Language)); err != nil {
+					return err
+				}
+				return nil
+			}
+		}
+	}
+
+	// هویت مخفی (plan 089 Phase 2): sender_chat present means this message
+	// was sent "as the group" via Telegram's anonymous-admin feature —
+	// checked regardless of content type, same as reply above.
+	if m.SenderChat != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "anonymous_admin", settings.BlockAnonymousAdmin) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.anonymous_admin", settings.Policies, locale.Lang(settings.Language)); err != nil {
+				return err
+			}
+			return nil
+		}
+	}
+
+	// ربات مهمان (plan 089 Phase 2): a message from a bot that isn't one
+	// of this group's own registered Action Bots — distinct from
+	// BlockUnknownBots, which only gates a bot joining, not an
+	// already-member bot's ongoing messages.
+	if m.From.IsBot {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "guest_bot", settings.BlockGuestBot) && !d.isRegisteredBot(ctx, m.Chat.ID, m.From.ID) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.guest_bot", settings.Policies, locale.Lang(settings.Language)); err != nil {
+				return err
+			}
+			return nil
+		}
+	}
+
+	// A forwarded message is a moderation-relevant fact even when it has no
+	// text. Previously only text and caption-bearing forwards reached
+	// message-analyzer; photo/video/sticker/file forwards without a caption,
+	// plus structural types such as polls and contacts, returned from one of
+	// the branches below first and silently bypassed ForwardedRule. Publish a
+	// metadata-only TextEvent for that missing shape. Dispatcher still makes
+	// no moderation decision here: it only normalizes Telegram's
+	// forward_origin/legacy forward_date fields into TextEvent.IsForwarded,
+	// and analyzer remains the component that applies the group policy.
+	if needsForwardMetadataAnalysis(m) {
+		if err := d.routeText(ctx, updateID, m, "", botLabel); err != nil {
+			return err
+		}
+	}
 
 	// ── Non-text events inside a message ─────────────────────────────────────
 	if len(m.NewChatMembers) > 0 {
@@ -180,24 +290,89 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 				return err
 			}
 		}
+		// قفل سرویس تلگرام: "X added Y to the group" is a Telegram service
+		// message like any other — found 2026-08-19 on a real deployment
+		// that BlockTelegramService had never actually been wired to this
+		// event at all (only the pin service message had a delete check).
+		// A join is still fully processed above (join tracking/welcome/
+		// join-gate must never depend on whether the notification itself
+		// gets hidden) — this only cleans up the visible chat message.
+		//
+		// BlockJoinViaLink/BlockMemberAdded (2026-08-18) split this same
+		// message the way DigiAnti's panel does. Telegram gives only one
+		// signal to tell the two cases apart: whether the message's own
+		// sender is the (single) joining user — a self-join, typically via
+		// invite link — versus anyone else, who must have added them.
+		selfJoin := len(m.NewChatMembers) == 1 && m.From != nil && m.From.ID == m.NewChatMembers[0].ID
+		if settings, ok := getGroupSettings(); ok &&
+			(settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) ||
+				(selfJoin && settings.EffectiveLock(topicID, "join_via_link", settings.BlockJoinViaLink)) ||
+				(!selfJoin && settings.EffectiveLock(topicID, "member_added", settings.BlockMemberAdded))) {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 
 	if m.LeftChatMember != nil {
-		return d.publishChatActionVia(ctx, updateID, m.Chat.ID, m.LeftChatMember.ID, "leave", chatActionJoinInfo{
+		if err := d.publishChatActionVia(ctx, updateID, m.Chat.ID, m.LeftChatMember.ID, "leave", chatActionJoinInfo{
 			Username:  m.LeftChatMember.Username,
 			FirstName: m.LeftChatMember.FirstName,
-		}, chatActionAdminInfo{}, m.Date)
+		}, chatActionAdminInfo{}, m.Date); err != nil {
+			return err
+		}
+		// Same service-message cleanup as the join case above ("X left" /
+		// "X was removed").
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 
 	if m.PinnedMessage != nil {
 		if err := d.publishChatAction(ctx, updateID, m.Chat.ID, m.From.ID, "pin", m.Date); err != nil {
 			return err
 		}
-		// قفل سرویس تلگرام: clean up the "pinned a message" service
-		// notification itself when this group has the lock on.
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockTelegramService {
-			if err := d.publishDelete(ctx, m.Chat.ID, updateID); err != nil {
+		// قفل سرویس تلگرام / سنجاق: clean up the "pinned a message" service
+		// notification itself when either the general service-message lock
+		// or the new dedicated pin lock (plan 089 Phase 1) is on.
+		//
+		// Found 2026-08-16 while adding BlockPin: this delete call passed
+		// updateID (the NATS/Bot-API update sequence number) where
+		// publishDelete's own signature wants messageID — an unrelated
+		// number, so this has never actually deleted the intended service
+		// notification. Fixed to m.MessageID, the pin service message's own
+		// id, alongside adding the new toggle.
+		if settings, ok := getGroupSettings(); ok && (settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) || settings.EffectiveLock(topicID, "pin", settings.BlockPin)) {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// ویدیو چت: any of the four video-chat service-message fields marks
+	// this whole message as a video-chat notification — same structural
+	// check-and-delete shape as pin above, no other content to route.
+	if m.VideoChatStarted != nil || m.VideoChatEnded != nil || m.VideoChatScheduled != nil || m.VideoChatParticipantsInvited != nil {
+		if settings, ok := getGroupSettings(); ok && (settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) || settings.EffectiveLock(topicID, "video_chat", settings.BlockVideoChat)) {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// کامیونیتی (Bot API 10.2): this chat was added to or removed from a
+	// Community. Identical structural check-and-delete shape as video
+	// chat above — presence of either field is the whole signal, and
+	// there is nothing else in the message to route.
+	if m.CommunityChatAdded != nil || m.CommunityChatRemoved != nil {
+		if settings, ok := getGroupSettings(); ok && (settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) || settings.EffectiveLock(topicID, "community", settings.BlockCommunity)) {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
 				return err
 			}
 		}
@@ -208,56 +383,56 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// relevance, so they skip the file-based media pipeline entirely —
 	// just a structural lock check, same delete-before-publish treatment.
 	if m.Poll != nil {
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockPoll {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.poll", settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "poll", settings.BlockPoll) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.poll", settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	if m.Contact != nil {
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockContact {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.contact", settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "contact", settings.BlockContact) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.contact", settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	if m.Location != nil {
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockLocation {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.location", settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "location", settings.BlockLocation) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.location", settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	if m.Dice != nil {
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockDice {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.dice", settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "dice", settings.BlockDice) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.dice", settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	if m.Venue != nil {
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockVenue {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.venue", settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "venue", settings.BlockVenue) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.venue", settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	if m.Game != nil {
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockGame {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.game", settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "game", settings.BlockGame) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.game", settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	if m.Story != nil {
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockStory {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.story", settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "story", settings.BlockStory) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.story", settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 		}
@@ -267,8 +442,8 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// scheduled giveaway message itself, plus its own service-message
 	// variants (created/winners/completed) — all gated on the same lock.
 	if m.Giveaway != nil || m.GiveawayCreated != nil || m.GiveawayWinners != nil || m.GiveawayCompleted != nil {
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockGiveaway {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.giveaway", settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "giveaway", settings.BlockGiveaway) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.giveaway", settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 		}
@@ -278,8 +453,8 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// the checklist message itself, plus its own task-update service
 	// messages — all gated on the same lock.
 	if m.Checklist != nil || m.ChecklistTasksDone != nil || m.ChecklistTasksAdded != nil {
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && settings.BlockChecklist {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.checklist", settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "checklist", settings.BlockChecklist) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.checklist", settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 		}
@@ -289,10 +464,22 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// ── Media ─────────────────────────────────────────────────────────────────
 	mediaType := d.detectMedia(m)
 	if mediaType != "" {
+		// اسپویلر (plan 089 Phase 1): has_media_spoiler applies to photo/
+		// video/gif regardless of which specific media-type lock is set,
+		// so it's checked ahead of structuralMediaLocked rather than folded
+		// into it.
+		if m.HasMediaSpoiler {
+			if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "spoiler", settings.BlockSpoiler) {
+				if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.spoiler", settings.Policies, locale.Lang(settings.Language)); err != nil {
+					return err
+				}
+				return nil
+			}
+		}
 		// Locked media types are deleted outright, never even reach
 		// nsfw-scanner — there's nothing to scan in a deleted message.
-		if settings, ok := d.groupSettings(ctx, m.Chat.ID); ok && structuralMediaLocked(mediaType, settings) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, mediaTypeToPolicyKey(mediaType), settings.Policies); err != nil {
+		if settings, ok := getGroupSettings(); ok && structuralMediaLocked(mediaType, settings, topicID) {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, mediaTypeToPolicyKey(mediaType), settings.Policies, locale.Lang(settings.Language)); err != nil {
 				return err
 			}
 			return nil
@@ -300,9 +487,20 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 		if err := d.publishMedia(ctx, updateID, m, mediaType); err != nil {
 			return err
 		}
+		// رسانه موقت (plan 089 Phase 2): a not-otherwise-locked media
+		// message still gets auto-deleted after TempMediaSecs when the
+		// group has opted in — Telegram's Bot API has no native
+		// "this user's media self-destructs" primitive, so this
+		// reimplements the same end-user-visible effect via the existing
+		// delay-delete mechanism instead.
+		if settings, ok := getGroupSettings(); ok && settings.TempMediaSecs != nil && *settings.TempMediaSecs > 0 {
+			if err := d.publishDelayedDelete(ctx, m.Chat.ID, m.MessageID, *settings.TempMediaSecs); err != nil {
+				return err
+			}
+		}
 		// Media with caption might also need text analysis
 		if m.Caption != "" {
-			if err := d.routeText(ctx, updateID, m, m.Caption); err != nil {
+			if err := d.routeText(ctx, updateID, m, m.Caption, botLabel); err != nil {
 				return err
 			}
 		}
@@ -311,68 +509,119 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 
 	// ── Text ──────────────────────────────────────────────────────────────────
 	if m.Text != "" {
-		return d.routeText(ctx, updateID, m, m.Text)
+		return d.routeText(ctx, updateID, m, m.Text, botLabel)
 	}
 	return nil
 }
 
-func (d *Dispatcher) routeText(ctx context.Context, updateID int64, m *rawMessage, text string) error {
+// needsForwardMetadataAnalysis identifies forwarded messages that will not
+// naturally reach routeText later. Text forwards and captioned media already
+// take the ordinary route and must not be published twice.
+func needsForwardMetadataAnalysis(m *rawMessage) bool {
+	return m != nil && m.isForwarded() && m.Text == "" && m.Caption == ""
+}
+
+// entitiesForText picks the entity list matching which of m.Text/m.Caption
+// the caller is routing. Found 2026-08-16 while wiring plan 089 Phase 2's
+// entity-based content locks: every entity-based rule (MentionRule, and
+// now numbers/code/bold/italic/plain-text) always used m.Entities, even
+// when text is m.Caption — a captioned media message's own formatting
+// lives in caption_entities, a completely separate list Telegram sends,
+// silently leaving those rules blind (or wrong) for any captioned media
+// until this fix.
+func entitiesForText(m *rawMessage, text string) []rawEntity {
+	if m.Caption != "" && text == m.Caption {
+		return m.CaptionEntities
+	}
+	return m.Entities
+}
+
+func (d *Dispatcher) routeText(ctx context.Context, updateID int64, m *rawMessage, text, botLabel string) error {
 	// Daily message count, for /info's "پیام‌های امروز" / "رتبه در تعداد
 	// پیام" — keyed by the message's own date so a burst of late-arriving
 	// updates still lands on the right day.
 	day := time.Unix(m.Date, 0).UTC().Format("2006-01-02")
 	_ = d.redis.IncrMessageCount(ctx, m.Chat.ID, m.From.ID, day, 48*time.Hour)
 
-	entities := toSharedEntities(m.Entities)
+	entities := toSharedEntities(entitiesForText(m, text))
 
 	base := models.TextEvent{
-		UpdateID:    updateID,
-		MessageID:   m.MessageID,
-		ChatID:      m.Chat.ID,
-		UserID:      m.From.ID,
-		Username:    m.From.Username,
-		Text:        text,
-		Date:        m.Date,
-		Entities:    entities,
-		IsForwarded: m.isForwarded(),
-		IsInlineBot: m.isInlineBot(),
+		UpdateID:        updateID,
+		MessageID:       m.MessageID,
+		ChatID:          m.Chat.ID,
+		UserID:          m.From.ID,
+		Username:        m.From.Username,
+		Text:            text,
+		Date:            m.Date,
+		Entities:        entities,
+		IsForwarded:     m.isForwarded(),
+		ForwardSource:   forwardSourceIdentity(m.ForwardOrigin),
+		IsInlineBot:     m.isInlineBot(),
+		MessageThreadID: m.MessageThreadID,
+		DispatchedAtUS:  time.Now().UnixMicro(),
+		// Which bot received this message. Previously set only on the
+		// private-chat path, so every group command arrived with it empty —
+		// and any handler that needed to know which bot it was speaking as
+		// resolved bot id 0. That is what made «ربات» report "no admin
+		// rights" in a group where the bot is plainly an administrator: the
+		// getChatMember lookup ran for user 0.
+		BotLabel: botLabel,
 	}
 
-	cmd, args := parseCommand(text)
+	var cmd, args string
+	var languages []string
+	if isCommandCandidate(text) {
+		languages = d.commandLanguages(ctx, m.Chat.ID)
+		cmd, args = parseCommandForLanguages(text, languages...)
+	}
 
-	if id, ok := commands.ResolveForGroup(ctx, d.redis, m.Chat.ID, cmd); ok {
-		commandsRouted.WithLabelValues(string(id)).Inc()
-		spec, _ := commands.Get(id)
+	// Forwarded text that happens to begin with /command is still forwarded
+	// content, not an instruction from the local sender. Executing it as a
+	// command both bypassed ForwardedRule and could trigger an operation the
+	// sender never typed. Keep it on SubjectText so analyzer applies the
+	// forwarded-message policy instead.
+	if cmd != "" && commandMayExecute(m) {
+		if id, ok := commands.ResolveForGroupLanguages(ctx, d.redis, m.Chat.ID, cmd, languages...); ok {
+			commandsRouted.WithLabelValues(string(id)).Inc()
+			spec, _ := commands.Get(id)
 
-		if spec.Route == commands.RouteUtility {
-			evt := models.UtilityEvent{TextEvent: base, Command: string(id), Args: args}
-			return d.pub.Publish(ctx, models.SubjectUtility, evt)
-		}
-
-		var targetID, replyToID int64
-		var replyPhotoFileID, replyCaption, replyText string
-		if m.ReplyToMessage != nil {
-			if m.ReplyToMessage.From != nil {
-				targetID = m.ReplyToMessage.From.ID
+			if spec.Route == commands.RouteUtility {
+				evt := models.UtilityEvent{TextEvent: base, Command: string(id), Args: args}
+				return d.pub.Publish(ctx, models.SubjectUtility, evt)
 			}
-			replyToID = m.ReplyToMessage.MessageID
-			replyPhotoFileID = largestPhotoFileID(m.ReplyToMessage.Photo)
-			replyCaption = m.ReplyToMessage.Caption
-			replyText = m.ReplyToMessage.Text
+
+			var targetID, replyToID int64
+			var replyPhotoFileID, replyCaption, replyText, replyMediaType, replyMediaUniqueID string
+			if m.ReplyToMessage != nil {
+				if m.ReplyToMessage.From != nil {
+					targetID = m.ReplyToMessage.From.ID
+				}
+				replyToID = m.ReplyToMessage.MessageID
+				replyPhotoFileID = largestPhotoFileID(m.ReplyToMessage.Photo)
+				replyCaption = m.ReplyToMessage.Caption
+				replyText = m.ReplyToMessage.Text
+				replyMediaType, replyMediaUniqueID = replyMediaIdentity(m.ReplyToMessage)
+			}
+			evt := models.CommandEvent{
+				TextEvent:          base,
+				Command:            string(id),
+				Args:               args,
+				TargetID:           targetID,
+				ReplyToID:          replyToID,
+				ReplyPhotoFileID:   replyPhotoFileID,
+				ReplyCaption:       replyCaption,
+				ReplyText:          replyText,
+				ReplyMediaType:     replyMediaType,
+				ReplyMediaUniqueID: replyMediaUniqueID,
+				LanguageCode:       m.From.LanguageCode,
+			}
+			return d.pub.Publish(ctx, models.SubjectCommand, evt)
 		}
-		evt := models.CommandEvent{
-			TextEvent:        base,
-			Command:          string(id),
-			Args:             args,
-			TargetID:         targetID,
-			ReplyToID:        replyToID,
-			ReplyPhotoFileID: replyPhotoFileID,
-			ReplyCaption:     replyCaption,
-			ReplyText:        replyText,
-			LanguageCode:     m.From.LanguageCode,
-		}
-		return d.pub.Publish(ctx, models.SubjectCommand, evt)
 	}
 
 	return d.pub.Publish(ctx, models.SubjectText, base)
+}
+
+func commandMayExecute(m *rawMessage) bool {
+	return m != nil && !m.isForwarded()
 }

@@ -225,6 +225,37 @@ func (s *Store) TryClaimActionIdempotency(ctx context.Context, key string, ttl t
 	return n == 1, nil
 }
 
+// ReleaseActionIdempotency undoes a TryClaimActionIdempotency claim that
+// turned out not to correspond to an actual Telegram call (e.g. the group
+// was paused, no candidate bot was eligible, or every candidate failed with
+// a retryable error) — without this, the claim's TTL would silently make
+// the next redelivery look like an already-handled duplicate and get
+// Ack'd/dropped instead of actually retried (found 2026-08-15: the root
+// cause of intermittently "lost" moderation actions).
+func (s *Store) ReleaseActionIdempotency(ctx context.Context, key string) error {
+	_, err := delScript.Run(ctx, s.rdb, []string{fmt.Sprintf("action:idempotency:%s", key)}).Result()
+	return err
+}
+
+// TryClaimBotMessage suppresses identical bot output for a short window.
+// fingerprint is a SHA-256 digest produced by action-worker, so neither
+// private message text nor an unbounded user-controlled value is stored in
+// the Redis key.
+func (s *Store) TryClaimBotMessage(ctx context.Context, fingerprint string, ttl time.Duration) (claimed bool, err error) {
+	n, err := setNXWithTTLScript.Run(ctx, s.rdb, []string{fmt.Sprintf("botmsg:dedup:%s", fingerprint)}, "1", int(ttl.Seconds())).Int64()
+	if err != nil {
+		return false, fmt.Errorf("bot message dedup script: %w", err)
+	}
+	return n == 1, nil
+}
+
+// ReleaseBotMessageClaim permits a retry when the Telegram send failed. A
+// successful send deliberately leaves the key until its TTL expires.
+func (s *Store) ReleaseBotMessageClaim(ctx context.Context, fingerprint string) error {
+	_, err := delScript.Run(ctx, s.rdb, []string{fmt.Sprintf("botmsg:dedup:%s", fingerprint)}).Result()
+	return err
+}
+
 // IsDuplicateUpdate dedups on the raw Telegram (bot_label, update_id) pair —
 // an ingestion-level check the dispatcher runs before fanning a raw update
 // out into events.*, catching duplicate deliveries (e.g. getUpdates overlap
@@ -542,6 +573,32 @@ func (s *Store) GetChatMemberRaw(ctx context.Context, groupID, userID int64) (ra
 func (s *Store) SetChatMemberRaw(ctx context.Context, groupID, userID int64, raw []byte, ttl time.Duration) error {
 	key := fmt.Sprintf("chatmember:%d:%d", groupID, userID)
 	_, err := setWithTTLScript.Run(ctx, s.rdb, []string{key}, raw, int(ttl.Seconds())).Result()
+	return err
+}
+
+// GetUserBio/SetUserBio cache a Telegram user's profile bio, which is
+// the ONLY way to obtain it: Telegram never includes bio in an update, so
+// it costs a getChat call per user. Cached aggressively and keyed by user
+// (not by group) because a bio is a property of the person — one fetch
+// serves every group they turn up in. Found empty is indistinguishable
+// from not cached on purpose: a user with no bio is the common case and
+// re-fetching them occasionally is cheaper than a second key to record
+// the absence.
+func (s *Store) GetUserBio(ctx context.Context, userID int64) (bio string, found bool, err error) {
+	key := fmt.Sprintf("userbio:%d", userID)
+	text, err := getScript.Run(ctx, s.rdb, []string{key}).Text()
+	if err == redis.Nil {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return text, true, nil
+}
+
+func (s *Store) SetUserBio(ctx context.Context, userID int64, bio string, ttl time.Duration) error {
+	key := fmt.Sprintf("userbio:%d", userID)
+	_, err := setWithTTLScript.Run(ctx, s.rdb, []string{key}, bio, int(ttl.Seconds())).Result()
 	return err
 }
 

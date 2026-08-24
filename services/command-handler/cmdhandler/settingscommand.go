@@ -8,6 +8,7 @@ import (
 
 	"github.com/mrjvadi/antispamV2/shared/commands"
 	sharedcfg "github.com/mrjvadi/antispamV2/shared/config"
+	"github.com/mrjvadi/antispamV2/shared/enumwords"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
@@ -27,9 +28,9 @@ func isSettingsCommand(cmd string) bool {
 		return false
 	}
 	switch id {
-	case commands.SetForward, commands.SetHashtag, commands.SetInline, commands.SetAutoDelete, commands.SetLogChannel, commands.SetLanguage, commands.SetForcedJoin, commands.SetCaptchaType,
+	case commands.SetForward, commands.SetHashtag, commands.SetInline, commands.SetAutoDelete, commands.SetBotMessageDedup, commands.SetCommandCleanup, commands.SetLogChannel, commands.SetLanguage, commands.SetForcedJoin, commands.SetCaptchaType,
 		commands.SetEmergencyPolicy, commands.SetMaxTextLength, commands.SetFloodMax, commands.SetFloodWindow, commands.SetCaptchaMaxAttempts, commands.SetEmergencyDuration, commands.SetCaptchaKickSecs, commands.SetForcedAddCount,
-		commands.SetWarnLimit:
+		commands.SetWarnLimit, commands.SetTempMedia:
 		return true
 	default:
 		return false
@@ -68,7 +69,7 @@ func (h *Handler) handleSettingsCommand(ctx context.Context, event models.Comman
 	confirm := models.ActionRequest{
 		GroupID:         event.ChatID,
 		Action:          models.ActionSendMessage,
-		Reason:          locale.T(locale.Lang(before.Settings.Language), "cmd.settings_confirm", field),
+		Reason:          settingsConfirmation(locale.Lang(before.Settings.Language), field, newVal),
 		SkipAggregation: true, // independent notification — must not coalesce with e.g. a log-channel forward to the same group
 		// See logchannel.go's forwardToLogChannel for why an explicit key
 		// is required here too — after.Version is unique per actual
@@ -81,6 +82,37 @@ func (h *Handler) handleSettingsCommand(ctx context.Context, event models.Comman
 	h.forwardToLogChannel(ctx, after.Settings.LogChannelID, locale.Lang(after.Settings.Language),
 		"settings_change:"+field, event.ChatID, event.UserID, fmt.Sprintf("%s: %s -> %s", field, oldVal, newVal))
 	return nil
+}
+
+var settingLabelKeys = map[string]string{
+	"block_forwarded": "settings.label.block_forwarded", "block_inline_bots": "settings.label.block_inline_bots",
+	"max_hashtags_allowed": "settings.label.max_hashtags", "auto_delete_secs": "settings.label.auto_delete",
+	"bot_message_dedup_secs": "settings.label.bot_message_dedup", "command_cleanup_secs": "settings.label.command_cleanup",
+	"log_channel_id": "settings.label.log_channel", "language": "settings.label.language",
+	"forced_join_channel": "settings.label.forced_join", "captcha_type": "settings.label.captcha_type",
+	"emergency_join_policy": "settings.label.emergency_policy", "max_text_length": "settings.label.max_text_length",
+	"flood_max_msgs": "settings.label.flood_max", "flood_window_secs": "settings.label.flood_window",
+	"captcha_max_attempts": "settings.label.captcha_attempts", "emergency_default_duration_secs": "settings.label.emergency_duration",
+	"captcha_kick_secs": "settings.label.captcha_kick", "forced_add_count": "settings.label.forced_add_count",
+	"warn_limit": "settings.label.warn_limit", "temp_media_secs": "settings.label.temp_media",
+}
+
+func settingsConfirmation(lang locale.Lang, field, value string) string {
+	labelKey, ok := settingLabelKeys[field]
+	if !ok {
+		labelKey = "settings.label.general"
+	}
+	displayValue := value
+	if value == "true" {
+		displayValue = locale.T(lang, "settings.value.enabled")
+	} else if value == "false" {
+		displayValue = locale.T(lang, "settings.value.disabled")
+	} else if value == "0" && (field == "auto_delete_secs" || field == "bot_message_dedup_secs" || field == "command_cleanup_secs") {
+		displayValue = locale.T(lang, "settings.value.disabled")
+	} else if strings.HasSuffix(field, "_secs") {
+		displayValue = locale.T(lang, "settings.value.seconds", value)
+	}
+	return locale.TSafeHTML(lang, "cmd.settings_confirm_value", locale.T(lang, labelKey), displayValue)
 }
 
 // handleSetupCommand initializes a group's settings document to the system
@@ -97,11 +129,51 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 		return
 	}
 
-	if before.Version > 0 {
+	alreadyConfigured := before.Version > 0
+	if alreadyConfigured {
 		allowed, err := h.settings.CanManageSettings(ctx, event.ChatID, event.UserID)
 		if err != nil {
 			h.log.Warn("setup: permission check failed — denying re-run", logger.Error(err), logger.Int64("group_id", event.ChatID))
 			return
+		}
+		if !allowed {
+			// Found 2026-08-19 on a real deployment: a database reset (or
+			// any gap in the my_chat_member/chat_member event stream)
+			// leaves group_admins empty even for the group's real owner —
+			// Telegram never resends a status-change event just because
+			// our own state was wiped, so the local permission record can
+			// be stale/empty while the live Telegram side is completely
+			// correct, permanently locking every real admin out of their
+			// own group's /setup. Before denying, fall back to exactly
+			// what /reloadadmins does (live getChatAdministrators resync)
+			// — cheap (one Telegram call), self-healing, and turns
+			// "nobody can ever recover a group after a reset" into "the
+			// group's real admins just work." The sync always runs first,
+			// even for the bot's own super admin — it's what actually
+			// persists a group_admins record so every OTHER command
+			// (/panel, /id, ...), which has no super-admin bypass of its
+			// own, also starts working right after this. Found 2026-08-19
+			// on the same real deployment: an earlier version of this fix
+			// checked super-admin first and returned immediately on a
+			// match, so /setup itself would succeed but group_admins
+			// stayed empty — every other command kept failing right
+			// after a "successful" /setup. The super admin (owner) is
+			// still guaranteed to pass /setup itself even if the sync
+			// doesn't grant them a Telegram-side permission bit (e.g. a
+			// developer bootstrapping a client's group they aren't
+			// formally an admin of there), but that fallback alone can't
+			// fix the other commands' permission gate — only a real
+			// Telegram admin/owner benefits from the persisted sync.
+			if _, _, syncErr := h.syncAdminsFromTelegram(ctx, event.ChatID); syncErr != nil {
+				h.log.Warn("setup: live-Telegram admin resync failed", logger.Error(syncErr), logger.Int64("group_id", event.ChatID))
+			} else {
+				allowed, _ = h.settings.CanManageSettings(ctx, event.ChatID, event.UserID)
+			}
+			if !allowed {
+				if super, superErr := h.isSuperAdmin(ctx, event.UserID); superErr == nil && super {
+					allowed = true
+				}
+			}
 		}
 		if !allowed {
 			// Info, not Debug — this project's default LOG_LEVEL is Info,
@@ -111,26 +183,80 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 				logger.Int64("user_id", event.UserID), logger.Int64("group_id", event.ChatID))
 			return
 		}
+
+		// Materialize the complete current Settings shape for legacy Mongo
+		// documents without resetting any value. UpdateSettings reads the
+		// existing document, applies this no-op, and docFromSettings writes all
+		// durable defaults/new fields explicitly. This makes /setup a safe
+		// schema-refresh command for old groups as well as an initializer.
+		refreshed, refreshErr := h.settings.UpdateSettings(ctx, event.ChatID, func(*groupsettings.Settings) {})
+		if refreshErr != nil {
+			h.log.Warn("setup: failed to materialize complete settings document", logger.Error(refreshErr), logger.Int64("group_id", event.ChatID))
+			return
+		}
+
+		// A real live bug (2026-08-13): this used to unconditionally
+		// `*s = groupsettings.Settings{...}` below regardless of
+		// alreadyConfigured — a full struct replacement that silently
+		// wiped every setting the group had (every /panel lock toggle,
+		// filters, exemptions, captcha config, everything) back to the
+		// bare install-time defaults on every single /setup re-run, with
+		// a confirmation message that only mentioned the handful of
+		// defaults being "activated," giving zero indication anything
+		// else had just been erased. /setup re-run on an already-
+		// configured group must never touch existing settings — send a
+		// plain confirmation and stop, exactly like /reloadadmins is the
+		// dedicated command for resyncing admins rather than /setup
+		// silently doing it as a side effect.
+		// Always resync the admin list on a re-run, and say how many were
+		// found (2026-08-22, from a real deployment).
+		//
+		// The resync used to happen only inside the !allowed branch above,
+		// as a way to unstick an admin the bot no longer recognised. That
+		// left the common case useless: an admin the bot DOES recognise
+		// re-runs "نصب" — which is exactly what someone does when the bot
+		// is misbehaving — and got "already configured" with nothing
+		// resynced and no indication of what, if anything, had happened.
+		//
+		// Telegram never resends a status-change event just because our own
+		// state was lost, so a group whose admin records were wiped (a
+		// database reset, a gap in the chat_member stream) can only recover
+		// by asking Telegram again. Making the obvious command do that,
+		// idempotently, is worth more than reserving it for /reloadadmins —
+		// and re-reading a live admin list can never damage settings, which
+		// is the thing this branch exists to protect.
+		lang := locale.Lang(refreshed.Settings.Language)
+		syncedAdmins, _, syncErr := h.syncAdminsFromTelegram(ctx, event.ChatID)
+		if syncErr != nil {
+			h.log.Warn("setup: admin resync on re-run failed",
+				logger.Error(syncErr), logger.Int64("group_id", event.ChatID))
+		}
+
+		confirmText := locale.T(lang, "cmd.setup_already_done")
+		if syncErr == nil {
+			confirmText = locale.T(lang, "cmd.setup_already_done_synced", syncedAdmins)
+		}
+		confirm := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: confirmText}
+		h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
+		cleanup := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "command message cleanup"}
+		h.publishBestEffort(ctx, cleanup.ActionSubject(), cleanup)
+		return
 	}
 
 	zero := 0
 	after, err := h.settings.UpdateSettings(ctx, event.ChatID, func(s *groupsettings.Settings) {
-		lang := s.Language // preserve any previously-chosen language across a /setup re-run
-		*s = groupsettings.Settings{
-			AntiSpamEnabled:      true,
-			NSFWEnabled:          true,
-			CrossGroupEnabled:    true,
-			WarnLimit:            3,
-			BlockForwarded:       true,  // قفل تبچی
-			MaxLinksAllowed:      &zero, // قفل لینک
-			BlockFiles:           true,  // قفل فایل
-			BlockTelegramService: true,  // قفل سرویس تلگرام
-			BlockUnknownBots:     true,  // قفل ورود ربات
-			BlockBotAdder:        true,  // قفل اد کننده ربات
-			BlockPublicCommands:  true,  // قفل دستورات عمومی
-			WelcomeEnabled:       true,  // خوش‌آمدگویی
-			Language:             lang,
-		}
+		lang := s.Language // preserve any previously-chosen language
+		defaults := groupsettings.DefaultSettings()
+		defaults.BlockForwarded = true
+		defaults.MaxLinksAllowed = &zero
+		defaults.BlockFiles = true
+		defaults.BlockTelegramService = true
+		defaults.BlockUnknownBots = true
+		defaults.BlockBotAdder = true
+		defaults.BlockPublicCommands = true
+		defaults.WelcomeEnabled = true
+		defaults.Language = lang
+		*s = defaults
 	})
 	if err != nil {
 		h.log.Error("setup: failed to apply default settings", logger.Error(err))
@@ -165,7 +291,7 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 				if name == "" {
 					name = locale.T(lang, "cmd.setup_owner_unknown")
 				}
-				ownerLine = locale.T(lang, "cmd.setup_owner_line", name)
+				ownerLine = locale.T(lang, "cmd.setup_owner_line", locale.Mention(a.UserID, name))
 				continue
 			}
 			delegatedFound = true
@@ -215,7 +341,7 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 // audit, old value as string, new value as string, mutator) or an error if
 // the argument couldn't be parsed.
 func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (field, oldVal, newVal string, mutate func(*groupsettings.Settings), err error) {
-	args = strings.ToLower(strings.TrimSpace(args))
+	args = commands.NormalizeDecimalDigits(strings.ToLower(strings.TrimSpace(args)))
 
 	id, _ := commands.Resolve(cmd) // unresolved falls through to the "unknown" error below, same as before
 
@@ -237,7 +363,7 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 			func(s *groupsettings.Settings) { s.BlockInlineBots = enabled }, nil
 
 	case commands.SetHashtag:
-		n, perr := strconv.Atoi(args)
+		n, perr := commands.Atoi(args)
 		if perr != nil || n < 0 {
 			return "", "", "", nil, fmt.Errorf("invalid integer: %q", args)
 		}
@@ -245,23 +371,39 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 			func(s *groupsettings.Settings) { s.MaxHashtagsAllowed = &n }, nil
 
 	case commands.SetAutoDelete:
-		n, perr := strconv.Atoi(args)
+		n, perr := commands.Atoi(args)
 		if perr != nil || n < 0 {
 			return "", "", "", nil, fmt.Errorf("invalid integer: %q", args)
 		}
 		return "auto_delete_secs", formatIntPtr(current.AutoDeleteSecs), strconv.Itoa(n),
 			func(s *groupsettings.Settings) { s.AutoDeleteSecs = &n }, nil
 
+	case commands.SetBotMessageDedup:
+		n, perr := commands.Atoi(args)
+		if perr != nil || n < 0 || n > 86400 {
+			return "", "", "", nil, fmt.Errorf("invalid dedup seconds: %q", args)
+		}
+		return "bot_message_dedup_secs", strconv.Itoa(current.BotMessageDedupSecs), strconv.Itoa(n),
+			func(s *groupsettings.Settings) { s.BotMessageDedupSecs = n }, nil
+
+	case commands.SetCommandCleanup:
+		n, perr := commands.Atoi(args)
+		if perr != nil || n < 0 || n > 86400 {
+			return "", "", "", nil, fmt.Errorf("invalid cleanup seconds: %q", args)
+		}
+		return "command_cleanup_secs", strconv.Itoa(current.CommandCleanupSecs), strconv.Itoa(n),
+			func(s *groupsettings.Settings) { s.CommandCleanupSecs = n }, nil
+
 	case commands.SetLogChannel:
 		// "0" or "off" disables — everything else must be a real Telegram
 		// chat id (always negative for a channel/supergroup), not
 		// lowercased-and-mangled by the "on/off" parsing every boolean
 		// setting above uses.
-		if args == "0" || args == "off" || args == "خاموش" {
+		if isDisableWord(args) {
 			return "log_channel_id", strconv.FormatInt(current.LogChannelID, 10), "0",
 				func(s *groupsettings.Settings) { s.LogChannelID = 0 }, nil
 		}
-		id, perr := strconv.ParseInt(args, 10, 64)
+		id, perr := commands.ParseInt(args, 10, 64)
 		if perr != nil {
 			return "", "", "", nil, fmt.Errorf("invalid chat id: %q", args)
 		}
@@ -291,7 +433,7 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 	// whether a real setter exists for every Settings field the backend
 	// already consumes).
 	case commands.SetForcedJoin:
-		if args == "" || args == "0" || args == "off" || args == "خاموش" {
+		if args == "" || isDisableWord(args) {
 			return "forced_join_channel", current.ForcedJoinChannel, "",
 				func(s *groupsettings.Settings) { s.ForcedJoinChannel = "" }, nil
 		}
@@ -300,7 +442,7 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 		// "@username" or a numeric chat id — accept both, reject anything
 		// else rather than silently storing an unusable value.
 		if !strings.HasPrefix(args, "@") {
-			if _, perr := strconv.ParseInt(args, 10, 64); perr != nil {
+			if _, perr := commands.ParseInt(args, 10, 64); perr != nil {
 				return "", "", "", nil, fmt.Errorf("expected @channelusername, a numeric chat id, or off: %q", args)
 			}
 		}
@@ -316,22 +458,26 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 	// mode alone regardless of what was actually built. Same bug class as
 	// SetForcedJoin above.
 	case commands.SetCaptchaType:
-		switch args {
-		case "button", "دکمه", "":
+		// Word list lives in settings/enums.json (shared/enumwords), not a
+		// hardcoded fa/en switch — 2026-08-18, explicit user request: a
+		// hardcoded switch here meant every future language needed a Go
+		// source edit; the word list is now a pure JSON edit instead. An
+		// empty argument still means "reset to the button default" —
+		// that's an absence of input, not a translatable word, so it's
+		// handled directly rather than registered in the catalog.
+		if strings.TrimSpace(args) == "" {
 			return "captcha_type", current.CaptchaType, "",
 				func(s *groupsettings.Settings) { s.CaptchaType = "" }, nil
-		case "digits", "اعداد":
-			return "captcha_type", current.CaptchaType, "digits",
-				func(s *groupsettings.Settings) { s.CaptchaType = "digits" }, nil
-		case "math", "ریاضی":
-			return "captcha_type", current.CaptchaType, "math",
-				func(s *groupsettings.Settings) { s.CaptchaType = "math" }, nil
-		case "multi_choice", "چندگزینه‌ای":
-			return "captcha_type", current.CaptchaType, "multi_choice",
-				func(s *groupsettings.Settings) { s.CaptchaType = "multi_choice" }, nil
-		default:
+		}
+		value, ok := enumwords.Resolve("captcha_type", args)
+		if !ok {
 			return "", "", "", nil, fmt.Errorf("expected button/digits/math/multi_choice: %q", args)
 		}
+		if value == "button" {
+			value = "" // CaptchaType's own zero-value default, see buildChallenge
+		}
+		return "captcha_type", current.CaptchaType, value,
+			func(s *groupsettings.Settings) { s.CaptchaType = value }, nil
 
 	// SetEmergencyPolicy (plan 076): applyEmergencyJoinPolicy
 	// (events-manager/emergency.go) fully implements 3 distinct responses
@@ -341,19 +487,21 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 	// class/severity as SetCaptchaType: a real, qualitatively different
 	// implemented behavior permanently unreachable.
 	case commands.SetEmergencyPolicy:
-		switch args {
-		case "mute", "خاموش‌کردن", "":
+		// Same enumwords catalog approach as SetCaptchaType above — see
+		// its comment for the rationale.
+		if strings.TrimSpace(args) == "" {
 			return "emergency_join_policy", current.EmergencyJoinPolicy, "",
 				func(s *groupsettings.Settings) { s.EmergencyJoinPolicy = "" }, nil
-		case "kick", "اخراج":
-			return "emergency_join_policy", current.EmergencyJoinPolicy, "kick",
-				func(s *groupsettings.Settings) { s.EmergencyJoinPolicy = "kick" }, nil
-		case "reject", "رد":
-			return "emergency_join_policy", current.EmergencyJoinPolicy, "reject",
-				func(s *groupsettings.Settings) { s.EmergencyJoinPolicy = "reject" }, nil
-		default:
+		}
+		value, ok := enumwords.Resolve("emergency_join_policy", args)
+		if !ok {
 			return "", "", "", nil, fmt.Errorf("expected mute/kick/reject: %q", args)
 		}
+		if value == "mute" {
+			value = "" // EmergencyJoinPolicy's own zero-value default
+		}
+		return "emergency_join_policy", current.EmergencyJoinPolicy, value,
+			func(s *groupsettings.Settings) { s.EmergencyJoinPolicy = value }, nil
 
 	// The 7 cases below (plan 076) are pure numeric threshold knobs — each
 	// backs a real, already-enforced Settings field with a sensible
@@ -367,6 +515,14 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 		}
 		return "max_text_length", formatIntPtr(current.MaxTextLength), n,
 			func(s *groupsettings.Settings) { mutate(&s.MaxTextLength) }, nil
+
+	case commands.SetTempMedia:
+		n, mutate, perr := parseOptionalPositiveInt(args)
+		if perr != nil {
+			return "", "", "", nil, perr
+		}
+		return "temp_media_secs", formatIntPtr(current.TempMediaSecs), n,
+			func(s *groupsettings.Settings) { mutate(&s.TempMediaSecs) }, nil
 
 	case commands.SetFloodMax:
 		n, mutate, perr := parseOptionalPositiveInt(args)
@@ -412,7 +568,7 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 		// Not a pointer (0 already means "use the system default of 1" per
 		// this field's own doc comment) — plain non-negative integer, same
 		// shape as SetHashtag.
-		n, perr := strconv.Atoi(args)
+		n, perr := commands.Atoi(args)
 		if perr != nil || n < 0 {
 			return "", "", "", nil, fmt.Errorf("invalid integer: %q", args)
 		}
@@ -425,7 +581,7 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 		// system default" fallback for this field — a limit of 0 would
 		// auto-ban on the very first /warn ever issued, silently, for
 		// every future warning in the group.
-		n, perr := strconv.Atoi(args)
+		n, perr := commands.Atoi(args)
 		if perr != nil || n < 1 {
 			return "", "", "", nil, fmt.Errorf("invalid warn limit (must be >= 1): %q", args)
 		}
@@ -436,12 +592,36 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 	return "", "", "", nil, fmt.Errorf("unknown settings command: %q", cmd)
 }
 
+// isDisableWord reports whether args is a recognized "turn this off"
+// sentinel — used by every "0"/"off" numeric-setting-reset convention in
+// this file (SetLogChannel, SetForcedJoin, parseOptionalPositiveInt).
+// "0" is a universal numeric literal, not a translatable word, so it's
+// checked directly rather than registered in the catalog; "off"/"خاموش"/
+// "غیرفعال" come from settings/enums.json's bool_toggle entry — same
+// catalog parseOnOff below uses, so the two stay in sync automatically.
+func isDisableWord(args string) bool {
+	if args == "0" {
+		return true
+	}
+	value, ok := enumwords.Resolve("bool_toggle", args)
+	return ok && value == "off"
+}
+
 func parseOnOff(s string) (bool, error) {
+	// "true"/"1"/"false"/"0" are universal literals (not translatable
+	// words) — checked directly; "on"/"off" and their fa equivalents come
+	// from settings/enums.json's bool_toggle entry (shared/enumwords),
+	// not a hardcoded switch — 2026-08-18, explicit user request: a
+	// hardcoded switch here meant every future language needed a Go
+	// source edit; the word list is now a pure JSON edit instead.
 	switch s {
-	case "on", "true", "1", "روشن", "فعال":
+	case "true", "1":
 		return true, nil
-	case "off", "false", "0", "خاموش", "غیرفعال":
+	case "false", "0":
 		return false, nil
+	}
+	if value, ok := enumwords.Resolve("bool_toggle", s); ok {
+		return value == "on", nil
 	}
 	return false, fmt.Errorf("expected on/off, got %q", s)
 }
@@ -463,10 +643,10 @@ func formatIntPtr(p *int) string {
 // (e.g. &s.MaxTextLength) so it can either nil it out or point it at a
 // freshly-parsed value.
 func parseOptionalPositiveInt(args string) (newVal string, mutate func(**int), err error) {
-	if args == "0" || args == "off" || args == "خاموش" {
+	if isDisableWord(args) {
 		return "default", func(p **int) { *p = nil }, nil
 	}
-	n, perr := strconv.Atoi(args)
+	n, perr := commands.Atoi(args)
 	if perr != nil || n <= 0 {
 		return "", nil, fmt.Errorf("expected a positive integer or off: %q", args)
 	}

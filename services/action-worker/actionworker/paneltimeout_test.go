@@ -57,7 +57,7 @@ func telegramErrorTestServer(t *testing.T, code int, description string) *telegr
 // for the live-test finding (2026-08-09, plan 069): pressing /panel's بستن
 // (Close) button deletes the message and clears IsPanelActive, but an
 // earlier button press's own still-pending panel_timeout task fires later,
-// sees the flag already cleared, and tries to edit the now-deleted
+// sees the flag already cleared, and tries to delete the already-deleted
 // message — Telegram's "message to edit not found" must be treated as
 // success (the desired end-state, panel closed, is already true), exactly
 // like execute()'s own candidate-bot loop already treats
@@ -73,7 +73,7 @@ func TestHandlePanelTimeoutTask_AlreadyDeletedIsSuccess(t *testing.T) {
 	messageID := chatID + 1
 	const botID = int64(999)
 
-	client := telegramErrorTestServer(t, 400, "Bad Request: message to edit not found")
+	client := telegramErrorTestServer(t, 400, "Bad Request: message to delete not found")
 
 	w := &Worker{
 		log:   logger.Nop(),
@@ -92,7 +92,45 @@ func TestHandlePanelTimeoutTask_AlreadyDeletedIsSuccess(t *testing.T) {
 	// sequence (Close already cleared it) exactly: IsPanelActive must
 	// read false here.
 	if err := w.handlePanelTimeoutTask(ctx, payload); err != nil {
-		t.Fatalf("handlePanelTimeoutTask must treat \"message to edit not found\" as success, got error: %v", err)
+		t.Fatalf("handlePanelTimeoutTask must treat an already-deleted panel as success, got error: %v", err)
+	}
+}
+
+func TestHandlePanelTimeoutTask_DeletesIdlePanel(t *testing.T) {
+	store := realPanelTimeoutTestRedis(t)
+	client, requests := lifecycleTestServer(t)
+	botID := client.botID()
+	chatID := -time.Now().UnixNano()
+	messageID := -chatID + 1
+	w := &Worker{log: logger.Nop(), store: store, bots: map[int64]*telegramClient{botID: client}}
+	payload, err := json.Marshal(models.PanelTimeoutTask{ChatID: chatID, MessageID: messageID, BotID: botID})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := w.handlePanelTimeoutTask(context.Background(), payload); err != nil {
+		t.Fatalf("handle timeout: %v", err)
+	}
+	if got := requests.count("/deleteMessage"); got != 1 {
+		t.Fatalf("idle panel delete calls = %d, want 1", got)
+	}
+}
+
+func TestHandlePanelTimeoutTask_KeepsRecentlyActivePanel(t *testing.T) {
+	store := realPanelTimeoutTestRedis(t)
+	client, requests := lifecycleTestServer(t)
+	botID := client.botID()
+	chatID := -time.Now().UnixNano()
+	messageID := -chatID + 2
+	if err := store.SetPanelActive(context.Background(), chatID, messageID, time.Minute); err != nil {
+		t.Fatalf("set active: %v", err)
+	}
+	w := &Worker{log: logger.Nop(), store: store, bots: map[int64]*telegramClient{botID: client}}
+	payload, _ := json.Marshal(models.PanelTimeoutTask{ChatID: chatID, MessageID: messageID, BotID: botID})
+	if err := w.handlePanelTimeoutTask(context.Background(), payload); err != nil {
+		t.Fatalf("handle timeout: %v", err)
+	}
+	if got := requests.count("/deleteMessage"); got != 0 {
+		t.Fatalf("active panel was deleted: %d calls", got)
 	}
 }
 

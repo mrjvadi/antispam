@@ -26,20 +26,51 @@ func isExempt(settings groupsettings.Settings, userID int64) bool {
 	return ok
 }
 
-// matchFilter checks text against every filter trigger configured for a
-// group (phase 3I — Rose §6.1 / DigiAnti's کلمات فیلتر), returning the
-// first match's reply content. Matching is a plain case-insensitive
-// substring check — Rose's prefix/exact/wildcard/lookalike modes are a
-// follow-up, not this pass.
-func matchFilter(settings groupsettings.Settings, text string) (content string, found bool) {
+// isVIP reports whether userID has VIP status in this group (plan 089
+// Phase 2, DigiAnti's اعضای ویژه) — same Rule-Engine immunity as isExempt,
+// checked at every call site isExempt is (see VIPEntry's own doc comment
+// for why this is a separate list rather than reusing Exemptions).
+func isVIP(settings groupsettings.Settings, userID int64) bool {
+	_, ok := settings.VIPs[strconv.FormatInt(userID, 10)]
+	return ok
+}
+
+// matchFilter checks text against every blocked word/phrase configured for
+// a group (DigiAnti's کلمات فیلتر), returning the matched trigger — a
+// filter match means the message gets deleted, never replied to (see
+// groupsettings.FilterEntry's own doc comment for the original,
+// incorrect auto-reply design this replaced). Both text and trigger pass
+// through groupsettings.NormalizeFilterText first, so Persian/Arabic glyph
+// variants, tatweel, diacritics, zero-width joiners, and exaggerated repeated
+// letters cannot bypass the substring match.
+func matchFilter(settings groupsettings.Settings, text string) (trigger string, found bool) {
 	if text == "" {
 		return "", false
 	}
-	lower := strings.ToLower(text)
-	for trigger, entry := range settings.Filters {
-		if strings.Contains(lower, trigger) {
-			return entry.Content, true
+	normalizedText := groupsettings.NormalizeFilterText(text)
+	relaxedText := ""
+	for trig := range settings.Filters {
+		normalizedTrigger := groupsettings.NormalizeFilterText(trig)
+		if normalizedTrigger != "" && strings.Contains(normalizedText, normalizedTrigger) {
+			return trig, true
+		}
+		if groupsettings.FilterTriggerAllowsRelaxedMatch(trig) {
+			if relaxedText == "" {
+				relaxedText = groupsettings.NormalizeFilterMatchText(text)
+			}
+			relaxedTrigger := groupsettings.NormalizeFilterMatchText(trig)
+			if relaxedTrigger != "" && strings.Contains(relaxedText, relaxedTrigger) {
+				return trig, true
+			}
 		}
 	}
 	return "", false
+}
+
+func matchMediaFilter(settings groupsettings.Settings, fileUniqueID string) (groupsettings.MediaFilterEntry, bool) {
+	if fileUniqueID == "" {
+		return groupsettings.MediaFilterEntry{}, false
+	}
+	entry, ok := settings.MediaFilters[fileUniqueID]
+	return entry, ok
 }

@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // BehaviorProfile mirrors user_behavior_profiles — a user's global,
@@ -55,7 +58,18 @@ type BehaviorIncident struct {
 // sum of incident weights, capped, is v1's whole model. Trust score has no
 // defined formula in the plan and is left at 0 (unused placeholder) rather
 // than guessed at; a real trust model is a follow-up, not built here.
-const riskScoreCap = 100
+//
+// Explicitly float64, not a bare untyped constant: both columns this caps
+// (global_risk_score, risk_score) are DOUBLE PRECISION and sig.Weight is
+// already float64 — passed alongside it as the second argument to SQL's
+// LEAST($2, $3) below, an untyped constant boxed into database/sql's
+// []any args defaults to Go's int, and lib/pq couldn't resolve a
+// consistent type for that expression against a double precision column
+// ("column \"global_risk_score\" is of type double precision but
+// expression is of type text" — a real bug found live 2026-08-13, since
+// every RecordBehaviorIncident call has been failing this way since the
+// table was created; risk scores have never actually been persisted).
+const riskScoreCap float64 = 100
 const behaviorModelVersion = "v1"
 
 // RecordBehaviorMessage is the cheap, extremely-high-volume path for a
@@ -94,6 +108,142 @@ func (s *Store) RecordBehaviorMessage(ctx context.Context, userID, groupID int64
 	return s.bumpBehaviorDaily(ctx, userID, groupID, "message_count", 1)
 }
 
+// BehaviorMessageEntry is one "message_seen" sighting for
+// RecordBehaviorMessagesBatch — the caller aggregates raw per-message
+// events into one entry per (user, group) pair with Count set to how many
+// messages that pair saw in this batch window, rather than passing one
+// entry per message.
+type BehaviorMessageEntry struct {
+	UserID  int64
+	GroupID int64 // 0 = no group context (mirrors RecordBehaviorMessage)
+	Count   int64
+}
+
+// RecordBehaviorMessagesBatch is RecordBehaviorMessage's bulk equivalent
+// (found 2026-08-17 via a load test: message_seen is behavior-analyzer's
+// highest-volume signal by far — every message, not just flagged ones —
+// and RecordBehaviorMessage's per-message shape costs up to 6 sequential
+// Postgres round trips; under sustained load this was the single slowest
+// consumer in the entire pipeline, falling behind every other service by
+// a wide margin). Fixed cost of ~5 round trips *regardless of batch size*
+// — an array-parameter unnest() bulk upsert per table, aggregated in Go
+// first so each user/pair appears at most once per statement. Same
+// column-by-column behavior as N calls to RecordBehaviorMessage, just
+// batched; no behavior change for any caller of the single-message path.
+func (s *Store) RecordBehaviorMessagesBatch(ctx context.Context, entries []BehaviorMessageEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+
+	type userGroup struct{ user, group int64 }
+	userTotals := map[int64]int64{}
+	groupTotals := map[userGroup]int64{}
+	groupSeen := map[int64]struct{}{}
+
+	for _, e := range entries {
+		userTotals[e.UserID] += e.Count
+		if e.GroupID != 0 {
+			groupTotals[userGroup{e.UserID, e.GroupID}] += e.Count
+			groupSeen[e.GroupID] = struct{}{}
+		}
+	}
+
+	userIDs := make([]int64, 0, len(userTotals))
+	userCounts := make([]int64, 0, len(userTotals))
+	for id, c := range userTotals {
+		userIDs = append(userIDs, id)
+		userCounts = append(userCounts, c)
+	}
+
+	// 1. FK-satisfy every user row — same never-blank-a-known-value
+	// convention as UpsertUser, batched via ON CONFLICT DO NOTHING (a
+	// message_seen sighting never carries a username/name to write).
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO users (id, is_bot)
+		SELECT u, false FROM unnest($1::bigint[]) AS t(u)
+		ON CONFLICT (id) DO NOTHING
+	`, pq.Array(userIDs)); err != nil {
+		return fmt.Errorf("batch upsert users: %w", err)
+	}
+
+	// 2. FK-satisfy every group row seen in this batch.
+	if len(groupSeen) > 0 {
+		groupIDs := make([]int64, 0, len(groupSeen))
+		for id := range groupSeen {
+			groupIDs = append(groupIDs, id)
+		}
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO groups (id)
+			SELECT g FROM unnest($1::bigint[]) AS t(g)
+			ON CONFLICT (id) DO NOTHING
+		`, pq.Array(groupIDs)); err != nil {
+			return fmt.Errorf("batch upsert groups: %w", err)
+		}
+	}
+
+	// 3. user_behavior_profiles.total_messages — one row per user.
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO user_behavior_profiles (user_id, total_messages, first_seen_at, last_seen_at, model_version, updated_at)
+		SELECT u, c, now(), now(), $3, now()
+		FROM unnest($1::bigint[], $2::bigint[]) AS t(u, c)
+		ON CONFLICT (user_id) DO UPDATE SET
+			total_messages = user_behavior_profiles.total_messages + EXCLUDED.total_messages,
+			last_seen_at = now(), updated_at = now()
+	`, pq.Array(userIDs), pq.Array(userCounts), behaviorModelVersion); err != nil {
+		return fmt.Errorf("batch bump user_behavior_profiles: %w", err)
+	}
+
+	// 4. user_group_behavior.message_count — one row per (user, group).
+	var groupUsers, groupGroups, groupCounts []int64
+	if len(groupTotals) > 0 {
+		groupUsers = make([]int64, 0, len(groupTotals))
+		groupGroups = make([]int64, 0, len(groupTotals))
+		groupCounts = make([]int64, 0, len(groupTotals))
+		for k, c := range groupTotals {
+			groupUsers = append(groupUsers, k.user)
+			groupGroups = append(groupGroups, k.group)
+			groupCounts = append(groupCounts, c)
+		}
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO user_group_behavior (user_id, group_id, message_count, first_seen_at, last_seen_at)
+			SELECT u, g, c, now(), now()
+			FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]) AS t(u, g, c)
+			ON CONFLICT (user_id, group_id) DO UPDATE SET
+				message_count = user_group_behavior.message_count + EXCLUDED.message_count,
+				last_seen_at = now()
+		`, pq.Array(groupUsers), pq.Array(groupGroups), pq.Array(groupCounts)); err != nil {
+			return fmt.Errorf("batch bump user_group_behavior: %w", err)
+		}
+	}
+
+	// 5. behavior_daily.message_count — the global (group_id IS NULL) row
+	// per user, plus the per-group row for every (user, group) pair. Same
+	// ON CONFLICT (day, user_id, COALESCE(group_id, 0)) target
+	// bumpBehaviorDaily already relies on.
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO behavior_daily (day, user_id, group_id, message_count)
+		SELECT CURRENT_DATE, u, NULL, c
+		FROM unnest($1::bigint[], $2::bigint[]) AS t(u, c)
+		ON CONFLICT (day, user_id, COALESCE(group_id, 0)) DO UPDATE SET
+			message_count = behavior_daily.message_count + EXCLUDED.message_count
+	`, pq.Array(userIDs), pq.Array(userCounts)); err != nil {
+		return fmt.Errorf("batch bump behavior_daily (global): %w", err)
+	}
+	if len(groupTotals) > 0 {
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO behavior_daily (day, user_id, group_id, message_count)
+			SELECT CURRENT_DATE, u, g, c
+			FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]) AS t(u, g, c)
+			ON CONFLICT (day, user_id, COALESCE(group_id, 0)) DO UPDATE SET
+				message_count = behavior_daily.message_count + EXCLUDED.message_count
+		`, pq.Array(groupUsers), pq.Array(groupGroups), pq.Array(groupCounts)); err != nil {
+			return fmt.Errorf("batch bump behavior_daily (per-group): %w", err)
+		}
+	}
+
+	return nil
+}
+
 // RecordBehaviorIncident bumps violation counters, nudges the explainable
 // risk score by weight (capped, never decreasing here — decay is a
 // follow-up, not guessed at), and inserts a behavior_incidents row.
@@ -104,11 +254,23 @@ func (s *Store) RecordBehaviorIncident(ctx context.Context, sig BehaviorIncident
 		return err
 	}
 
+	// $2/$3 are explicitly cast to double precision — a real live bug
+	// (2026-08-13): without a surrounding column/operator to infer a type
+	// from, Postgres resolves LEAST($2, $3)'s arguments to "unknown"
+	// (defaulting toward text), regardless of what Go type the driver
+	// actually sent for $3 (giving riskScoreCap an explicit float64 type,
+	// the first fix attempted, was not sufficient on its own — confirmed
+	// by reproducing this exact query manually via psql PREPARE with
+	// explicit param types, which succeeded, versus letting Postgres
+	// infer them, which failed with the same "column ... is of type
+	// double precision but expression is of type text" error every
+	// single RecordBehaviorIncident call has hit since this table was
+	// created). Every risk score has been silently failing to persist.
 	if _, err := s.db.ExecContext(ctx, `
 		INSERT INTO user_behavior_profiles (user_id, global_risk_score, total_violations, first_seen_at, last_seen_at, model_version, updated_at)
-		VALUES ($1, LEAST($2, $3), 1, now(), now(), $4, now())
+		VALUES ($1, LEAST($2::double precision, $3::double precision), 1, now(), now(), $4, now())
 		ON CONFLICT (user_id) DO UPDATE SET
-			global_risk_score = LEAST(user_behavior_profiles.global_risk_score + $2, $3),
+			global_risk_score = LEAST(user_behavior_profiles.global_risk_score + $2::double precision, $3::double precision),
 			total_violations = user_behavior_profiles.total_violations + 1,
 			last_seen_at = now(), updated_at = now()
 	`, sig.UserID, sig.Weight, riskScoreCap, behaviorModelVersion); err != nil {
@@ -128,15 +290,17 @@ func (s *Store) RecordBehaviorIncident(ctx context.Context, sig BehaviorIncident
 		case "captcha_failed":
 			captchaDelta = 1
 		}
+		// Same explicit-cast fix as the global_risk_score query above —
+		// $6/$7 need double precision, not Postgres's own guess.
 		if _, err := s.db.ExecContext(ctx, `
 			INSERT INTO user_group_behavior (user_id, group_id, violation_count, warn_count, ban_count, captcha_failures, risk_score, first_seen_at, last_seen_at)
-			VALUES ($1, $2, 1, $3, $4, $5, LEAST($6, $7), now(), now())
+			VALUES ($1, $2, 1, $3, $4, $5, LEAST($6::double precision, $7::double precision), now(), now())
 			ON CONFLICT (user_id, group_id) DO UPDATE SET
 				violation_count = user_group_behavior.violation_count + 1,
 				warn_count = user_group_behavior.warn_count + $3,
 				ban_count = user_group_behavior.ban_count + $4,
 				captcha_failures = user_group_behavior.captcha_failures + $5,
-				risk_score = LEAST(user_group_behavior.risk_score + $6, $7),
+				risk_score = LEAST(user_group_behavior.risk_score + $6::double precision, $7::double precision),
 				last_seen_at = now()
 		`, sig.UserID, sig.GroupID, warnDelta, banDelta, captchaDelta, sig.Weight, riskScoreCap); err != nil {
 			return err

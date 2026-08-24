@@ -1,12 +1,6 @@
 version: "3.9"
 
-x-common: &common
-  image: tg-moderation:dev
-  build:
-    context: .
-    dockerfile: Dockerfile
-  env_file: .env
-  environment:
+x-common-environment: &common-environment
     NATS_URL: "nats://nats:4222"
     REDIS_ADDR: "redis:6379"
     POSTGRES_HOST: "postgres"
@@ -22,6 +16,15 @@ x-common: &common
     OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
     OTEL_ENABLED: "true"
     LOG_LEVEL: "debug"
+
+x-common: &common
+  image: tg-moderation:dev
+  build:
+    context: .
+    dockerfile: Dockerfile
+  env_file: .env
+  environment:
+    <<: *common-environment
   depends_on:
     nats:
       condition: service_healthy
@@ -38,7 +41,10 @@ services:
   # ── Infrastructure ────────────────────────────────────────────────────────
   nats:
     image: nats:2.10-alpine
-    command: ["-js", "-m=8222", "--max_payload=1MB"]
+    # NATS defaults max_payload to 1 MiB. max_payload is a config-file key,
+    # not a nats-server CLI flag; passing --max_payload made the container
+    # print usage and exit successfully instead of starting the broker.
+    command: ["-js", "-m=8222"]
     ports: ["4222:4222", "8222:8222"]
     volumes: [nats-data:/data]
     healthcheck:
@@ -115,6 +121,7 @@ services:
   gateway:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: gateway
       HTTP_PORT: "8080"
       # Only needed for bots running in "webhook" mode below.
@@ -148,11 +155,13 @@ services:
   dispatcher:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: dispatcher
 
   message-analyzer:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: message-analyzer
       PROFANITY_LIST_PATH: "/etc/profanity/profanity.txt"
       CROSS_GROUP_THRESHOLD: "3"
@@ -167,11 +176,13 @@ services:
   command-handler:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: command-handler
 
   sybil-detection:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: sybil-detection
       RAID_THRESHOLD: "10"
       RAID_WINDOW: "10s"
@@ -180,6 +191,7 @@ services:
   events-manager:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: events-manager
       WELCOME_NEW_MEMBERS: "false"
       KICK_UNKNOWN_BOTS: "false"
@@ -188,6 +200,7 @@ services:
   nsfw-scanner:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: nsfw-scanner
       NSFW_INFERENCE_URL: "http://nsfw-model:8001/predict"
       NSFW_PROFILE_URL: "http://nsfw-model:8001/profile"
@@ -197,6 +210,7 @@ services:
   nsfw-model:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: nsfw-model
       NSFW_HTTP_PORT: "8001"
       BOT_TOKEN: "${BOT_TOKEN}"
@@ -205,12 +219,14 @@ services:
   utility-market:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: utility-market
       MARKET_SYMBOLS: "BTC,ETH,BNB,SOL,XAU"
 
   data-fetcher:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: data-fetcher
       BINANCE_INTERVAL: "30s"
       MARKET_PRICE_TTL: "60s"
@@ -218,18 +234,32 @@ services:
   action-worker:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: action-worker
-      BOT_TOKENS: "${BOT_TOKEN}"   # comma-separated for multi-bot
-      AUTO_DELETE_SECS: "0"        # system default; per-group override via /setautodelete
+      BOT_TOKENS: "${BOT_TOKENS:-${BOT_TOKEN}}"   # comma-separated for multi-bot
 
   behavior-analyzer:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: behavior-analyzer
+
+  group-intelligence:
+    <<: *common
+    environment:
+      <<: *common-environment
+      SERVICE: group-intelligence
+
+  learning-worker:
+    <<: *common
+    environment:
+      <<: *common-environment
+      SERVICE: learning-worker
 
   locale-service:
     <<: *common
     environment:
+      <<: *common-environment
       SERVICE: locale-service
       # ./settings (repo root — see settings/README.md) is mounted below
       # and watched here; every other service receives the result over

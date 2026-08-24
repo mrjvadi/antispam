@@ -67,6 +67,9 @@ func (s *Service) Start(ctx context.Context) error {
 }
 
 func (s *Service) handle(ctx context.Context, msg jetstream.Msg) {
+	start := time.Now()
+	defer func() { handleDuration.Observe(time.Since(start).Seconds()) }()
+
 	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
 	ctx, span := tracer.Start(ctx, "handle")
 	defer span.End()
@@ -81,9 +84,11 @@ func (s *Service) handle(ctx context.Context, msg jetstream.Msg) {
 	// (price/weather/rate/gold) become admin-only — open to everyone
 	// otherwise, same as before this lock existed.
 	lang := locale.DefaultLang
+	commandCleanupSecs := groupsettings.DefaultCommandCleanupSecs
 	if s.settings != nil {
 		if snap, err := s.settings.Get(ctx, event.ChatID); err == nil {
 			lang = locale.Lang(snap.Settings.Language)
+			commandCleanupSecs = snap.Settings.CommandCleanupSecs
 			// Disable command per group (plan 008 §8.7) — utility commands
 			// (price/weather/rate/gold) route straight here from dispatcher,
 			// bypassing command-handler's own enforcement of the same
@@ -140,9 +145,31 @@ func (s *Service) handle(ctx context.Context, msg jetstream.Msg) {
 		// this reply may queue behind a moderation action, not that
 		// losing it silently is acceptable.
 		s.log.Warn("utility reply publish failed", logger.Error(err), logger.String("cmd", event.Command))
+		_ = msg.Ack()
+		return
+	}
+
+	if cleanup, ok := utilityCommandCleanup(event, commandCleanupSecs); ok {
+		if err := s.pub.Publish(ctx, cleanup.ActionSubject(), cleanup); err != nil {
+			s.log.Warn("utility command cleanup publish failed", logger.Error(err), logger.String("cmd", event.Command))
+		}
 	}
 
 	_ = msg.Ack()
+}
+
+func utilityCommandCleanup(event models.UtilityEvent, configuredSeconds int) (models.ActionRequest, bool) {
+	if configuredSeconds <= 0 {
+		return models.ActionRequest{}, false
+	}
+	return models.ActionRequest{
+		GroupID:            event.ChatID,
+		UserID:             event.UserID,
+		MessageID:          event.MessageID,
+		Action:             models.ActionDelete,
+		Reason:             "command message cleanup",
+		DeleteAfterSeconds: configuredSeconds,
+	}, true
 }
 
 // handlePrice reads from Redis proactive cache — zero external API calls.

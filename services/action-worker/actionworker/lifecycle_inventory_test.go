@@ -85,51 +85,63 @@ func lifecycleTestServer(t *testing.T) (*telegramClient, *requestLog) {
 	return c, log
 }
 
-// TestOnlyActionWarnSchedulesAutoDelete characterizes plan 015 §4.2's
-// finding ("فقط warning از auto-delete فعلی عبور می‌کند" — only warning
-// passes through the current auto-delete path): with the SAME nonzero
-// autoDeleteSecs configured, ActionWarn schedules a deletion of its own
-// sent message, but ActionSendMessage/ActionSendPhoto/ActionEditMessage
-// never do — regardless of autoDeleteSecs, since those three code paths in
-// execute() (worker.go) simply never call sendWarnMessage or
-// scheduler.Schedule(taskTypeDeleteMessage, ...) at all. This is a fact
-// about today's code, encoded as a test, so plan 015's later phases (which
-// intentionally extend auto-delete to more surfaces) change it knowingly.
-func TestOnlyActionWarnSchedulesAutoDelete(t *testing.T) {
-	t.Run("ActionWarn schedules a delete", func(t *testing.T) {
-		c, log := lifecycleTestServer(t)
-		w := &Worker{log: logger.Nop(), autoDeleteSecs: 1} // w.scheduler is nil: in-process timer fallback
-		req := models.ActionRequest{Action: models.ActionWarn, GroupID: -100123, Reason: "stop that"}
-		if err := w.execute(context.Background(), c, req, nil); err != nil {
-			t.Fatalf("execute: %v", err)
-		}
-		if got := log.waitForCount("/deleteMessage", 1, 3*time.Second); got < 1 {
-			t.Errorf("ActionWarn: got %d /deleteMessage calls within 3s, want >= 1", got)
-		}
-	})
-
+// TestBotSendActionsScheduleAutoDelete is the regression test for the
+// completed lifecycle wiring: every newly sent bot message is cleaned up,
+// while editing an existing message never schedules deletion.
+func TestBotSendActionsScheduleAutoDelete(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		req  models.ActionRequest
 	}{
-		{"ActionSendMessage", models.ActionRequest{Action: models.ActionSendMessage, GroupID: -100123, Reason: "hello"}},
-		{"ActionSendPhoto", models.ActionRequest{Action: models.ActionSendPhoto, GroupID: -100123, PhotoFileID: "file123", Reason: "caption"}},
-		{"ActionEditMessage", models.ActionRequest{Action: models.ActionEditMessage, GroupID: -100123, MessageID: 42, Reason: "edited text"}},
+		{"ActionWarn", models.ActionRequest{Action: models.ActionWarn, GroupID: -100123, Reason: "stop that", DeleteAfterSeconds: 1}},
+		{"ActionSendMessage", models.ActionRequest{Action: models.ActionSendMessage, GroupID: -100123, Reason: "hello", DeleteAfterSeconds: 1}},
+		{"ActionSendPhoto", models.ActionRequest{Action: models.ActionSendPhoto, GroupID: -100123, PhotoFileID: "file123", Reason: "caption", DeleteAfterSeconds: 1}},
 	} {
-		t.Run(tc.name+" does not schedule a delete", func(t *testing.T) {
+		t.Run(tc.name+" schedules a delete", func(t *testing.T) {
 			c, log := lifecycleTestServer(t)
-			w := &Worker{log: logger.Nop(), autoDeleteSecs: 1}
+			w := &Worker{log: logger.Nop()} // w.scheduler is nil: in-process timer fallback
 			if err := w.execute(context.Background(), c, tc.req, nil); err != nil {
 				t.Fatalf("execute: %v", err)
 			}
-			// Same wait budget as the positive case above, so this isn't
-			// just "didn't check long enough" — if these paths ever DO
-			// start scheduling a delete, this test fails exactly as loudly
-			// as the positive case above proves it can detect one.
-			if got := log.waitForCount("/deleteMessage", 1, 500*time.Millisecond); got != 0 {
-				t.Errorf("%s: got %d /deleteMessage calls, want 0 (only ActionWarn auto-deletes today)", tc.name, got)
+			if got := log.waitForCount("/deleteMessage", 1, 3*time.Second); got < 1 {
+				t.Errorf("%s: got %d /deleteMessage calls within 3s, want >= 1", tc.name, got)
 			}
 		})
+	}
+
+	t.Run("ActionEditMessage does not schedule a delete", func(t *testing.T) {
+		c, log := lifecycleTestServer(t)
+		w := &Worker{log: logger.Nop()}
+		req := models.ActionRequest{Action: models.ActionEditMessage, GroupID: -100123, MessageID: 42, Reason: "edited text"}
+		if err := w.execute(context.Background(), c, req, nil); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if got := log.waitForCount("/deleteMessage", 1, 500*time.Millisecond); got != 0 {
+			t.Errorf("ActionEditMessage: got %d /deleteMessage calls, want 0", got)
+		}
+	})
+}
+
+func TestDeleteAfterSecondsUsesDatabaseDefaultPolicy(t *testing.T) {
+	w := &Worker{log: logger.Nop()}
+	if got := w.deleteAfterSeconds(context.Background(), models.ActionRequest{GroupID: -100123}); got != 180 {
+		t.Fatalf("deleteAfterSeconds = %d, want database default 180", got)
+	}
+}
+
+func TestInteractivePanelIgnoresOrdinaryAutoDelete(t *testing.T) {
+	client, requests := lifecycleTestServer(t)
+	w := &Worker{log: logger.Nop()}
+	req := models.ActionRequest{
+		Action: models.ActionSendMessage, GroupID: -100123, Reason: "panel",
+		ReplyMarkup: `{"inline_keyboard":[]}`, InteractivePanel: true,
+		DeleteAfterSeconds: 1, // must be ignored for panel surfaces
+	}
+	if err := w.execute(context.Background(), client, req, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if got := requests.waitForCount("/deleteMessage", 1, 1500*time.Millisecond); got != 0 {
+		t.Fatalf("panel entered ordinary auto-delete path: got %d delete calls", got)
 	}
 }
 

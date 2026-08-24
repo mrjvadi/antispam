@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
+	"github.com/mrjvadi/antispamV2/shared/enumwords"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -57,17 +59,23 @@ func (h *Handler) handleLeaderboardCommand(ctx context.Context, event models.Com
 	if h.pg == nil {
 		return
 	}
+	// period words come from settings/enums.json (shared/enumwords), not a
+	// hardcoded fa/en switch — 2026-08-18, explicit user request: a
+	// hardcoded switch here meant every future language needed a Go
+	// source edit; the word list is now a pure JSON edit instead.
 	var since *time.Time
-	switch strings.ToLower(strings.TrimSpace(event.Args)) {
-	case "daily", "روزانه":
-		t := time.Now().Add(-24 * time.Hour)
-		since = &t
-	case "weekly", "هفتگی":
-		t := time.Now().Add(-7 * 24 * time.Hour)
-		since = &t
-	case "monthly", "ماهانه":
-		t := time.Now().Add(-30 * 24 * time.Hour)
-		since = &t
+	if period, ok := enumwords.Resolve("points_period", event.Args); ok {
+		switch period {
+		case "daily":
+			t := time.Now().Add(-24 * time.Hour)
+			since = &t
+		case "weekly":
+			t := time.Now().Add(-7 * 24 * time.Hour)
+			since = &t
+		case "monthly":
+			t := time.Now().Add(-30 * 24 * time.Hour)
+			since = &t
+		}
 	}
 	entries, err := h.pg.GetLeaderboard(ctx, event.ChatID, since, 10)
 	if err != nil || len(entries) == 0 {
@@ -76,7 +84,7 @@ func (h *Handler) handleLeaderboardCommand(ctx context.Context, event models.Com
 	}
 	lines := make([]string, 0, len(entries))
 	for i, e := range entries {
-		lines = append(lines, locale.T(lang, "cmd.leaderboard_line", i+1, e.UserID, e.Points))
+		lines = append(lines, locale.T(lang, "cmd.leaderboard_line", i+1, locale.Mention(e.UserID, h.userLabel(ctx, event.ChatID, e.UserID)), e.Points))
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.leaderboard_header", strings.Join(lines, "\n")))
 }
@@ -126,7 +134,7 @@ func (h *Handler) handleAddPointsCommand(ctx context.Context, event models.Comma
 	} else {
 		amountStr = strings.TrimSpace(reason)
 	}
-	amount, err := strconv.Atoi(amountStr)
+	amount, err := commands.Atoi(amountStr)
 	if err != nil || amount == 0 || h.pg == nil {
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addpoints_usage"))
 		return
@@ -135,7 +143,7 @@ func (h *Handler) handleAddPointsCommand(ctx context.Context, event models.Comma
 		h.log.Error("addpoints: failed", logger.Error(err))
 		return
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addpoints_done", amount, targetID))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addpoints_done", amount, locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
 	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "addpoints",
 		Reason: strconv.Itoa(amount),

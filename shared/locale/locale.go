@@ -22,6 +22,8 @@ import (
 	"path"
 	"strings"
 	"sync"
+
+	"github.com/mrjvadi/antispamV2/shared/telegramfmt"
 )
 
 // Lang is a group's configured language — see groupsettings.Settings.Language.
@@ -37,6 +39,13 @@ const (
 	DefaultLang = Fa
 )
 
+// lang/*.json is a generated mirror, not a hand-edited source — settings/
+// (repo root) is where these actually get edited; //go:embed can't reach
+// outside this package directory, so lang/*.json exists purely to satisfy
+// that constraint. Run scripts/sync-embedded-locale.sh after editing
+// settings/, and see settings_sync_test.go (repo root) for the guard that
+// fails if the two ever drift.
+//
 //go:embed lang/*.json
 var embeddedLangFS embed.FS
 
@@ -74,14 +83,51 @@ func T(lang Lang, key string, args ...any) string {
 	if !ok {
 		return key
 	}
+	// {mention} arguments are matched by type and pulled out before
+	// formatting, so the template's %-verbs number only what is left. See
+	// mention.go for why they are substituted after Sprintf rather than
+	// before.
+	mentions, rest := splitMentionArgs(args)
 	out := tmpl
-	if len(args) > 0 {
-		out = fmt.Sprintf(tmpl, args...)
+	if len(rest) > 0 {
+		out = fmt.Sprintf(tmpl, rest...)
 	}
+	out = expandMentions(out, mentions)
 	// Applied after Sprintf, never before: a resolved emoji/<tg-emoji> tag
 	// could in principle be misread as containing a %-verb by Sprintf if
 	// this ran first, so {emoji:name} placeholders are expanded last —
 	// see emoji_registry.go.
+	return expandEmojiPlaceholders(out)
+}
+
+// TSafeHTML renders a trusted locale template while HTML-escaping every
+// dynamic string argument. Numeric arguments retain their native formatting.
+// Use this whenever user/admin/database text is interpolated into a Telegram
+// HTML message; catalog markup remains trusted and readable.
+func TSafeHTML(lang Lang, key string, args ...any) string {
+	tmpl, ok := lookup(lang, key)
+	if !ok {
+		tmpl, ok = lookup(DefaultLang, key)
+	}
+	if !ok {
+		return key
+	}
+	mentions, rest := splitMentionArgs(args)
+	safe := make([]any, len(rest))
+	for i, arg := range rest {
+		if text, ok := arg.(string); ok {
+			safe[i] = telegramfmt.EscapeHTML(text)
+		} else {
+			safe[i] = arg
+		}
+	}
+	out := tmpl
+	if len(safe) > 0 {
+		out = fmt.Sprintf(tmpl, safe...)
+	}
+	// MentionValue.String escapes its own display name, so a mention needs
+	// no second pass through the escaper here.
+	out = expandMentions(out, mentions)
 	return expandEmojiPlaceholders(out)
 }
 
@@ -100,10 +146,15 @@ func TPlain(lang Lang, key string, args ...any) string {
 	if !ok {
 		return key
 	}
+	// A button label is a plain string with no entity support, so a
+	// {mention} here renders the user's name only — never the anchor tag,
+	// which Telegram would display literally.
+	mentions, rest := splitMentionArgs(args)
 	out := tmpl
-	if len(args) > 0 {
-		out = fmt.Sprintf(tmpl, args...)
+	if len(rest) > 0 {
+		out = fmt.Sprintf(tmpl, rest...)
 	}
+	out = expandMentionsPlain(out, mentions)
 	return expandEmojiPlaceholdersPlain(out)
 }
 

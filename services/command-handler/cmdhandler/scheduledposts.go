@@ -7,10 +7,10 @@ package cmdhandler
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -90,7 +90,7 @@ func (h *Handler) handleSchedulePostCommand(ctx context.Context, event models.Co
 			h.log.Warn("schedulepost: schedule failed", logger.Error(err))
 		}
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.schedulepost_done", id, nextRun.UTC().Format("2006-01-02 15:04")+" UTC"))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.schedulepost_done", id, formatGroupDateTime(lang, nextRun)))
 }
 
 func (h *Handler) handleListPostsCommand(ctx context.Context, event models.CommandEvent) {
@@ -105,7 +105,7 @@ func (h *Handler) handleListPostsCommand(ctx context.Context, event models.Comma
 	}
 	lines := make([]string, 0, len(posts))
 	for _, p := range posts {
-		lines = append(lines, locale.T(lang, "cmd.listposts_line", p.ID, p.Status, p.NextRunAt.UTC().Format("2006-01-02 15:04")+" UTC"))
+		lines = append(lines, locale.T(lang, "cmd.listposts_line", p.ID, p.Status, formatGroupDateTime(lang, p.NextRunAt)))
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.listposts_header", strings.Join(lines, "\n")))
 }
@@ -114,7 +114,7 @@ func (h *Handler) handleListPostsCommand(ctx context.Context, event models.Comma
 // belongs to event.ChatID — an admin of one group must never be able to
 // pause/resume/cancel another group's post by guessing its id.
 func (h *Handler) resolveOwnedPost(ctx context.Context, event models.CommandEvent) (*pgstore.ScheduledPost, bool) {
-	id, err := strconv.ParseInt(strings.TrimSpace(event.Args), 10, 64)
+	id, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
 	if err != nil || h.pg == nil {
 		return nil, false
 	}

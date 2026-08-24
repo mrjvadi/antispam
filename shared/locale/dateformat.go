@@ -1,17 +1,9 @@
 // dateformat.go implements the date/time half of plan 013 §8.5: a stored
 // instant (always UTC — storage never changes) is displayed in the
-// group/user's own timezone, with locale-appropriate month names, digit
-// set and field order.
-//
-// Gregorian calendar only, this pass. Many Persian-speaking users would
-// expect Jalali (Solar Hijri) dates, but a correct Jalali conversion is a
-// real algorithm (leap-year rule, epoch offset) that deserves its own
-// dedicated, carefully-tested implementation rather than being bolted on
-// here under this sub-step's scope — deliberately deferred as a follow-up,
-// not silently skipped. In the meantime FormatDate renders Gregorian
-// dates with Persian month-name transliterations (the convention already
-// used when Persian text cites a Gregorian date), which is honest and
-// correct for what it claims to do.
+// group/user's own timezone, in the calendar/month names/digit set/field
+// order its language's readers actually use — see calendar.go's own
+// Calendar interface (fa -> real Jalali/Solar Hijri conversion, added
+// 2026-08-18 at explicit user request; every other language -> Gregorian).
 package locale
 
 import (
@@ -20,19 +12,10 @@ import (
 	"time"
 )
 
-var faGregorianMonthNames = [12]string{
-	"ژانویه", "فوریه", "مارس", "آوریل", "مه", "ژوئن",
-	"ژوئیه", "اوت", "سپتامبر", "اکتبر", "نوامبر", "دسامبر",
-}
-
-var enMonthNames = [12]string{
-	"January", "February", "March", "April", "May", "June",
-	"July", "August", "September", "October", "November", "December",
-}
-
-// FormatDate renders t in loc's wall-clock time using lang's month names,
-// digit set and field order. loc == nil is treated as UTC. Fa renders
-// "day month year" (e.g. "۷ اوت ۲۰۲۶"); every other Lang renders English
+// FormatDate renders t in loc's wall-clock time using lang's calendar
+// (calendarFor), month names, digit set and field order. loc == nil is
+// treated as UTC. Fa renders "day month year" in the Jalali calendar
+// (e.g. "۱۶ مرداد ۱۴۰۵"); every other Lang renders Gregorian
 // month-day-year order (e.g. "August 7, 2026") — the only two field
 // orders either currently-shipped locale needs; a future locale may need
 // its own case here rather than being forced into one of these two.
@@ -41,13 +24,16 @@ func FormatDate(lang Lang, t time.Time, loc *time.Location) string {
 		loc = time.UTC
 	}
 	local := t.In(loc)
-	day := ToLocaleDigits(lang, strconv.Itoa(local.Day()))
-	year := ToLocaleDigits(lang, strconv.Itoa(local.Year()))
+	cal := calendarFor(lang)
+	y, m, d := cal.ToDate(local)
+	day := ToLocaleDigits(lang, strconv.Itoa(d))
+	year := ToLocaleDigits(lang, strconv.Itoa(y))
+	month := monthName(cal, lang, m)
 	switch lang {
 	case Fa:
-		return day + " " + faGregorianMonthNames[local.Month()-1] + " " + year
+		return day + " " + month + " " + year
 	default:
-		return enMonthNames[local.Month()-1] + " " + day + ", " + year
+		return month + " " + day + ", " + year
 	}
 }
 

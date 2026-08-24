@@ -2,13 +2,40 @@ package cmdhandler
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
+	"github.com/mrjvadi/antispamV2/shared/enumwords"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
+
+// mediaTypeLockName maps dispatcher's own media-type strings (detectMedia/
+// replyMediaIdentity's "photo"/"document"/...) to their enumwords
+// lock_name key, when it differs from the media type string itself —
+// today only "document", whose lock_name key is "files" (matching
+// /lock فایل, not /lock document). Everything else is identical, so this
+// map only needs the one exception, not a full 8-entry table.
+var mediaTypeLockName = map[string]string{"document": "files"}
+
+// mediaTypeDisplayName renders a dispatcher media-type string as a
+// localized word. Found 2026-08-18 on review: cmd.media_type_* in
+// settings/fa.json/en.json duplicated words already registered under
+// enumwords' lock_name catalog (e.g. cmd.media_type_photo == lock_name
+// "photo") — same word hand-maintained twice. Falls back to the old
+// cmd.media_type_<type> locale key for a media type with no lock_name
+// equivalent, so nothing breaks if dispatcher ever reports a type this
+// catalog hasn't been taught yet.
+func mediaTypeDisplayName(lang locale.Lang, mediaType string) string {
+	key := mediaType
+	if mapped, ok := mediaTypeLockName[mediaType]; ok {
+		key = mapped
+	}
+	if word, ok := enumwords.DisplayWord("lock_name", string(lang), key); ok {
+		return word
+	}
+	return locale.TPlain(lang, "cmd.media_type_"+mediaType)
+}
 
 // resolveLang reads a group's configured language, falling back to
 // locale.DefaultLang on any lookup failure — the same inline pattern
@@ -75,7 +102,7 @@ func (h *Handler) handleSaveNoteCommand(ctx context.Context, event models.Comman
 		return
 	}
 	lang := h.resolveLang(ctx, event.ChatID)
-	h.reply(ctx, event.ChatID, fmt.Sprintf(locale.T(lang, "cmd.note_saved"), trigger))
+	h.reply(ctx, event.ChatID, locale.TSafeHTML(lang, "cmd.note_saved", trigger))
 }
 
 func (h *Handler) handleGetNoteCommand(ctx context.Context, event models.CommandEvent) {
@@ -107,7 +134,7 @@ func (h *Handler) handleListNotesCommand(ctx context.Context, event models.Comma
 	for _, d := range docs {
 		triggers = append(triggers, "▫️ "+d.Trigger)
 	}
-	h.reply(ctx, event.ChatID, fmt.Sprintf(locale.T(lang, "cmd.notes_list"), strings.Join(triggers, "\n")))
+	h.reply(ctx, event.ChatID, locale.TSafeHTML(lang, "cmd.notes_list", strings.Join(triggers, "\n")))
 }
 
 func (h *Handler) handleClearNoteCommand(ctx context.Context, event models.CommandEvent) {
@@ -121,34 +148,75 @@ func (h *Handler) handleClearNoteCommand(ctx context.Context, event models.Comma
 	h.reply(ctx, event.ChatID, locale.T(h.resolveLang(ctx, event.ChatID), "cmd.note_cleared"))
 }
 
-// ── Filters (Rose §6.1 / DigiAnti's کلمات فیلتر — phase 3I) ─────────────────
-// Matching logic lives in message-analyzer/filters.go; this file only
-// manages the trigger→content list itself.
+// ── Filters (DigiAnti's کلمات فیلتر — a block-word list, not an
+// auto-reply; see groupsettings.FilterEntry's own doc comment for why
+// this was corrected 2026-08-13) ─────────────────────────────────────────
+// Matching/deletion logic lives in message-analyzer/filters.go; this file
+// only manages the blocked-word list itself. Unlike /save (notes), a
+// filter takes no separate content — the whole argument is the word or
+// phrase to block.
 
 func (h *Handler) handleSaveFilterCommand(ctx context.Context, event models.CommandEvent) {
 	defer h.cleanupCommand(ctx, event)
 
-	trigger, content, ok := splitTriggerContent(event.Args)
-	if !ok {
+	lang := h.resolveLang(ctx, event.ChatID)
+	if event.ReplyMediaUniqueID != "" && event.ReplyMediaType != "" {
+		if _, err := h.settings.SaveMediaFilter(ctx, event.ChatID, event.ReplyMediaUniqueID, event.ReplyMediaType, event.UserID); err != nil {
+			h.log.Error("save media filter failed", logger.Error(err))
+			return
+		}
+		h.reply(ctx, event.ChatID, locale.T(lang, "cmd.media_filter_saved", mediaTypeDisplayName(lang, event.ReplyMediaType)))
 		return
 	}
-	if _, err := h.settings.SaveFilter(ctx, event.ChatID, trigger, content, event.UserID); err != nil {
+
+	trigger := strings.TrimSpace(event.Args)
+	if trigger == "" {
+		h.reply(ctx, event.ChatID, locale.T(lang, "cmd.filter_usage"))
+		return
+	}
+	if _, err := h.settings.SaveFilter(ctx, event.ChatID, trigger, event.UserID); err != nil {
 		h.log.Error("save filter failed", logger.Error(err))
 		return
 	}
-	lang := h.resolveLang(ctx, event.ChatID)
-	h.reply(ctx, event.ChatID, fmt.Sprintf(locale.T(lang, "cmd.filter_saved"), trigger))
+	h.reply(ctx, event.ChatID, locale.TSafeHTML(lang, "cmd.filter_saved", trigger))
 }
 
 func (h *Handler) handleStopFilterCommand(ctx context.Context, event models.CommandEvent) {
 	defer h.cleanupCommand(ctx, event)
 
+	lang := h.resolveLang(ctx, event.ChatID)
+	if event.ReplyMediaUniqueID != "" {
+		_, _ = h.settings.DeleteMediaFilter(ctx, event.ChatID, event.ReplyMediaUniqueID)
+		h.reply(ctx, event.ChatID, locale.T(lang, "cmd.media_filter_stopped"))
+		return
+	}
+
 	trigger := strings.TrimSpace(event.Args)
 	if trigger == "" {
+		h.reply(ctx, event.ChatID, locale.T(lang, "cmd.stop_filter_usage"))
 		return
 	}
 	_, _ = h.settings.DeleteFilter(ctx, event.ChatID, trigger)
-	h.reply(ctx, event.ChatID, locale.T(h.resolveLang(ctx, event.ChatID), "cmd.filter_stopped"))
+	h.reply(ctx, event.ChatID, locale.T(lang, "cmd.filter_stopped"))
+}
+
+// handleClearFiltersCommand implements /clearfilters (plan 089 Phase 2
+// continued, DigiAnti's پاکسازی فیلتری‌ها) — removes every text filter in
+// the group at once, distinct from /stop's single-trigger removal.
+func (h *Handler) handleClearFiltersCommand(ctx context.Context, event models.CommandEvent) {
+	defer h.cleanupCommand(ctx, event)
+
+	lang := h.resolveLang(ctx, event.ChatID)
+	snap, err := h.settings.Get(ctx, event.ChatID)
+	count := 0
+	if err == nil {
+		count = len(snap.Settings.Filters)
+	}
+	if _, err := h.settings.ClearFilters(ctx, event.ChatID); err != nil {
+		h.log.Error("clearfilters: failed", logger.Error(err))
+		return
+	}
+	h.reply(ctx, event.ChatID, locale.T(lang, "cmd.clearfilters_done", count))
 }
 
 func (h *Handler) handleListFiltersCommand(ctx context.Context, event models.CommandEvent) {
@@ -156,7 +224,8 @@ func (h *Handler) handleListFiltersCommand(ctx context.Context, event models.Com
 
 	lang := h.resolveLang(ctx, event.ChatID)
 	docs, err := h.settings.ListFilters(ctx, event.ChatID)
-	if err != nil || len(docs) == 0 {
+	mediaDocs, mediaErr := h.settings.ListMediaFilters(ctx, event.ChatID)
+	if err != nil || mediaErr != nil || (len(docs) == 0 && len(mediaDocs) == 0) {
 		h.reply(ctx, event.ChatID, locale.T(lang, "cmd.filters_empty"))
 		return
 	}
@@ -164,5 +233,8 @@ func (h *Handler) handleListFiltersCommand(ctx context.Context, event models.Com
 	for _, d := range docs {
 		triggers = append(triggers, "▫️ "+d.Trigger)
 	}
-	h.reply(ctx, event.ChatID, fmt.Sprintf(locale.T(lang, "cmd.filters_list"), strings.Join(triggers, "\n")))
+	for _, d := range mediaDocs {
+		triggers = append(triggers, "▫️ "+locale.TPlain(lang, "cmd.media_filter_list_item", mediaTypeDisplayName(lang, d.MediaType)))
+	}
+	h.reply(ctx, event.ChatID, locale.TSafeHTML(lang, "cmd.filters_list", strings.Join(triggers, "\n")))
 }

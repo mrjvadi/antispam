@@ -39,3 +39,21 @@ func ResolveForGroup(ctx context.Context, redis *redisstore.Store, groupID int64
 	}
 	return ID(idStr), true
 }
+
+// ResolveForGroupLanguages applies the group's allowed global languages first,
+// then preserves its explicit Redis-backed custom alias layer. A custom alias
+// is group-owned configuration rather than a language-catalog alias, so it is
+// intentionally not filtered by the global language selection.
+func ResolveForGroupLanguages(ctx context.Context, redis *redisstore.Store, groupID int64, raw string, languages ...string) (ID, bool) {
+	if id, ok := ResolveForLanguages(raw, languages...); ok {
+		return id, true
+	}
+	if redis == nil {
+		return "", false
+	}
+	idStr, found, err := redis.ResolveGroupCommandTrigger(ctx, groupID, raw)
+	if err != nil || !found {
+		return "", false
+	}
+	return ID(idStr), true
+}

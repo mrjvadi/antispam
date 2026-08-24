@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
+	"github.com/mrjvadi/antispamV2/shared/models"
 	"github.com/mrjvadi/antispamV2/shared/mongostore"
 	"github.com/mrjvadi/antispamV2/shared/redisstore"
 )
@@ -18,7 +21,7 @@ func filtersFromDoc(m map[string]mongostore.FilterEntry) map[string]FilterEntry 
 	}
 	out := make(map[string]FilterEntry, len(m))
 	for k, v := range m {
-		out[k] = FilterEntry{Content: v.Content, SetBy: v.SetBy, UpdatedAt: v.UpdatedAt}
+		out[k] = FilterEntry{SetBy: v.SetBy, UpdatedAt: v.UpdatedAt}
 	}
 	return out
 }
@@ -29,8 +32,33 @@ func filtersToDoc(m map[string]FilterEntry) map[string]mongostore.FilterEntry {
 	}
 	out := make(map[string]mongostore.FilterEntry, len(m))
 	for k, v := range m {
-		out[k] = mongostore.FilterEntry{Content: v.Content, SetBy: v.SetBy, UpdatedAt: v.UpdatedAt}
+		out[k] = mongostore.FilterEntry{SetBy: v.SetBy, UpdatedAt: v.UpdatedAt}
 	}
+	return out
+}
+
+func mediaFiltersFromDoc(m []mongostore.MediaFilterEntry) map[string]MediaFilterEntry {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]MediaFilterEntry, len(m))
+	for _, v := range m {
+		if v.FileUniqueID != "" {
+			out[v.FileUniqueID] = MediaFilterEntry{MediaType: v.MediaType, SetBy: v.SetBy, UpdatedAt: v.UpdatedAt}
+		}
+	}
+	return out
+}
+
+func mediaFiltersToDoc(m map[string]MediaFilterEntry) []mongostore.MediaFilterEntry {
+	if m == nil {
+		return nil
+	}
+	out := make([]mongostore.MediaFilterEntry, 0, len(m))
+	for k, v := range m {
+		out = append(out, mongostore.MediaFilterEntry{FileUniqueID: k, MediaType: v.MediaType, SetBy: v.SetBy, UpdatedAt: v.UpdatedAt})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FileUniqueID < out[j].FileUniqueID })
 	return out
 }
 
@@ -73,6 +101,54 @@ func rulePolicyToDoc(p *RulePolicy) *mongostore.RulePolicyDoc {
 // docFromSettings below, is a real bug fix (2026-08-07), not new
 // functionality — ChatStatus previously round-tripped through nothing at
 // all.
+func chatPermissionsSnapshotFromDoc(d *mongostore.ChatPermissionsSnapshotDoc) *ChatPermissionsSnapshot {
+	if d == nil {
+		return nil
+	}
+	return &ChatPermissionsSnapshot{
+		CanSendMessages:       d.CanSendMessages,
+		CanSendAudios:         d.CanSendAudios,
+		CanSendDocuments:      d.CanSendDocuments,
+		CanSendPhotos:         d.CanSendPhotos,
+		CanSendVideos:         d.CanSendVideos,
+		CanSendVideoNotes:     d.CanSendVideoNotes,
+		CanSendVoiceNotes:     d.CanSendVoiceNotes,
+		CanSendPolls:          d.CanSendPolls,
+		CanSendOtherMessages:  d.CanSendOtherMessages,
+		CanAddWebPagePreviews: d.CanAddWebPagePreviews,
+		CanChangeInfo:         d.CanChangeInfo,
+		CanInviteUsers:        d.CanInviteUsers,
+		CanPinMessages:        d.CanPinMessages,
+		CanManageTopics:       d.CanManageTopics,
+		CanEditTag:            d.CanEditTag,
+		CanReactToMessages:    d.CanReactToMessages,
+	}
+}
+
+func chatPermissionsSnapshotToDoc(p *ChatPermissionsSnapshot) *mongostore.ChatPermissionsSnapshotDoc {
+	if p == nil {
+		return nil
+	}
+	return &mongostore.ChatPermissionsSnapshotDoc{
+		CanSendMessages:       p.CanSendMessages,
+		CanSendAudios:         p.CanSendAudios,
+		CanSendDocuments:      p.CanSendDocuments,
+		CanSendPhotos:         p.CanSendPhotos,
+		CanSendVideos:         p.CanSendVideos,
+		CanSendVideoNotes:     p.CanSendVideoNotes,
+		CanSendVoiceNotes:     p.CanSendVoiceNotes,
+		CanSendPolls:          p.CanSendPolls,
+		CanSendOtherMessages:  p.CanSendOtherMessages,
+		CanAddWebPagePreviews: p.CanAddWebPagePreviews,
+		CanChangeInfo:         p.CanChangeInfo,
+		CanInviteUsers:        p.CanInviteUsers,
+		CanPinMessages:        p.CanPinMessages,
+		CanManageTopics:       p.CanManageTopics,
+		CanEditTag:            p.CanEditTag,
+		CanReactToMessages:    p.CanReactToMessages,
+	}
+}
+
 func chatStatusFromDoc(d *mongostore.ChatStatusDoc) *ChatStatus {
 	if d == nil {
 		return nil
@@ -84,6 +160,7 @@ func chatStatusFromDoc(d *mongostore.ChatStatusDoc) *ChatStatus {
 		HasAggressiveAntiSpamEnabled: d.HasAggressiveAntiSpamEnabled,
 		UnrestrictBoostCount:         d.UnrestrictBoostCount,
 		UpdatedAt:                    d.UpdatedAt,
+		Permissions:                  chatPermissionsSnapshotFromDoc(d.Permissions),
 	}
 }
 
@@ -96,6 +173,7 @@ func chatStatusToDoc(c *ChatStatus) *mongostore.ChatStatusDoc {
 		HasVisibleHistory:            c.HasVisibleHistory,
 		SlowModeDelay:                c.SlowModeDelay,
 		HasAggressiveAntiSpamEnabled: c.HasAggressiveAntiSpamEnabled,
+		Permissions:                  chatPermissionsSnapshotToDoc(c.Permissions),
 		UnrestrictBoostCount:         c.UnrestrictBoostCount,
 		UpdatedAt:                    c.UpdatedAt,
 	}
@@ -197,6 +275,28 @@ func exemptionsToDoc(m map[string]ExemptionEntry) map[string]mongostore.Exemptio
 	return out
 }
 
+func vipsFromDoc(m map[string]mongostore.VIPEntry) map[string]VIPEntry {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]VIPEntry, len(m))
+	for k, v := range m {
+		out[k] = VIPEntry{AddedBy: v.AddedBy, Reason: v.Reason, CreatedAt: v.CreatedAt}
+	}
+	return out
+}
+
+func vipsToDoc(m map[string]VIPEntry) map[string]mongostore.VIPEntry {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]mongostore.VIPEntry, len(m))
+	for k, v := range m {
+		out[k] = mongostore.VIPEntry{AddedBy: v.AddedBy, Reason: v.Reason, CreatedAt: v.CreatedAt}
+	}
+	return out
+}
+
 func titlesFromDoc(m map[string]mongostore.TitleEntry) map[string]TitleEntry {
 	if m == nil {
 		return nil
@@ -237,13 +337,66 @@ func New(mongo *mongostore.Store, redis *redisstore.Store, ttl time.Duration, lo
 // Mongo (see message-analyzer's archiveViolations): log, return system
 // defaults, let moderation continue.
 func (s *Store) Get(ctx context.Context, groupID int64) (*Snapshot, error) {
-	if raw, found, err := s.redis.GetRawGroupSettings(ctx, groupID, s.ttl); err == nil && found {
-		var snap Snapshot
-		if json.Unmarshal(raw, &snap) == nil {
-			return &snap, nil
+	// Found 2026-08-16: this dereferenced s.redis unconditionally, panicking
+	// whenever a caller deliberately constructs New(mongo, nil, ...) (two
+	// existing integration tests — exemptions_test.go, panel_pv_test.go —
+	// already do this to test against Mongo without also depending on
+	// Redis being up) rather than falling back to Mongo directly, the same
+	// graceful degradation this function's own doc comment already
+	// promises for a Mongo failure.
+	if s.redis != nil {
+		if raw, found, err := s.redis.GetRawGroupSettings(ctx, groupID, s.ttl); err == nil && found {
+			var snap Snapshot
+			if json.Unmarshal(raw, &snap) == nil {
+				s.maybeBackfillVersion(groupID, &snap)
+				return &snap, nil
+			}
 		}
 	}
-	return s.reload(ctx, groupID)
+	snap, err := s.reload(ctx, groupID)
+	if err == nil {
+		s.maybeBackfillVersion(groupID, snap)
+	}
+	return snap, err
+}
+
+// backfilling tracks which groups currently have a version-backfill
+// goroutine in flight, in this process — a lightweight dedupe so a burst
+// of messages in the same group right after a deploy doesn't each spawn
+// their own redundant UpdateSettings call. Doesn't coordinate across
+// processes/services (each has its own Store instance, one per running
+// binary): a handful of redundant writes across services is an
+// acceptable, self-limiting cost (UpdateSettings' own optimistic-
+// concurrency retry loop already makes concurrent writers safe, just not
+// free) — not worth Redis-based cross-process coordination for a
+// one-time-per-deploy event.
+var backfilling sync.Map // map[int64]struct{}
+
+// maybeBackfillVersion triggers Settings.AppVersion's own described
+// self-heal, best-effort and non-blocking: the caller of Get always gets
+// back exactly what was just read, stale AppVersion and all — the
+// backfilled document takes effect starting with the group's NEXT read,
+// exactly matching /setup's own "materialize the complete current
+// Settings shape" precedent (handleSetupCommand's already-configured
+// branch), just triggered automatically by traffic instead of an admin
+// re-running a command.
+func (s *Store) maybeBackfillVersion(groupID int64, snap *Snapshot) {
+	if snap.Settings.AppVersion == CurrentAppVersion {
+		return
+	}
+	if _, already := backfilling.LoadOrStore(groupID, struct{}{}); already {
+		return
+	}
+	go func() {
+		defer backfilling.Delete(groupID)
+		if _, err := s.UpdateSettings(context.Background(), groupID, func(settings *Settings) {
+			settings.AppVersion = CurrentAppVersion
+		}); err != nil {
+			s.log.Warn("groupsettings: version backfill failed", logger.Int64("group_id", groupID), logger.Error(err))
+			return
+		}
+		s.log.Info("groupsettings: version backfill complete", logger.Int64("group_id", groupID), logger.Int("app_version", CurrentAppVersion))
+	}()
 }
 
 // reload always reads Mongo fresh (bypassing Redis), rebuilds the full
@@ -320,6 +473,9 @@ func (s *Store) UpdateSettings(ctx context.Context, groupID int64, mutate func(*
 }
 
 func (s *Store) refreshCache(ctx context.Context, snap *Snapshot) {
+	if s.redis == nil {
+		return
+	}
 	b, err := json.Marshal(snap)
 	if err != nil {
 		return
@@ -330,6 +486,19 @@ func (s *Store) refreshCache(ctx context.Context, snap *Snapshot) {
 }
 
 func settingsFromDoc(doc mongostore.GroupSettingsDoc) Settings {
+	defaults := defaultSettings()
+	autoDeleteSecs := doc.AutoDeleteSecs
+	if autoDeleteSecs == nil {
+		autoDeleteSecs = defaults.AutoDeleteSecs
+	}
+	botMessageDedupSecs := defaults.BotMessageDedupSecs
+	if doc.BotMessageDedupSecs != nil {
+		botMessageDedupSecs = *doc.BotMessageDedupSecs
+	}
+	commandCleanupSecs := defaults.CommandCleanupSecs
+	if doc.CommandCleanupSecs != nil {
+		commandCleanupSecs = *doc.CommandCleanupSecs
+	}
 	// A stored MessageLifetime shape this build doesn't recognize degrades
 	// to "nothing configured" rather than being decoded and potentially
 	// misread — see CurrentMessageLifetimeSchemaVersion's doc comment.
@@ -352,21 +521,30 @@ func settingsFromDoc(doc mongostore.GroupSettingsDoc) Settings {
 		FloodWindowSecs:              doc.FloodWindowSecs,
 		MaxLinksAllowed:              doc.MaxLinksAllowed,
 		WarnLimit:                    doc.WarnLimit,
+		WarnLimitAction:              models.PolicyAction(doc.WarnLimitAction),
+		WarnLimitDuration:            doc.WarnLimitDuration,
 		BlockForwarded:               doc.BlockForwarded,
 		MaxHashtagsAllowed:           doc.MaxHashtagsAllowed,
 		BlockInlineBots:              doc.BlockInlineBots,
-		AutoDeleteSecs:               doc.AutoDeleteSecs,
+		AutoDeleteSecs:               autoDeleteSecs,
+		BotMessageDedupSecs:          botMessageDedupSecs,
+		CommandCleanupSecs:           commandCleanupSecs,
 		BlockFiles:                   doc.BlockFiles,
 		BlockTelegramService:         doc.BlockTelegramService,
 		BlockUnknownBots:             doc.BlockUnknownBots,
 		BlockBotAdder:                doc.BlockBotAdder,
 		BlockPublicCommands:          doc.BlockPublicCommands,
 		WelcomeEnabled:               doc.WelcomeEnabled,
+		BlockTabchi:                  doc.BlockTabchi,
+		ShareGlobalPatterns:          doc.ShareGlobalPatterns,
+		TabchiHoneypot:               doc.TabchiHoneypot,
 		Language:                     doc.Language,
 		DryRunEnabled:                doc.DryRunEnabled,
 		BanRevokeMessages:            doc.BanRevokeMessages,
 		RulePolicy:                   rulePolicyFromDoc(doc.RulePolicy),
 		Policies:                     doc.Policies,
+		TopicOverrides:               doc.TopicOverrides,
+		AppVersion:                   doc.AppVersion,
 		BlockPhoto:                   doc.BlockPhoto,
 		BlockVideo:                   doc.BlockVideo,
 		BlockGif:                     doc.BlockGif,
@@ -383,6 +561,27 @@ func settingsFromDoc(doc mongostore.GroupSettingsDoc) Settings {
 		BlockStory:                   doc.BlockStory,
 		BlockGiveaway:                doc.BlockGiveaway,
 		BlockChecklist:               doc.BlockChecklist,
+		BlockPin:                     doc.BlockPin,
+		BlockJoinViaLink:             doc.BlockJoinViaLink,
+		BlockMemberAdded:             doc.BlockMemberAdded,
+		BlockVideoChat:               doc.BlockVideoChat,
+		BlockCommunity:               doc.BlockCommunity,
+		BlockSpoiler:                 doc.BlockSpoiler,
+		BlockAnimatedSticker:         doc.BlockAnimatedSticker,
+		BlockEditedMessage:           doc.BlockEditedMessage,
+		BlockEditedMedia:             doc.BlockEditedMedia,
+		BlockReply:                   doc.BlockReply,
+		BlockExternalReply:           doc.BlockExternalReply,
+		BlockGuestBot:                doc.BlockGuestBot,
+		BlockAnonymousAdmin:          doc.BlockAnonymousAdmin,
+		BlockPlainText:               doc.BlockPlainText,
+		BlockNumbers:                 doc.BlockNumbers,
+		BlockCode:                    doc.BlockCode,
+		BlockBold:                    doc.BlockBold,
+		BlockItalic:                  doc.BlockItalic,
+		AllowedUsernames:             doc.AllowedUsernames,
+		AllowedForwardSources:        doc.AllowedForwardSources,
+		TempMediaSecs:                doc.TempMediaSecs,
 		BlockCyrillic:                doc.BlockCyrillic,
 		BlockEnglishText:             doc.BlockEnglishText,
 		BlockPersianText:             doc.BlockPersianText,
@@ -390,6 +589,7 @@ func settingsFromDoc(doc mongostore.GroupSettingsDoc) Settings {
 		BlockEmoji:                   doc.BlockEmoji,
 		BlockMention:                 doc.BlockMention,
 		BlockDuplicateMsg:            doc.BlockDuplicateMsg,
+		BlockProfanity:               doc.BlockProfanity,
 		MaxTextLength:                doc.MaxTextLength,
 		CaptchaEnabled:               doc.CaptchaEnabled,
 		CaptchaKickSecs:              doc.CaptchaKickSecs,
@@ -411,8 +611,10 @@ func settingsFromDoc(doc mongostore.GroupSettingsDoc) Settings {
 		PointsCooldownSecs:           doc.PointsCooldownSecs,
 		PointsPerLevel:               doc.PointsPerLevel,
 		Filters:                      filtersFromDoc(doc.Filters),
+		MediaFilters:                 mediaFiltersFromDoc(doc.MediaFilters),
 		Exemptions:                   exemptionsFromDoc(doc.Exemptions),
 		Titles:                       titlesFromDoc(doc.Titles),
+		VIPs:                         vipsFromDoc(doc.VIPs),
 		RulesTemplate:                messageTemplateFromDoc(doc.RulesTemplate),
 		WelcomeTemplate:              messageTemplateFromDoc(doc.WelcomeTemplate),
 		GoodbyeEnabled:               doc.GoodbyeEnabled,
@@ -427,46 +629,87 @@ func settingsFromDoc(doc mongostore.GroupSettingsDoc) Settings {
 }
 
 func docFromSettings(groupID int64, s Settings, version int64) mongostore.GroupSettingsDoc {
+	botMessageDedupSecs := s.BotMessageDedupSecs
+	commandCleanupSecs := s.CommandCleanupSecs
 	return mongostore.GroupSettingsDoc{
-		GroupID:                      groupID,
-		AntiSpamEnabled:              s.AntiSpamEnabled,
-		NSFWEnabled:                  s.NSFWEnabled,
-		CrossGroupEnabled:            s.CrossGroupEnabled,
-		FloodMaxMsgs:                 s.FloodMaxMsgs,
-		FloodWindowSecs:              s.FloodWindowSecs,
-		MaxLinksAllowed:              s.MaxLinksAllowed,
-		WarnLimit:                    s.WarnLimit,
-		BlockForwarded:               s.BlockForwarded,
-		MaxHashtagsAllowed:           s.MaxHashtagsAllowed,
-		BlockInlineBots:              s.BlockInlineBots,
-		AutoDeleteSecs:               s.AutoDeleteSecs,
-		BlockFiles:                   s.BlockFiles,
-		BlockTelegramService:         s.BlockTelegramService,
-		BlockUnknownBots:             s.BlockUnknownBots,
-		BlockBotAdder:                s.BlockBotAdder,
-		BlockPublicCommands:          s.BlockPublicCommands,
-		WelcomeEnabled:               s.WelcomeEnabled,
-		Language:                     s.Language,
-		DryRunEnabled:                s.DryRunEnabled,
-		BanRevokeMessages:            s.BanRevokeMessages,
-		RulePolicy:                   rulePolicyToDoc(s.RulePolicy),
-		Policies:                     s.Policies,
-		BlockPhoto:                   s.BlockPhoto,
-		BlockVideo:                   s.BlockVideo,
-		BlockGif:                     s.BlockGif,
-		BlockSticker:                 s.BlockSticker,
-		BlockVoice:                   s.BlockVoice,
-		BlockAudio:                   s.BlockAudio,
-		BlockVideoNote:               s.BlockVideoNote,
-		BlockPoll:                    s.BlockPoll,
-		BlockContact:                 s.BlockContact,
-		BlockLocation:                s.BlockLocation,
-		BlockDice:                    s.BlockDice,
-		BlockVenue:                   s.BlockVenue,
-		BlockGame:                    s.BlockGame,
-		BlockStory:                   s.BlockStory,
-		BlockGiveaway:                s.BlockGiveaway,
-		BlockChecklist:               s.BlockChecklist,
+		GroupID:              groupID,
+		AntiSpamEnabled:      s.AntiSpamEnabled,
+		NSFWEnabled:          s.NSFWEnabled,
+		CrossGroupEnabled:    s.CrossGroupEnabled,
+		FloodMaxMsgs:         s.FloodMaxMsgs,
+		FloodWindowSecs:      s.FloodWindowSecs,
+		MaxLinksAllowed:      s.MaxLinksAllowed,
+		WarnLimit:            s.WarnLimit,
+		WarnLimitAction:      string(s.WarnLimitAction),
+		WarnLimitDuration:    s.WarnLimitDuration,
+		BlockForwarded:       s.BlockForwarded,
+		MaxHashtagsAllowed:   s.MaxHashtagsAllowed,
+		BlockInlineBots:      s.BlockInlineBots,
+		AutoDeleteSecs:       s.AutoDeleteSecs,
+		BotMessageDedupSecs:  &botMessageDedupSecs,
+		CommandCleanupSecs:   &commandCleanupSecs,
+		BlockFiles:           s.BlockFiles,
+		BlockTelegramService: s.BlockTelegramService,
+		BlockUnknownBots:     s.BlockUnknownBots,
+		BlockBotAdder:        s.BlockBotAdder,
+		BlockPublicCommands:  s.BlockPublicCommands,
+		WelcomeEnabled:       s.WelcomeEnabled,
+		BlockTabchi:          s.BlockTabchi,
+		ShareGlobalPatterns:  s.ShareGlobalPatterns,
+		TabchiHoneypot:       s.TabchiHoneypot,
+		Language:             s.Language,
+		DryRunEnabled:        s.DryRunEnabled,
+		BanRevokeMessages:    s.BanRevokeMessages,
+		RulePolicy:           rulePolicyToDoc(s.RulePolicy),
+		Policies:             s.Policies,
+		TopicOverrides:       s.TopicOverrides,
+		AppVersion:           s.AppVersion,
+		BlockPhoto:           s.BlockPhoto,
+		BlockVideo:           s.BlockVideo,
+		BlockGif:             s.BlockGif,
+		BlockSticker:         s.BlockSticker,
+		BlockVoice:           s.BlockVoice,
+		BlockAudio:           s.BlockAudio,
+		BlockVideoNote:       s.BlockVideoNote,
+		BlockPoll:            s.BlockPoll,
+		BlockContact:         s.BlockContact,
+		BlockLocation:        s.BlockLocation,
+		BlockDice:            s.BlockDice,
+		BlockVenue:           s.BlockVenue,
+		BlockGame:            s.BlockGame,
+		BlockStory:           s.BlockStory,
+		BlockGiveaway:        s.BlockGiveaway,
+		BlockChecklist:       s.BlockChecklist,
+		BlockPin:             s.BlockPin,
+		BlockJoinViaLink:     s.BlockJoinViaLink,
+		BlockMemberAdded:     s.BlockMemberAdded,
+		BlockVideoChat:       s.BlockVideoChat,
+		BlockCommunity:       s.BlockCommunity,
+		BlockSpoiler:         s.BlockSpoiler,
+		// BlockProfanity was mapped doc->Settings but never Settings->doc,
+		// so turning the profanity lock off was read back, converted, and
+		// then silently dropped on write: it reverted to nil (= enabled) on
+		// every save. From the panel it looked like the button did nothing,
+		// and because the action row only opens when a lock is switched ON,
+		// the lock could never be given an action either. Found 2026-08-22
+		// from a live report; TestSettingsDocRoundTrip now covers the whole
+		// struct so no field can be one-directional again.
+		BlockProfanity:               s.BlockProfanity,
+		BlockAnimatedSticker:         s.BlockAnimatedSticker,
+		BlockEditedMessage:           s.BlockEditedMessage,
+		BlockEditedMedia:             s.BlockEditedMedia,
+		BlockReply:                   s.BlockReply,
+		BlockExternalReply:           s.BlockExternalReply,
+		BlockGuestBot:                s.BlockGuestBot,
+		BlockAnonymousAdmin:          s.BlockAnonymousAdmin,
+		BlockPlainText:               s.BlockPlainText,
+		BlockNumbers:                 s.BlockNumbers,
+		BlockCode:                    s.BlockCode,
+		BlockBold:                    s.BlockBold,
+		BlockItalic:                  s.BlockItalic,
+		AllowedUsernames:             s.AllowedUsernames,
+		AllowedForwardSources:        s.AllowedForwardSources,
+		TempMediaSecs:                s.TempMediaSecs,
 		BlockCyrillic:                s.BlockCyrillic,
 		BlockEnglishText:             s.BlockEnglishText,
 		BlockPersianText:             s.BlockPersianText,
@@ -495,8 +738,10 @@ func docFromSettings(groupID int64, s Settings, version int64) mongostore.GroupS
 		PointsCooldownSecs:           s.PointsCooldownSecs,
 		PointsPerLevel:               s.PointsPerLevel,
 		Filters:                      filtersToDoc(s.Filters),
+		MediaFilters:                 mediaFiltersToDoc(s.MediaFilters),
 		Exemptions:                   exemptionsToDoc(s.Exemptions),
 		Titles:                       titlesToDoc(s.Titles),
+		VIPs:                         vipsToDoc(s.VIPs),
 		RulesTemplate:                messageTemplateToDoc(s.RulesTemplate),
 		WelcomeTemplate:              messageTemplateToDoc(s.WelcomeTemplate),
 		GoodbyeEnabled:               s.GoodbyeEnabled,

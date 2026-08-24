@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/botregistry"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/mrjvadi/antispamV2/shared/enumwords"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
@@ -40,10 +42,24 @@ const (
 // Callback data routes for /panel's menu. "pnl:tg:<key>" (a toggle press)
 // is matched by prefix; every other route is a fixed string.
 const (
-	panelRouteHome            = "pnl:home"
+	panelRouteHome = "pnl:home"
+	// panelPagePrefix routes any page of any toggle section:
+	// "pnl:pg:<section>:<page>". Replaces the fixed per-page constants
+	// below, which capped locks at four pages and advanced at two — every
+	// toggle past that was unreachable from the panel, silently, because
+	// panelPageRoute fell back to page 0 rather than erroring.
+	// The old constants are still routed so that a stale button in an
+	// already-posted panel message keeps working.
+	// Sub-sections of the locks page. «قفل متن» and «سرویس تلگرام» are
+	// categories, not switches: pressing them opens their own list rather
+	// than toggling anything (2026-08-22 user request).
+	panelRouteTextLocks       = "pnl:locks:text"
+	panelRouteServiceLocks    = "pnl:locks:svc"
+	panelPagePrefix           = "pnl:pg:"
 	panelRouteLocks           = "pnl:locks"
 	panelRouteLocksPage2      = "pnl:locks:2"
 	panelRouteLocksPage3      = "pnl:locks:3"
+	panelRouteLocksPage4      = "pnl:locks:4"
 	panelRouteAdv             = "pnl:adv"
 	panelRouteAdvPage2        = "pnl:adv:2"
 	panelRouteLists           = "pnl:lists"
@@ -51,6 +67,9 @@ const (
 	panelRouteListsExempt     = "pnl:lists:exempt"
 	panelRouteHelp            = "pnl:help"
 	panelRouteHelpLocks       = "pnl:help:locks"
+	panelRouteHelpLocksPage2  = "pnl:help:locks:2"
+	panelRouteHelpLocksPage3  = "pnl:help:locks:3"
+	panelRouteHelpLocksPage4  = "pnl:help:locks:4"
 	panelRouteHelpAdvanced    = "pnl:help:adv"
 	panelRouteHelpMod         = "pnl:help:mod"
 	panelRouteHelpNotes       = "pnl:help:notes"
@@ -63,10 +82,17 @@ const (
 	panelRouteLifetime        = "pnl:lt"
 	panelRouteClose           = "pnl:close"
 	panelTogglePrefix         = "pnl:tg:"
+	panelHelpLockPrefix       = "pnl:help:lk:"
+	panelHelpTopicPrefix      = "pnl:help:tp:"
 	panelReviewApprovePrefix  = "pnl:rq:appr:"
 	panelReviewDismissPrefix  = "pnl:rq:dism:"
 	panelRecApplyPrefix       = "pnl:rec:apply:"
-	panelLifetimeSetPrefix    = "pnl:lt:set:"
+	// panelLearnApplyPrefix/panelLearnDismissPrefix + a numeric
+	// learning_recommendations id act on one learning-worker finding
+	// (prog.md §32.6's required Approve / Reject options).
+	panelLearnApplyPrefix   = "pnl:learn:apply:"
+	panelLearnDismissPrefix = "pnl:learn:dismiss:"
+	panelLifetimeSetPrefix  = "pnl:lt:set:"
 )
 
 // reviewQueueListLimit bounds how many pending entries صف بازبینی shows at
@@ -82,6 +108,12 @@ const reviewQueueListLimit = 5
 const (
 	recommendationMinSamples       = 5
 	recommendationMinDismissalRate = 0.7
+	// learningRecommendationLimit caps how many learning-worker findings
+	// (prog.md §32) share the پیشنهادها page with the rule-dismissal
+	// recommendations above — the miners already apply their own
+	// significance floors, so this is purely about keeping one inline
+	// message readable.
+	learningRecommendationLimit = 5
 )
 
 // panelToggle is one row on a /panel toggle submenu: a short callback_data
@@ -92,6 +124,98 @@ type panelToggle struct {
 	LabelKey string
 	Get      func(groupsettings.Settings) bool
 	Set      func(*groupsettings.Settings, bool)
+}
+
+// Label resolves this toggle's display word. Found 2026-08-18 on review:
+// roughly 30 of these toggles (photo, link, fwd, cyrillic, ...) had their
+// own LabelKey entry in settings/fa.json/en.json duplicating a word
+// already registered under the exact same name in enums.json's lock_name
+// catalog (used for plain-text "قفل <name>" parsing) — the same word
+// hand-maintained in two places that could silently drift apart. A toggle
+// whose Key matches a lock_name entry now gets its label from there
+// instead; a toggle with no lock_name equivalent (dry_run, welcome, pin,
+// ...) still falls back to its own dedicated LabelKey exactly as before —
+// nothing about those changes.
+func (t panelToggle) Label(lang locale.Lang) string {
+	// The catalog wins; the lock_name enum is the fallback.
+	//
+	// Reversed 2026-08-23. The enum's words exist to be TYPED — they are
+	// what «قفل عکس» matches — and preferring them for display forced one
+	// string to do two jobs it cannot do at once. A good button label
+	// ("سایر پیام‌های سرویس") is a terrible thing to type, and a good
+	// trigger ("سرویس") is too vague to label a button sitting next to five
+	// of its own siblings. Toggles with no label key still fall through to
+	// the enum, so nothing has to be written twice just to exist.
+	if label := locale.TPlain(lang, t.LabelKey); label != "" && label != t.LabelKey {
+		return label
+	}
+	if word, ok := enumwords.DisplayWord("lock_name", string(lang), t.Key); ok {
+		return word
+	}
+	return t.LabelKey
+}
+
+type panelHelpTopic struct {
+	Key      string
+	LabelKey string
+	BodyKey  string
+}
+
+var panelHelpTopics = map[string][]panelHelpTopic{
+	"adv": {
+		{"anti_spam", "cmd.help_topic_label_anti_spam", "cmd.help_topic_anti_spam"},
+		{"nsfw", "cmd.help_topic_label_nsfw", "cmd.help_topic_nsfw"},
+		{"duplicate", "cmd.help_topic_label_duplicate", "cmd.help_topic_duplicate"},
+		{"auto_lock", "cmd.help_topic_label_auto_lock", "cmd.help_topic_auto_lock"},
+		{"character", "cmd.help_topic_label_character", "cmd.help_topic_character"},
+		{"flood", "cmd.help_topic_label_flood", "cmd.help_topic_flood"},
+		{"welcome", "cmd.help_topic_label_welcome", "cmd.help_topic_welcome"},
+		{"captcha", "cmd.help_topic_label_captcha", "cmd.help_topic_captcha"},
+		{"forced_join", "cmd.help_topic_label_forced_join", "cmd.help_topic_forced_join"},
+		{"forced_add", "cmd.help_topic_label_forced_add", "cmd.help_topic_forced_add"},
+		{"goodbye", "cmd.help_topic_label_goodbye", "cmd.help_topic_goodbye"},
+	},
+	"mod": {
+		{"ban", "cmd.help_topic_label_ban", "cmd.help_topic_ban"},
+		{"mute", "cmd.help_topic_label_mute", "cmd.help_topic_mute"},
+		{"warn", "cmd.help_topic_label_warn", "cmd.help_topic_warn"},
+		{"delete", "cmd.help_topic_label_delete", "cmd.help_topic_delete"},
+		{"purge", "cmd.help_topic_label_purge", "cmd.help_topic_purge"},
+		{"pin", "cmd.help_topic_label_pin", "cmd.help_topic_pin"},
+		{"title", "cmd.help_topic_label_title", "cmd.help_topic_title"},
+		{"promote", "cmd.help_topic_label_promote", "cmd.help_topic_promote"},
+	},
+	"notes": {
+		{"note_save", "cmd.help_topic_label_note_save", "cmd.help_topic_note_save"},
+		{"note_manage", "cmd.help_topic_label_note_manage", "cmd.help_topic_note_manage"},
+		{"filter_text", "cmd.help_topic_label_filter_text", "cmd.help_topic_filter_text"},
+		{"filter_media", "cmd.help_topic_label_filter_media", "cmd.help_topic_filter_media"},
+	},
+	"exempt": {
+		{"exempt_add", "cmd.help_topic_label_exempt_add", "cmd.help_topic_exempt_add"},
+		{"exempt_remove", "cmd.help_topic_label_exempt_remove", "cmd.help_topic_exempt_remove"},
+		{"exempt_list", "cmd.help_topic_label_exempt_list", "cmd.help_topic_exempt_list"},
+	},
+	"joingate": {
+		{"captcha", "cmd.help_topic_label_captcha", "cmd.help_topic_captcha"},
+		{"forced_join", "cmd.help_topic_label_forced_join", "cmd.help_topic_forced_join"},
+		{"forced_add", "cmd.help_topic_label_forced_add", "cmd.help_topic_forced_add"},
+	},
+	"setup": {
+		{"setup", "cmd.help_topic_label_setup", "cmd.help_topic_setup"},
+		{"panel", "cmd.help_topic_label_panel", "cmd.help_topic_panel"},
+		{"language", "cmd.help_topic_label_language", "cmd.help_topic_language"},
+		{"permissions", "cmd.help_topic_label_permissions", "cmd.help_topic_permissions"},
+		{"backup", "cmd.help_topic_label_backup", "cmd.help_topic_backup"},
+	},
+	"fun": {
+		{"price", "cmd.help_topic_label_price", "cmd.help_topic_price"},
+		{"weather", "cmd.help_topic_label_weather", "cmd.help_topic_weather"},
+		{"rate", "cmd.help_topic_label_rate", "cmd.help_topic_rate"},
+		{"gold", "cmd.help_topic_label_gold", "cmd.help_topic_gold"},
+		{"points", "cmd.help_topic_label_points", "cmd.help_topic_points"},
+		{"lottery", "cmd.help_topic_label_lottery", "cmd.help_topic_lottery"},
+	},
 }
 
 // lockToggles backs /panel's "قفل‌ها" (Locks) submenu — every boolean lock
@@ -106,9 +230,6 @@ var lockToggles = []panelToggle{
 	{"files", "cmd.panel_toggle_files",
 		func(s groupsettings.Settings) bool { return s.BlockFiles },
 		func(s *groupsettings.Settings, v bool) { s.BlockFiles = v }},
-	{"tgservice", "cmd.panel_toggle_tgservice",
-		func(s groupsettings.Settings) bool { return s.BlockTelegramService },
-		func(s *groupsettings.Settings, v bool) { s.BlockTelegramService = v }},
 	{"botjoin", "cmd.panel_toggle_botjoin",
 		func(s groupsettings.Settings) bool { return s.BlockUnknownBots },
 		func(s *groupsettings.Settings, v bool) { s.BlockUnknownBots = v }},
@@ -129,19 +250,6 @@ var lockToggles = []panelToggle{
 	// (no UI sets one today, but future code might) reads as "off" here —
 	// this toggle only exposes the boolean on/off Rose/DigiAnti both use,
 	// not arbitrary count tuning.
-	{"link", "cmd.panel_toggle_link",
-		func(s groupsettings.Settings) bool { return s.MaxLinksAllowed != nil && *s.MaxLinksAllowed == 0 },
-		func(s *groupsettings.Settings, v bool) {
-			if v {
-				zero := 0
-				s.MaxLinksAllowed = &zero
-			} else {
-				s.MaxLinksAllowed = nil
-			}
-		}},
-
-	// 2026-07-28 lock expansion (Rose §4.2 / DigiAnti's 34-item lock list) —
-	// structural (dispatcher-enforced) locks.
 	{"photo", "cmd.panel_toggle_photo",
 		func(s groupsettings.Settings) bool { return s.BlockPhoto },
 		func(s *groupsettings.Settings, v bool) { s.BlockPhoto = v }},
@@ -200,6 +308,65 @@ var lockToggles = []panelToggle{
 		func(s *groupsettings.Settings, v bool) { s.BlockChecklist = v }},
 
 	// Content (Rule Engine-enforced) locks.
+	{"spoiler", "cmd.panel_toggle_spoiler",
+		func(s groupsettings.Settings) bool { return s.BlockSpoiler },
+		func(s *groupsettings.Settings, v bool) { s.BlockSpoiler = v }},
+	{"animated_sticker", "cmd.panel_toggle_animated_sticker",
+		func(s groupsettings.Settings) bool { return s.BlockAnimatedSticker },
+		func(s *groupsettings.Settings, v bool) { s.BlockAnimatedSticker = v }},
+	{"edited_message", "cmd.panel_toggle_edited_message",
+		func(s groupsettings.Settings) bool { return s.BlockEditedMessage },
+		func(s *groupsettings.Settings, v bool) { s.BlockEditedMessage = v }},
+	{"edited_media", "cmd.panel_toggle_edited_media",
+		func(s groupsettings.Settings) bool { return s.BlockEditedMedia },
+		func(s *groupsettings.Settings, v bool) { s.BlockEditedMedia = v }},
+	{"reply", "cmd.panel_toggle_reply",
+		func(s groupsettings.Settings) bool { return s.BlockReply },
+		func(s *groupsettings.Settings, v bool) { s.BlockReply = v }},
+	{"external_reply", "cmd.panel_toggle_external_reply",
+		func(s groupsettings.Settings) bool { return s.BlockExternalReply },
+		func(s *groupsettings.Settings, v bool) { s.BlockExternalReply = v }},
+
+	// Plan 089 Phase 2 (2026-08-16) — same shape as Phase 1 above.
+	{"guest_bot", "cmd.panel_toggle_guest_bot",
+		func(s groupsettings.Settings) bool { return s.BlockGuestBot },
+		func(s *groupsettings.Settings, v bool) { s.BlockGuestBot = v }},
+	{"anonymous_admin", "cmd.panel_toggle_anonymous_admin",
+		func(s groupsettings.Settings) bool { return s.BlockAnonymousAdmin },
+		func(s *groupsettings.Settings, v bool) { s.BlockAnonymousAdmin = v }},
+}
+
+// textLockToggles are the locks that inspect a message's TEXT — its script,
+// its entities, the words in it. They live behind the «قفل متن» entry on
+// the locks page rather than in the flat list (2026-08-22 user request:
+// "قفل های که برای متن هست همش باید بره داخل زیر مجموعه قفل متن").
+//
+// Grouping them is not only tidiness: an admin looking for "stop Cyrillic
+// spam" scans 53 buttons today, most of which are media types they will
+// never touch.
+var textLockToggles = []panelToggle{{"hashtag", "cmd.panel_toggle_hashtag",
+	func(s groupsettings.Settings) bool { return s.MaxHashtagsAllowed != nil && *s.MaxHashtagsAllowed == 0 },
+	func(s *groupsettings.Settings, v bool) {
+		if v {
+			zero := 0
+			s.MaxHashtagsAllowed = &zero
+		} else {
+			s.MaxHashtagsAllowed = nil
+		}
+	}},
+	{"link", "cmd.panel_toggle_link",
+		func(s groupsettings.Settings) bool { return s.MaxLinksAllowed != nil && *s.MaxLinksAllowed == 0 },
+		func(s *groupsettings.Settings, v bool) {
+			if v {
+				zero := 0
+				s.MaxLinksAllowed = &zero
+			} else {
+				s.MaxLinksAllowed = nil
+			}
+		}},
+
+	// 2026-07-28 lock expansion (Rose §4.2 / DigiAnti's 34-item lock list) —
+	// structural (dispatcher-enforced) locks.
 	{"cyrillic", "cmd.panel_toggle_cyrillic",
 		func(s groupsettings.Settings) bool { return s.BlockCyrillic },
 		func(s *groupsettings.Settings, v bool) { s.BlockCyrillic = v }},
@@ -218,6 +385,93 @@ var lockToggles = []panelToggle{
 	{"mention", "cmd.panel_toggle_mention",
 		func(s groupsettings.Settings) bool { return s.BlockMention },
 		func(s *groupsettings.Settings, v bool) { s.BlockMention = v }},
+	// profanity (plan 089 Phase 0): BlockProfanity is *bool (nil = enabled,
+	// see that field's own doc comment), so Get resolves through
+	// ProfanityEnabled() rather than reading the pointer directly, and Set
+	// always writes an explicit pointer so a deliberate admin toggle is
+	// never confused with "unset."
+	{"profanity", "cmd.panel_toggle_profanity",
+		func(s groupsettings.Settings) bool { return s.ProfanityEnabled() },
+		func(s *groupsettings.Settings, v bool) { s.BlockProfanity = &v }},
+
+	// Plan 089 Phase 1 (DigiAnti lock-parity batch) — structural locks,
+	// same shape as the dice/venue/game block above.
+	{"plain_text", "cmd.panel_toggle_plain_text",
+		func(s groupsettings.Settings) bool { return s.BlockPlainText },
+		func(s *groupsettings.Settings, v bool) { s.BlockPlainText = v }},
+	{"numbers", "cmd.panel_toggle_numbers",
+		func(s groupsettings.Settings) bool { return s.BlockNumbers },
+		func(s *groupsettings.Settings, v bool) { s.BlockNumbers = v }},
+	{"code", "cmd.panel_toggle_code",
+		func(s groupsettings.Settings) bool { return s.BlockCode },
+		func(s *groupsettings.Settings, v bool) { s.BlockCode = v }},
+	{"bold", "cmd.panel_toggle_bold",
+		func(s groupsettings.Settings) bool { return s.BlockBold },
+		func(s *groupsettings.Settings, v bool) { s.BlockBold = v }},
+	{"italic", "cmd.panel_toggle_italic",
+		func(s groupsettings.Settings) bool { return s.BlockItalic },
+		func(s *groupsettings.Settings, v bool) { s.BlockItalic = v }}}
+
+// serviceLockToggles are Telegram's own service notifications — "X joined",
+// "Y pinned a message", video-chat and community events. They live behind
+// the «سرویس تلگرام» entry, which opens this list instead of toggling
+// anything itself (2026-08-22 user request): "سرویس تلگرام" is a category,
+// and pressing a category should ask which of its members you mean.
+//
+// None of these carries an action mode — see lockmode.go: a notification
+// Telegram generated has no sender to warn, mute or ban.
+var serviceLockToggles = []panelToggle{{"tgservice", "cmd.panel_toggle_tgservice",
+	func(s groupsettings.Settings) bool { return s.BlockTelegramService },
+	func(s *groupsettings.Settings, v bool) { s.BlockTelegramService = v }},
+	{"join_via_link", "cmd.panel_toggle_join_via_link",
+		func(s groupsettings.Settings) bool { return s.BlockJoinViaLink },
+		func(s *groupsettings.Settings, v bool) { s.BlockJoinViaLink = v }},
+	{"member_added", "cmd.panel_toggle_member_added",
+		func(s groupsettings.Settings) bool { return s.BlockMemberAdded },
+		func(s *groupsettings.Settings, v bool) { s.BlockMemberAdded = v }},
+	{"video_chat", "cmd.panel_toggle_video_chat",
+		func(s groupsettings.Settings) bool { return s.BlockVideoChat },
+		func(s *groupsettings.Settings, v bool) { s.BlockVideoChat = v }},
+	{"community", "cmd.panel_toggle_community",
+		func(s groupsettings.Settings) bool { return s.BlockCommunity },
+		func(s *groupsettings.Settings, v bool) { s.BlockCommunity = v }},
+	{"pin", "cmd.panel_toggle_pin",
+		func(s groupsettings.Settings) bool { return s.BlockPin },
+		func(s *groupsettings.Settings, v bool) { s.BlockPin = v }},
+	// tabchi (قفل تبچی, 2026-08-18): unlike every other entry here this
+	// one gates an action against a PERSON rather than a message type —
+	// see groupsettings.Settings.BlockTabchi and
+	// db/migrations/024_tabchi.sql.
+}
+
+// ownerToggles are fleet-level capabilities that belong to the bot's owner,
+// not to a group's admins (2026-08-22 user request: "گروه تله تبچی برای
+// پنل ادمین اصلی هست", "اشتراک گذاری امن ... برای پنل اصلی هست").
+//
+// A honeypot group and cross-group pattern sharing both act across every
+// group the bot serves, so letting one group's admin flip them would let
+// them change how the bot behaves in groups they have nothing to do with.
+// They render in /superpanel; see superToggles.
+var ownerToggles = []panelToggle{{"tabchi", "cmd.panel_toggle_tabchi",
+	func(s groupsettings.Settings) bool { return s.BlockTabchi },
+	func(s *groupsettings.Settings, v bool) { s.BlockTabchi = v }},
+	// share_patterns is prog.md §32.8's mandatory opt-in for the Global
+	// Pattern Library. Not a lock at all — it grants nothing over this
+	// group's members, it only lets anonymized ad-domain patterns this
+	// group already acted on contribute to the shared library. Listed
+	// here because /panel's lock section is where every per-group boolean
+	// already lives.
+	{"share_patterns", "cmd.panel_toggle_share_patterns",
+		func(s groupsettings.Settings) bool { return s.ShareGlobalPatterns },
+		func(s *groupsettings.Settings, v bool) { s.ShareGlobalPatterns = v }},
+	// honeypot marks the whole group as bait — see Settings.TabchiHoneypot.
+	// Never enable on a real group: every member who joins it gets Tabchi
+	// evidence recorded against them.
+	{"honeypot", "cmd.panel_toggle_honeypot",
+		func(s groupsettings.Settings) bool { return s.TabchiHoneypot },
+		func(s *groupsettings.Settings, v bool) { s.TabchiHoneypot = v }},
+	// 2026-08-18 — DigiAnti's split of "قفل سرویس" (see BlockJoinViaLink/
+	// BlockMemberAdded/BlockVideoChat's own doc comments in groupsettings).
 }
 
 // advToggles backs /panel's "تنظیمات پیشرفته" (Advanced settings) submenu —
@@ -272,6 +526,21 @@ func findToggle(key string) (toggle *panelToggle, section []panelToggle, headerK
 	for i := range lockToggles {
 		if lockToggles[i].Key == key {
 			return &lockToggles[i], lockToggles, "cmd.panel_title_locks"
+		}
+	}
+	for i := range textLockToggles {
+		if textLockToggles[i].Key == key {
+			return &textLockToggles[i], textLockToggles, "cmd.panel_title_text_locks"
+		}
+	}
+	for i := range serviceLockToggles {
+		if serviceLockToggles[i].Key == key {
+			return &serviceLockToggles[i], serviceLockToggles, "cmd.panel_title_service_locks"
+		}
+	}
+	for i := range ownerToggles {
+		if ownerToggles[i].Key == key {
+			return &ownerToggles[i], ownerToggles, "cmd.superpanel_group_title"
 		}
 	}
 	for i := range advToggles {
@@ -381,7 +650,51 @@ func marshalKeyboard(rows [][]inlineButton) string {
 // are shown on their buttons so admins see there's something to check
 // without opening it — same stats-before-drilldown reasoning as 3G's
 // لیست‌ها.
-func renderHome(lang locale.Lang, pendingReviewCount, recommendationCount int64, showSettingsUIPilot bool) (text, replyMarkup string) {
+// routeAllowed reports whether a menu route's owning feature is switched
+// on. A nil filter (unit tests, or a Handler built without the feature
+// store) allows everything, matching features.Store's own fail-open rule.
+type routeFilter func(route string) bool
+
+// visibleToggles drops toggles whose owning feature is switched off, so a
+// disabled capability's controls vanish from /panel entirely rather than
+// sitting there configurable-but-inert. Returns the input untouched when
+// no feature store is wired (unit tests), and re-slices rather than
+// mutating the package-level lockToggles/advToggles.
+func (h *Handler) visibleToggles(ctx context.Context, toggles []panelToggle) []panelToggle {
+	if h.features == nil {
+		return toggles
+	}
+	out := make([]panelToggle, 0, len(toggles))
+	for _, t := range toggles {
+		if h.features.ToggleEnabled(ctx, t.Key) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// sectionToggles is what the panel actually renders: the feature-visible
+// toggles for this group, ordered by how often that group presses them.
+// Every render path goes through here so the order can never differ between
+// the page an admin is looking at and the page a toggle press re-renders.
+func (h *Handler) sectionToggles(ctx context.Context, groupID int64, toggles []panelToggle) []panelToggle {
+	return h.orderedToggles(ctx, groupID, h.visibleToggles(ctx, toggles))
+}
+
+// routeFilter builds the menu filter for this Handler's feature switches.
+// Returns nil when no feature store is wired, which renderHome reads as
+// "allow everything".
+func (h *Handler) routeFilter(ctx context.Context) routeFilter {
+	if h.features == nil {
+		return nil
+	}
+	return func(route string) bool { return h.features.RouteEnabled(ctx, route) }
+}
+
+func renderHome(lang locale.Lang, pendingReviewCount, recommendationCount int64, showSettingsUIPilot bool, allow routeFilter) (text, replyMarkup string) {
+	if allow == nil {
+		allow = func(string) bool { return true }
+	}
 	rows := [][]inlineButton{
 		{
 			{Text: locale.TPlain(lang, "cmd.panel_menu_locks"), CallbackData: panelRouteLocks},
@@ -391,10 +704,18 @@ func renderHome(lang locale.Lang, pendingReviewCount, recommendationCount int64,
 			{Text: locale.TPlain(lang, "cmd.panel_menu_lists"), CallbackData: panelRouteLists},
 			{Text: locale.TPlain(lang, "cmd.panel_menu_help"), CallbackData: panelRouteHelp},
 		},
-		{{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.panel_menu_review_queue"), pendingReviewCount), CallbackData: panelRouteReviewQueue}},
-		{{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.panel_menu_recommendations"), recommendationCount), CallbackData: panelRouteRecommendations}},
-		{{Text: locale.TPlain(lang, "cmd.panel_menu_lifetime"), CallbackData: panelRouteLifetime}},
 	}
+	// A switched-off feature's menu entry is not rendered at all, rather
+	// than rendered and failing when pressed — the user's own requirement
+	// ("داخل منو هم نیست"), and the same treatment the settings-UI pilot
+	// below already had.
+	if allow(panelRouteReviewQueue) {
+		rows = append(rows, []inlineButton{{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.panel_menu_review_queue"), pendingReviewCount), CallbackData: panelRouteReviewQueue}})
+	}
+	if allow(panelRouteRecommendations) {
+		rows = append(rows, []inlineButton{{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.panel_menu_recommendations"), recommendationCount), CallbackData: panelRouteRecommendations}})
+	}
+	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_menu_lifetime"), CallbackData: panelRouteLifetime}})
 	// Plan 020 Phase A pilot (settingsuipanel.go) — SETTINGSUI_PILOT_ENABLED
 	// gated: not rendered at all when off, not just non-functional if
 	// pressed.
@@ -414,7 +735,7 @@ func renderToggleSection(lang locale.Lang, settings groupsettings.Settings, head
 	for _, t := range toggles {
 		on := t.Get(settings)
 		rows = append(rows, []inlineButton{{
-			Text:              locale.TPlain(lang, t.LabelKey),
+			Text:              t.Label(lang),
 			CallbackData:      panelTogglePrefix + t.Key,
 			Style:             toggleButtonStyle(on),
 			IconCustomEmojiID: toggleIconCustomEmojiID(on),
@@ -427,7 +748,13 @@ func renderToggleSection(lang locale.Lang, settings groupsettings.Settings, head
 // Panel pages keep Telegram keyboards compact on phones. The unpaged helper
 // above remains useful for contract tests and callers that need the complete
 // section; the live panel uses these bounded pages.
-const panelTogglePageSize = 9
+//
+// 2026-08-22: twelve ROWS per page, at two toggles per row — the request was
+// "پنل ۱۲ ردیف باشه", counted in rows as they appear on screen, not in
+// buttons.
+const panelToggleRowsPerPage = 12
+const panelToggleButtonsPerRow = 2
+const panelTogglePageSize = panelToggleRowsPerPage * panelToggleButtonsPerRow
 
 func panelTogglePage(key string) int {
 	for i, t := range lockToggles {
@@ -444,23 +771,59 @@ func panelTogglePage(key string) int {
 }
 
 func panelPageRoute(section string, page int) string {
-	if section == "locks" {
-		switch page {
-		case 1:
-			return panelRouteLocksPage2
-		case 2:
-			return panelRouteLocksPage3
-		default:
+	if page <= 0 {
+		// Page 0 keeps its original route so the section's own menu entry
+		// and every existing deep link still resolve.
+		if section == "locks" {
 			return panelRouteLocks
 		}
+		return panelRouteAdv
 	}
-	if page == 1 {
-		return panelRouteAdvPage2
-	}
-	return panelRouteAdv
+	return fmt.Sprintf("%s%s:%d", panelPagePrefix, section, page)
 }
 
-func renderToggleSectionPage(lang locale.Lang, settings groupsettings.Settings, headerKey string, toggles []panelToggle, section string, page int) (text, replyMarkup string) {
+// parsePanelPageRoute reads "pnl:pg:<section>:<page>".
+func parsePanelPageRoute(data string) (section string, page int, ok bool) {
+	rest := strings.TrimPrefix(data, panelPagePrefix)
+	i := strings.LastIndex(rest, ":")
+	if i < 0 {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(rest[i+1:])
+	if err != nil || n < 0 {
+		return "", 0, false
+	}
+	return rest[:i], n, true
+}
+
+func panelHelpLocksPageRoute(page int) string {
+	switch page {
+	case 1:
+		return panelRouteHelpLocksPage2
+	case 2:
+		return panelRouteHelpLocksPage3
+	case 3:
+		return panelRouteHelpLocksPage4
+	default:
+		return panelRouteHelpLocks
+	}
+}
+
+// renderToggleSectionPage renders one page of a toggle section.
+//
+// expandedKey, when it names a lock on this page, inserts that lock's
+// action row (پاک کردن / اخطار / سکوت / مسدود) directly underneath the
+// lock's own button — 2026-08-22 user correction: turning a lock on must
+// open a new line in place, not navigate away to a separate screen.
+func renderToggleSectionPage(lang locale.Lang, settings groupsettings.Settings, headerKey string, toggles []panelToggle, section string, page int, expandedKey string) (text, replyMarkup string) {
+	return renderToggleSectionPageWith(lang, settings, headerKey, toggles, section, page, expandedKey, "", nil)
+}
+
+// renderToggleSectionPageWith is the full form. backRoute overrides where
+// Back leads (a sub-section returns to its parent, not to the home menu),
+// and extraRows are appended under the toggles — used by the locks page for
+// its «قفل متن» / «سرویس تلگرام» category entries.
+func renderToggleSectionPageWith(lang locale.Lang, settings groupsettings.Settings, headerKey string, toggles []panelToggle, section string, page int, expandedKey, backRoute string, extraRows [][]inlineButton) (text, replyMarkup string) {
 	if page < 0 {
 		page = 0
 	}
@@ -473,22 +836,39 @@ func renderToggleSectionPage(lang locale.Lang, settings groupsettings.Settings, 
 	if end > len(toggles) {
 		end = len(toggles)
 	}
-	rows := make([][]inlineButton, 0, (end-start+1)/2+2)
+	rows := make([][]inlineButton, 0, (end-start+1)/2+3)
 	for i := start; i < end; i += 2 {
 		row := make([]inlineButton, 0, 2)
+		expandHere := false
 		for j := i; j < i+2 && j < end; j++ {
 			t := toggles[j]
 			on := t.Get(settings)
 			row = append(row, inlineButton{
-				Text:              locale.TPlain(lang, t.LabelKey),
+				Text:              t.Label(lang),
 				CallbackData:      panelTogglePrefix + t.Key,
 				Style:             toggleButtonStyle(on),
 				IconCustomEmojiID: toggleIconCustomEmojiID(on),
 			})
+			if expandedKey != "" && t.Key == expandedKey && lockSupportsMode(t.Key) {
+				expandHere = true
+			}
 		}
 		rows = append(rows, row)
+		if expandHere {
+			rows = append(rows, lockModeRow(lang, settings, expandedKey))
+		}
 	}
-	back := inlineButton{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHome, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}
+	// The lock reference used to hang off every locks page. It is
+	// documentation, not a setting, so it now lives in راهنما where the
+	// rest of the documentation is (2026-08-22 user request) — see
+	// help.go's locks topic.
+	rows = append(rows, extraRows...)
+
+	backTo := panelRouteHome
+	if backRoute != "" {
+		backTo = backRoute
+	}
+	back := inlineButton{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: backTo, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}
 	if pageCount > 1 {
 		navigation := make([]inlineButton, 0, 2)
 		if page > 0 {
@@ -544,6 +924,127 @@ func renderHelpHome(lang locale.Lang) (text, replyMarkup string) {
 func renderHelpPage(lang locale.Lang, bodyKey string) (text, replyMarkup string) {
 	rows := [][]inlineButton{{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHelp, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}}}
 	return locale.T(lang, bodyKey), marshalKeyboard(rows)
+}
+
+func panelHelpCategoryRoute(category string) string {
+	switch category {
+	case "adv":
+		return panelRouteHelpAdvanced
+	case "mod":
+		return panelRouteHelpMod
+	case "notes":
+		return panelRouteHelpNotes
+	case "exempt":
+		return panelRouteHelpExempt
+	case "joingate":
+		return panelRouteHelpJoinGate
+	case "setup":
+		return panelRouteHelpSetup
+	case "fun":
+		return panelRouteHelpFun
+	default:
+		return panelRouteHelp
+	}
+}
+
+func renderHelpTopicIndex(lang locale.Lang, category, introKey string) (text, replyMarkup string) {
+	topics := panelHelpTopics[category]
+	rows := make([][]inlineButton, 0, (len(topics)+1)/2+1)
+	for i := 0; i < len(topics); i += 2 {
+		row := make([]inlineButton, 0, 2)
+		for j := i; j < i+2 && j < len(topics); j++ {
+			topic := topics[j]
+			row = append(row, inlineButton{
+				Text:         locale.TPlain(lang, topic.LabelKey),
+				CallbackData: panelHelpTopicPrefix + category + ":" + topic.Key,
+			})
+		}
+		rows = append(rows, row)
+	}
+	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHelp, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}})
+	return locale.T(lang, introKey), marshalKeyboard(rows)
+}
+
+func renderHelpTopicDetail(lang locale.Lang, route string) (text, replyMarkup string, ok bool) {
+	parts := strings.SplitN(route, ":", 2)
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	category, key := parts[0], parts[1]
+	for _, topic := range panelHelpTopics[category] {
+		if topic.Key != key {
+			continue
+		}
+		rows := [][]inlineButton{{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelHelpCategoryRoute(category), Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}}}
+		return locale.T(lang, topic.BodyKey), marshalKeyboard(rows), true
+	}
+	return "", "", false
+}
+
+// renderLockHelpIndex presents every real lock as an inline ("glass")
+// button. Unlike the Locks settings page these buttons never mutate state;
+// they drill into a precise explanation, so an accidental help tap cannot
+// change moderation policy.
+func renderLockHelpIndex(lang locale.Lang, page int) (text, replyMarkup string) {
+	pageCount := (len(lockToggles) + panelTogglePageSize - 1) / panelTogglePageSize
+	if page < 0 {
+		page = 0
+	}
+	if page >= pageCount {
+		page = pageCount - 1
+	}
+	start := page * panelTogglePageSize
+	end := start + panelTogglePageSize
+	if end > len(lockToggles) {
+		end = len(lockToggles)
+	}
+	rows := make([][]inlineButton, 0, (end-start+1)/2+2)
+	for i := start; i < end; i += 2 {
+		row := make([]inlineButton, 0, 2)
+		for j := i; j < i+2 && j < end; j++ {
+			t := lockToggles[j]
+			row = append(row, inlineButton{Text: t.Label(lang), CallbackData: panelHelpLockPrefix + t.Key})
+		}
+		rows = append(rows, row)
+	}
+	nav := make([]inlineButton, 0, 2)
+	if page > 0 {
+		nav = append(nav, inlineButton{Text: locale.TPlain(lang, "cmd.panel_previous_page"), CallbackData: panelHelpLocksPageRoute(page - 1), Style: navButtonStyle("prev_page"), IconCustomEmojiID: navButtonIconCustomEmojiID("prev_page")})
+	}
+	if page+1 < pageCount {
+		nav = append(nav, inlineButton{Text: locale.TPlain(lang, "cmd.panel_next_page"), CallbackData: panelHelpLocksPageRoute(page + 1), Style: navButtonStyle("next_page"), IconCustomEmojiID: navButtonIconCustomEmojiID("next_page")})
+	}
+	if len(nav) > 0 {
+		rows = append(rows, nav)
+	}
+	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHelp, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}})
+	body := fmt.Sprintf("%s\n\n%s", locale.T(lang, "cmd.help_locks_index"), fmt.Sprintf(locale.T(lang, "cmd.panel_page_label"), page+1, pageCount))
+	return body, marshalKeyboard(rows)
+}
+
+func findLockToggle(key string) *panelToggle {
+	for i := range lockToggles {
+		if lockToggles[i].Key == key {
+			return &lockToggles[i]
+		}
+	}
+	return nil
+}
+
+func renderLockHelpDetail(lang locale.Lang, key string) (text, replyMarkup string, ok bool) {
+	toggle := findLockToggle(key)
+	if toggle == nil {
+		return "", "", false
+	}
+	label := toggle.Label(lang)
+	description := locale.TPlain(lang, "cmd.help_lock_"+key)
+	permission := locale.TPlain(lang, "cmd.help_lock_permission_delete")
+	if key == "botjoin" || key == "botadder" || key == "tabchi" {
+		permission = locale.TPlain(lang, "cmd.help_lock_permission_restrict")
+	}
+	text = locale.T(lang, "cmd.help_lock_detail", label, description, label, label, permission)
+	rows := [][]inlineButton{{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelHelpLocksPageRoute(panelTogglePage(key)), Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}}}
+	return text, marshalKeyboard(rows), true
 }
 
 // adminStatusLabel renders a getChatAdministrators status ("creator"/
@@ -604,7 +1105,7 @@ func (h *Handler) renderListsAdmins(ctx context.Context, lang locale.Lang, group
 			if name == "" {
 				continue
 			}
-			lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.panel_admin_line"), name, adminStatusLabel(lang, a.Status)))
+			lines = append(lines, locale.TSafeHTML(lang, "cmd.panel_admin_line", name, adminStatusLabel(lang, a.Status)))
 		}
 	}
 	body := locale.T(lang, "cmd.panel_lists_empty")
@@ -637,7 +1138,7 @@ func (h *Handler) renderListsExempt(ctx context.Context, lang locale.Lang, group
 			if reason == "" {
 				reason = locale.T(lang, "cmd.no_title")
 			}
-			lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.panel_admin_line"), name, reason))
+			lines = append(lines, locale.TSafeHTML(lang, "cmd.panel_admin_line", name, reason))
 		}
 	}
 	body := locale.T(lang, "cmd.panel_lists_empty")
@@ -661,8 +1162,8 @@ func (h *Handler) handlePanelCommand(ctx context.Context, event models.CommandEv
 		pendingReview, _ = h.pg.CountPendingReviewQueue(ctx, event.ChatID)
 		recommendations, _ = h.pg.CountRuleRecommendations(ctx, event.ChatID, recommendationMinSamples, recommendationMinDismissalRate)
 	}
-	text, markup := renderHome(locale.Lang(snap.Settings.Language), pendingReview, recommendations, h.settingsUIPilotEnabled)
-	send := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup}
+	text, markup := renderHome(locale.Lang(snap.Settings.Language), pendingReview, recommendations, h.settingsUIPilotEnabled, h.routeFilter(ctx))
+	send := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup, InteractivePanel: true}
 	h.publishBestEffort(ctx, send.ActionSubject(), send)
 
 	cleanup := models.ActionRequest{
@@ -703,6 +1204,10 @@ func (h *Handler) handlePanelMsg(ctx context.Context, msg jetstream.Msg) {
 		h.handlePanelCallbackPV(ctx, event)
 	case strings.HasPrefix(event.Data, superPanelCallbackPrefix):
 		h.handleSuperPanelCallback(ctx, event)
+	case strings.HasPrefix(event.Data, helpCallbackPrefix):
+		h.handleHelpCallback(ctx, event)
+	case strings.HasPrefix(event.Data, langCallbackPrefix):
+		h.handleLanguageCallback(ctx, event)
 	default:
 		h.handlePanelCallback(ctx, event)
 	}
@@ -778,7 +1283,7 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 			pendingReview, _ = h.pg.CountPendingReviewQueue(ctx, targetGroupID)
 			recommendations, _ = h.pg.CountRuleRecommendations(ctx, targetGroupID, recommendationMinSamples, recommendationMinDismissalRate)
 		}
-		text, markup = renderHome(lang, pendingReview, recommendations, h.settingsUIPilotEnabled)
+		text, markup = renderHome(lang, pendingReview, recommendations, h.settingsUIPilotEnabled, h.routeFilter(ctx))
 
 	case h.settingsUIPilotEnabled && data == "set:home":
 		text, markup = renderSettingsUIPilotHome(lang, 0)
@@ -796,6 +1301,10 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 	case data == panelRouteRecommendations:
 		text, markup = h.renderRecommendations(ctx, lang, targetGroupID)
 
+	case strings.HasPrefix(data, panelLearnApplyPrefix):
+		text, markup, toast = h.resolveLearningRecommendation(ctx, lang, targetGroupID, actorID, strings.TrimPrefix(data, panelLearnApplyPrefix), true)
+	case strings.HasPrefix(data, panelLearnDismissPrefix):
+		text, markup, toast = h.resolveLearningRecommendation(ctx, lang, targetGroupID, actorID, strings.TrimPrefix(data, panelLearnDismissPrefix), false)
 	case strings.HasPrefix(data, panelRecApplyPrefix):
 		text, markup = h.applyRecommendation(ctx, lang, targetGroupID, strings.TrimPrefix(data, panelRecApplyPrefix))
 
@@ -811,56 +1320,123 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 	case strings.HasPrefix(data, panelReviewDismissPrefix):
 		text, markup = h.resolveReviewQueueEntry(ctx, lang, targetGroupID, actorID, strings.TrimPrefix(data, panelReviewDismissPrefix), false)
 
+	case strings.HasPrefix(data, panelPagePrefix):
+		section, page, valid := parsePanelPageRoute(data)
+		if !valid {
+			handled = false
+			return
+		}
+		switch section {
+		case "locks":
+			text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_locks", h.sectionToggles(ctx, targetGroupID, lockToggles), "locks", page, "")
+		case "advanced":
+			text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_advanced", h.sectionToggles(ctx, targetGroupID, advToggles), "advanced", page, "")
+		case "textlocks":
+			text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_text_locks",
+				h.sectionToggles(ctx, targetGroupID, textLockToggles), "textlocks", page, "", panelRouteLocks, nil)
+		case "servicelocks":
+			text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_service_locks",
+				h.sectionToggles(ctx, targetGroupID, serviceLockToggles), "servicelocks", page, "", panelRouteLocks, nil)
+		default:
+			handled = false
+		}
+
 	case data == panelRouteLocks:
-		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_locks", lockToggles, "locks", 0)
+		text, markup = h.renderLocksPage(ctx, lang, targetGroupID, settings, 0, "")
+
+	case data == panelRouteTextLocks:
+		text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_text_locks",
+			h.sectionToggles(ctx, targetGroupID, textLockToggles), "textlocks", 0, "", panelRouteLocks, nil)
+
+	case data == panelRouteServiceLocks:
+		text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_service_locks",
+			h.sectionToggles(ctx, targetGroupID, serviceLockToggles), "servicelocks", 0, "", panelRouteLocks, nil)
 
 	case data == panelRouteLocksPage2:
-		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_locks", lockToggles, "locks", 1)
+		text, markup = h.renderLocksPage(ctx, lang, targetGroupID, settings, 1, "")
 
 	case data == panelRouteLocksPage3:
-		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_locks", lockToggles, "locks", 2)
+		text, markup = h.renderLocksPage(ctx, lang, targetGroupID, settings, 2, "")
+
+	case data == panelRouteLocksPage4:
+		text, markup = h.renderLocksPage(ctx, lang, targetGroupID, settings, 3, "")
 
 	case data == panelRouteAdv:
-		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_advanced", advToggles, "advanced", 0)
+		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_advanced", h.sectionToggles(ctx, targetGroupID, advToggles), "advanced", 0, "")
 
 	case data == panelRouteAdvPage2:
-		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_advanced", advToggles, "advanced", 1)
+		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_advanced", h.sectionToggles(ctx, targetGroupID, advToggles), "advanced", 1, "")
 
 	case data == panelRouteHelp:
 		text, markup = renderHelpHome(lang)
 
 	case data == panelRouteHelpLocks:
-		text, markup = renderHelpPage(lang, "cmd.help_locks_text")
+		text, markup = renderLockHelpIndex(lang, 0)
+
+	case data == panelRouteHelpLocksPage2:
+		text, markup = renderLockHelpIndex(lang, 1)
+
+	case data == panelRouteHelpLocksPage3:
+		text, markup = renderLockHelpIndex(lang, 2)
+
+	case data == panelRouteHelpLocksPage4:
+		text, markup = renderLockHelpIndex(lang, 3)
+
+	case strings.HasPrefix(data, panelHelpLockPrefix):
+		var ok bool
+		text, markup, ok = renderLockHelpDetail(lang, strings.TrimPrefix(data, panelHelpLockPrefix))
+		if !ok {
+			handled = false
+			return
+		}
+
+	case strings.HasPrefix(data, panelHelpTopicPrefix):
+		var ok bool
+		text, markup, ok = renderHelpTopicDetail(lang, strings.TrimPrefix(data, panelHelpTopicPrefix))
+		if !ok {
+			handled = false
+			return
+		}
 
 	case data == panelRouteHelpAdvanced:
-		text, markup = renderHelpPage(lang, "cmd.help_adv_text")
+		text, markup = renderHelpTopicIndex(lang, "adv", "cmd.help_adv_text")
 
 	case data == panelRouteHelpMod:
-		text, markup = renderHelpPage(lang, "cmd.help_mod_text")
+		text, markup = renderHelpTopicIndex(lang, "mod", "cmd.help_mod_text")
 
 	case data == panelRouteHelpNotes:
-		text, markup = renderHelpPage(lang, "cmd.help_notes_text")
+		text, markup = renderHelpTopicIndex(lang, "notes", "cmd.help_notes_text")
 
 	case data == panelRouteHelpExempt:
-		text, markup = renderHelpPage(lang, "cmd.help_exempt_text")
+		text, markup = renderHelpTopicIndex(lang, "exempt", "cmd.help_exempt_text")
 
 	case data == panelRouteHelpJoinGate:
-		text, markup = renderHelpPage(lang, "cmd.help_joingate_text")
+		text, markup = renderHelpTopicIndex(lang, "joingate", "cmd.help_joingate_text")
 
 	case data == panelRouteHelpSetup:
-		text, markup = renderHelpPage(lang, "cmd.help_setup_text")
+		text, markup = renderHelpTopicIndex(lang, "setup", "cmd.help_setup_text")
 
 	case data == panelRouteHelpFun:
-		text, markup = renderHelpPage(lang, "cmd.help_fun_text")
+		text, markup = renderHelpTopicIndex(lang, "fun", "cmd.help_fun_text")
+
+	case strings.HasPrefix(data, "pnl:lists:"):
+		if t, m, ok := h.renderListRoute(ctx, lang, targetGroupID, data); ok {
+			text, markup = t, m
+		} else {
+			handled = false
+		}
 
 	case data == panelRouteLists:
-		text, markup = h.renderListsHome(ctx, lang, targetGroupID)
+		text, markup = renderListsMenu(lang)
 
 	case data == panelRouteListsAdmins:
 		text, markup = h.renderListsAdmins(ctx, lang, targetGroupID)
 
 	case data == panelRouteListsExempt:
 		text, markup = h.renderListsExempt(ctx, lang, targetGroupID)
+
+	case strings.HasPrefix(data, panelLockModePrefix):
+		return h.handleLockModeRoute(ctx, lang, targetGroupID, actorID, data)
 
 	case strings.HasPrefix(data, panelTogglePrefix):
 		key := strings.TrimPrefix(data, panelTogglePrefix)
@@ -871,6 +1447,23 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 		}
 
 		newVal := !toggle.Get(settings)
+		if newVal && toggleRequiresDelete(toggle.Key) && h.bots != nil {
+			candidates, candidateErr := h.bots.CandidateActionBots(ctx, targetGroupID, botregistry.CapDelete)
+			if candidateErr != nil {
+				h.log.Error("panel: delete capability check failed", logger.Error(candidateErr), logger.Int64("group_id", targetGroupID))
+				toast = locale.TPlain(lang, "cmd.panel_error")
+				return
+			}
+			if len(candidates) == 0 {
+				label := toggle.Label(lang)
+				sectionName, backRoute := sectionRouting(headerKey)
+				ordered := h.sectionToggles(ctx, targetGroupID, section)
+				text, markup = h.renderSectionAfterChange(ctx, lang, targetGroupID, settings,
+					headerKey, ordered, sectionName, backRoute, toggleSectionPageOf(ordered, toggle.Key), "")
+				toast = locale.TPlain(lang, "cmd.lock_disabled_no_delete_permission", label)
+				return
+			}
+		}
 		after, err := h.settings.UpdateSettings(ctx, targetGroupID, func(s *groupsettings.Settings) {
 			toggle.Set(s, newVal)
 		})
@@ -888,12 +1481,23 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 			Metadata: map[string]any{"field": toggle.Key, "value": newVal, "version": after.Version},
 		})
 
-		sectionName := "advanced"
-		if headerKey == "cmd.panel_title_locks" {
-			sectionName = "locks"
+		sectionName, backRoute := sectionRouting(headerKey)
+		// Turning a mode-capable lock ON opens its action row right below
+		// it, in the same list. Turning one OFF collapses the row again,
+		// since there is nothing left to configure.
+		expanded := ""
+		if newVal && lockSupportsMode(toggle.Key) {
+			expanded = toggle.Key
 		}
-		text, markup = renderToggleSectionPage(lang, after.Settings, headerKey, section, sectionName, panelTogglePage(toggle.Key))
+		ordered := h.sectionToggles(ctx, targetGroupID, section)
+		text, markup = h.renderSectionAfterChange(ctx, lang, targetGroupID, after.Settings,
+			headerKey, ordered, sectionName, backRoute, toggleSectionPageOf(ordered, toggle.Key), expanded)
 		toast = locale.TPlain(lang, "cmd.panel_updated")
+
+		// Recorded last, on purpose — see recordTogglePress. The page above
+		// was built from the ordering as it stood before this press, so
+		// nothing moves while the admin is looking at it.
+		h.recordTogglePress(ctx, targetGroupID, toggle.Key)
 
 	default:
 		handled = false
@@ -926,10 +1530,9 @@ func panelCloseAction(event models.PanelCallbackEvent) models.ActionRequest {
 }
 
 // panelIdleTimeout is how long an open panel message (/panel, /panel PV,
-// /superpanel) may go untouched before it auto-closes with
-// cmd.panel_idle_closed — see publishPanelEdit/schedulePanelTimeout and
-// action-worker's handlePanelTimeoutTask.
-const panelIdleTimeout = 2 * time.Minute
+// /superpanel) may go untouched before action-worker deletes it. Every
+// interaction refreshes this sliding deadline.
+const panelIdleTimeout = time.Duration(models.DefaultPanelIdleSeconds) * time.Second
 
 // publishPanelEdit is the one place every panel surface publishes an
 // in-place edit, so schedulePanelTimeout's refresh can never be forgotten
@@ -974,7 +1577,7 @@ func (h *Handler) schedulePanelTimeout(ctx context.Context, event models.PanelCa
 	}
 	task := models.PanelTimeoutTask{
 		ChatID: event.ChatID, MessageID: event.MessageID, BotID: event.BotID,
-		Text: locale.T(lang, "cmd.panel_idle_closed"),
+		Text: locale.T(lang, "cmd.panel_idle_closed"), // retained for wire compatibility; timeout now deletes
 	}
 	if err := h.sched.Schedule(ctx, models.TaskTypePanelTimeout, task, time.Now().Add(panelIdleTimeout)); err != nil {
 		h.log.Warn("panel: failed to schedule idle timeout", logger.Error(err))

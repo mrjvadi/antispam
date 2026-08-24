@@ -90,6 +90,7 @@ func (w *Worker) handleChatStatusSweepTask(ctx context.Context, _ []byte) error 
 			SlowModeDelay:                info.SlowModeDelay,
 			HasAggressiveAntiSpamEnabled: info.HasAggressiveAntiSpamEnabled,
 			UnrestrictBoostCount:         info.UnrestrictBoostCount,
+			Permissions:                  info.Permissions,
 			UpdatedAt:                    time.Now().Unix(),
 		}
 	}); err != nil {

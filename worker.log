@@ -1,0 +1,74 @@
+{"time":"2026-08-16T00:44:29.645776718+03:30","level":"INFO","msg":"migration applied","file":"001_initial_schema.sql"}
+{"time":"2026-08-16T00:44:29.659244397+03:30","level":"INFO","msg":"migration applied","file":"002_functions.sql"}
+{"time":"2026-08-16T00:44:29.673590405+03:30","level":"INFO","msg":"migration applied","file":"003_bot_registry.sql"}
+{"time":"2026-08-16T00:44:29.709589837+03:30","level":"INFO","msg":"migration applied","file":"004_move_settings_and_admins_to_mongo.sql"}
+{"time":"2026-08-16T00:44:29.781084789+03:30","level":"INFO","msg":"migration applied","file":"005_bot_registry.sql"}
+{"time":"2026-08-16T00:44:29.785839364+03:30","level":"INFO","msg":"migration applied","file":"006_audit_explainability.sql"}
+{"time":"2026-08-16T00:44:29.80817809+03:30","level":"INFO","msg":"migration applied","file":"007_member_adds.sql"}
+{"time":"2026-08-16T00:44:29.832206747+03:30","level":"INFO","msg":"migration applied","file":"008_invite_links.sql"}
+{"time":"2026-08-16T00:44:29.856857894+03:30","level":"INFO","msg":"migration applied","file":"009_review_queue.sql"}
+{"time":"2026-08-16T00:44:29.87886217+03:30","level":"INFO","msg":"migration applied","file":"010_group_members.sql"}
+{"time":"2026-08-16T00:44:29.905085347+03:30","level":"INFO","msg":"migration applied","file":"011_active_mutes.sql"}
+{"time":"2026-08-16T00:44:29.941367934+03:30","level":"INFO","msg":"migration applied","file":"012_invite_links_id.sql"}
+{"time":"2026-08-16T00:44:29.966312279+03:30","level":"INFO","msg":"migration applied","file":"013_verified_users.sql"}
+{"time":"2026-08-16T00:44:30.053235564+03:30","level":"INFO","msg":"migration applied","file":"014_behavior.sql"}
+{"time":"2026-08-16T00:44:30.135408004+03:30","level":"INFO","msg":"migration applied","file":"015_federation.sql"}
+{"time":"2026-08-16T00:44:30.186621921+03:30","level":"INFO","msg":"migration applied","file":"016_scheduled_posts.sql"}
+{"time":"2026-08-16T00:44:30.286907915+03:30","level":"INFO","msg":"migration applied","file":"017_points_lottery.sql"}
+{"time":"2026-08-16T00:44:30.319757201+03:30","level":"INFO","msg":"migration applied","file":"018_action_executions.sql"}
+{"time":"2026-08-16T00:44:30.370213272+03:30","level":"INFO","msg":"migration applied","file":"019_rule_repository.sql"}
+{"time":"2026-08-16T00:44:30.383220193+03:30","level":"INFO","msg":"migration applied","file":"020_member_adds_update_id.sql"}
+{"time":"2026-08-16T00:44:30.396217969+03:30","level":"INFO","msg":"migration applied","file":"021_timed_actions_v2_columns.sql"}
+{"time":"2026-08-16T00:44:30.419318273+03:30","level":"INFO","msg":"migration applied","file":"022_timed_actions_v2_priority_pool.sql"}
+{"time":"2026-08-16T00:44:30.492864078+03:30","level":"INFO","msg":"migration applied","file":"023_message_lifecycle.sql"}
+{"time":"2026-08-16T00:44:30.918946003+03:30","level":"INFO","msg":"bot registered","bot_id":8806730769}
+{"time":"2026-08-16T00:44:31.179991128+03:30","level":"INFO","msg":"bot registered","bot_id":8865355817}
+{"time":"2026-08-16T00:44:31.180314325+03:30","level":"INFO","msg":"SERVICE not set — starting ALL (dev mode)"}
+{"time":"2026-08-16T00:44:31.180428698+03:30","level":"INFO","msg":"starting","service":"gateway"}
+{"time":"2026-08-16T00:44:31.180468053+03:30","level":"INFO","msg":"starting","service":"dispatcher"}
+{"time":"2026-08-16T00:44:31.18064625+03:30","level":"INFO","msg":"starting","service":"nsfw-model"}
+{"time":"2026-08-16T00:44:31.180714399+03:30","level":"INFO","msg":"starting","service":"message-analyzer"}
+{"time":"2026-08-16T00:44:31.180730761+03:30","level":"INFO","msg":"starting","service":"data-fetcher"}
+{"time":"2026-08-16T00:44:31.180766772+03:30","level":"INFO","msg":"data-fetcher started","symbols":["BTC","ETH","BNB","SOL","XAU"],"jobs":1}
+{"time":"2026-08-16T00:44:31.180760059+03:30","level":"INFO","msg":"starting","service":"events-manager"}
+{"time":"2026-08-16T00:44:31.180798137+03:30","level":"INFO","msg":"starting","service":"utility-market"}
+{"time":"2026-08-16T00:44:31.180801067+03:30","level":"INFO","msg":"starting","service":"group-intelligence"}
+{"time":"2026-08-16T00:44:31.180754727+03:30","level":"INFO","msg":"starting","service":"command-handler"}
+{"time":"2026-08-16T00:44:31.180733246+03:30","level":"INFO","msg":"nsfw-model server starting","addr":":8001"}
+{"time":"2026-08-16T00:44:31.180607943+03:30","level":"INFO","msg":"starting","service":"nsfw-scanner"}
+{"time":"2026-08-16T00:44:31.181093989+03:30","level":"INFO","msg":"starting","service":"sybil-detection"}
+{"time":"2026-08-16T00:44:31.180779729+03:30","level":"INFO","msg":"starting","service":"action-worker"}
+{"time":"2026-08-16T00:44:31.180822383+03:30","level":"INFO","msg":"starting","service":"locale-service"}
+{"time":"2026-08-16T00:44:31.180828543+03:30","level":"INFO","msg":"starting","service":"behavior-analyzer"}
+{"time":"2026-08-16T00:44:31.1911568+03:30","level":"INFO","msg":"nsfw consumer started","subject":"events.user.profile"}
+{"time":"2026-08-16T00:44:31.202248677+03:30","level":"INFO","msg":"utility-market started"}
+{"time":"2026-08-16T00:44:31.202968535+03:30","level":"INFO","msg":"dispatcher started"}
+{"time":"2026-08-16T00:44:31.20391047+03:30","level":"INFO","msg":"behavior-analyzer started"}
+{"time":"2026-08-16T00:44:31.205970151+03:30","level":"INFO","msg":"sybil-detection started","raid_threshold":10,"raid_window":"10s"}
+{"time":"2026-08-16T00:44:31.213957637+03:30","level":"INFO","msg":"message-analyzer started"}
+{"time":"2026-08-16T00:44:31.215698818+03:30","level":"INFO","msg":"group-intelligence started","consumer":"group-intelligence","window_bucket_size":"10m0s"}
+{"time":"2026-08-16T00:44:31.21578134+03:30","level":"INFO","msg":"nsfw consumer started","subject":"events.message.media"}
+{"time":"2026-08-16T00:44:31.216058444+03:30","level":"INFO","msg":"command-handler started"}
+{"time":"2026-08-16T00:44:31.225991444+03:30","level":"INFO","msg":"events-manager started"}
+{"time":"2026-08-16T00:44:31.227194484+03:30","level":"INFO","msg":"action-worker started","bots":2}
+{"time":"2026-08-16T00:44:31.229262555+03:30","level":"INFO","msg":"locale-service: catalog published","languages":2}
+{"time":"2026-08-16T00:44:31.242080079+03:30","level":"INFO","msg":"locale-service: emoji registry published","names":72}
+{"time":"2026-08-16T00:44:31.242509769+03:30","level":"INFO","msg":"locale: emoji registry updated from nats"}
+{"time":"2026-08-16T00:44:31.252266285+03:30","level":"INFO","msg":"locale-service: command triggers published","commands":125}
+{"time":"2026-08-16T00:44:31.252318135+03:30","level":"INFO","msg":"locale-service started","dir":"./settings","interval":"15m0s"}
+{"time":"2026-08-16T00:44:31.252924183+03:30","level":"INFO","msg":"locale: catalog updated from nats"}
+{"time":"2026-08-16T00:44:31.253882811+03:30","level":"INFO","msg":"commands: trigger catalog updated from nats"}
+{"time":"2026-08-16T00:44:31.411706604+03:30","level":"INFO","msg":"bot registered","label":"bot1","telegram_id":8806730769,"username":"managergptest1bot","mode":"polling"}
+{"time":"2026-08-16T00:44:31.644113294+03:30","level":"INFO","msg":"bot registered","label":"bot2","telegram_id":8865355817,"username":"managergptest2bot","mode":"polling"}
+{"time":"2026-08-16T00:44:35.894669429+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot1","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:44:36.065950049+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot2","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:44:42.282103838+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot2","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:44:42.379395032+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot1","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:44:48.527337906+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot2","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:44:48.660552387+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot1","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:45:00.810220654+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot2","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:45:00.905471235+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot1","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:45:25.159601308+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot1","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:45:25.196377932+03:30","level":"WARN","msg":"getUpdates failed","bot":"bot2","error":"telegram getUpdates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"}
+{"time":"2026-08-16T00:45:29.217849352+03:30","level":"INFO","msg":"shutdown signal received"}
+{"time":"2026-08-16T00:45:29.218034203+03:30","level":"INFO","msg":"shutdown complete"}

@@ -1,0 +1,961 @@
+{
+  "digit.0": {
+    "en": [
+      "0"
+    ],
+    "fa": [
+      "۰"
+    ]
+  },
+  "digit.1": {
+    "en": [
+      "1"
+    ],
+    "fa": [
+      "۱"
+    ]
+  },
+  "digit.2": {
+    "en": [
+      "2"
+    ],
+    "fa": [
+      "۲"
+    ]
+  },
+  "digit.3": {
+    "en": [
+      "3"
+    ],
+    "fa": [
+      "۳"
+    ]
+  },
+  "digit.4": {
+    "en": [
+      "4"
+    ],
+    "fa": [
+      "۴"
+    ]
+  },
+  "digit.5": {
+    "en": [
+      "5"
+    ],
+    "fa": [
+      "۵"
+    ]
+  },
+  "digit.6": {
+    "en": [
+      "6"
+    ],
+    "fa": [
+      "۶"
+    ]
+  },
+  "digit.7": {
+    "en": [
+      "7"
+    ],
+    "fa": [
+      "۷"
+    ]
+  },
+  "digit.8": {
+    "en": [
+      "8"
+    ],
+    "fa": [
+      "۸"
+    ]
+  },
+  "digit.9": {
+    "en": [
+      "9"
+    ],
+    "fa": [
+      "۹"
+    ]
+  },
+  "weekday.0": {
+    "en": [
+      "Sunday",
+      "sun"
+    ],
+    "fa": [
+      "یکشنبه"
+    ]
+  },
+  "weekday.1": {
+    "en": [
+      "Monday",
+      "mon"
+    ],
+    "fa": [
+      "دوشنبه"
+    ]
+  },
+  "weekday.2": {
+    "en": [
+      "Tuesday",
+      "tue"
+    ],
+    "fa": [
+      "سه‌شنبه"
+    ]
+  },
+  "weekday.3": {
+    "en": [
+      "Wednesday",
+      "wed"
+    ],
+    "fa": [
+      "چهارشنبه"
+    ]
+  },
+  "weekday.4": {
+    "en": [
+      "Thursday",
+      "thu"
+    ],
+    "fa": [
+      "پنجشنبه"
+    ]
+  },
+  "weekday.5": {
+    "en": [
+      "Friday",
+      "fri"
+    ],
+    "fa": [
+      "جمعه"
+    ]
+  },
+  "weekday.6": {
+    "en": [
+      "Saturday",
+      "sat"
+    ],
+    "fa": [
+      "شنبه"
+    ]
+  },
+  "gregorian_month.1": {
+    "en": [
+      "January",
+      "jan"
+    ],
+    "fa": [
+      "ژانویه"
+    ]
+  },
+  "gregorian_month.2": {
+    "en": [
+      "February",
+      "feb"
+    ],
+    "fa": [
+      "فوریه"
+    ]
+  },
+  "gregorian_month.3": {
+    "en": [
+      "March",
+      "mar"
+    ],
+    "fa": [
+      "مارس"
+    ]
+  },
+  "gregorian_month.4": {
+    "en": [
+      "April",
+      "apr"
+    ],
+    "fa": [
+      "آوریل"
+    ]
+  },
+  "gregorian_month.5": {
+    "en": [
+      "May"
+    ],
+    "fa": [
+      "مه"
+    ]
+  },
+  "gregorian_month.6": {
+    "en": [
+      "June",
+      "jun"
+    ],
+    "fa": [
+      "ژوئن"
+    ]
+  },
+  "gregorian_month.7": {
+    "en": [
+      "July",
+      "jul"
+    ],
+    "fa": [
+      "ژوئیه"
+    ]
+  },
+  "gregorian_month.8": {
+    "en": [
+      "August",
+      "aug"
+    ],
+    "fa": [
+      "اوت"
+    ]
+  },
+  "gregorian_month.9": {
+    "en": [
+      "September",
+      "sep"
+    ],
+    "fa": [
+      "سپتامبر"
+    ]
+  },
+  "gregorian_month.10": {
+    "en": [
+      "October",
+      "oct"
+    ],
+    "fa": [
+      "اکتبر"
+    ]
+  },
+  "gregorian_month.11": {
+    "en": [
+      "November",
+      "nov"
+    ],
+    "fa": [
+      "نوامبر"
+    ]
+  },
+  "gregorian_month.12": {
+    "en": [
+      "December",
+      "dec"
+    ],
+    "fa": [
+      "دسامبر"
+    ]
+  },
+  "jalali_month.1": {
+    "en": [
+      "Farvardin"
+    ],
+    "fa": [
+      "فروردین"
+    ]
+  },
+  "jalali_month.2": {
+    "en": [
+      "Ordibehesht"
+    ],
+    "fa": [
+      "اردیبهشت"
+    ]
+  },
+  "jalali_month.3": {
+    "en": [
+      "Khordad"
+    ],
+    "fa": [
+      "خرداد"
+    ]
+  },
+  "jalali_month.4": {
+    "en": [
+      "Tir"
+    ],
+    "fa": [
+      "تیر"
+    ]
+  },
+  "jalali_month.5": {
+    "en": [
+      "Mordad"
+    ],
+    "fa": [
+      "مرداد"
+    ]
+  },
+  "jalali_month.6": {
+    "en": [
+      "Shahrivar"
+    ],
+    "fa": [
+      "شهریور"
+    ]
+  },
+  "jalali_month.7": {
+    "en": [
+      "Mehr"
+    ],
+    "fa": [
+      "مهر"
+    ]
+  },
+  "jalali_month.8": {
+    "en": [
+      "Aban"
+    ],
+    "fa": [
+      "آبان"
+    ]
+  },
+  "jalali_month.9": {
+    "en": [
+      "Azar"
+    ],
+    "fa": [
+      "آذر"
+    ]
+  },
+  "jalali_month.10": {
+    "en": [
+      "Dey"
+    ],
+    "fa": [
+      "دی"
+    ]
+  },
+  "jalali_month.11": {
+    "en": [
+      "Bahman"
+    ],
+    "fa": [
+      "بهمن"
+    ]
+  },
+  "jalali_month.12": {
+    "en": [
+      "Esfand"
+    ],
+    "fa": [
+      "اسفند"
+    ]
+  },
+  "duration_unit.second": {
+    "en": [
+      "s",
+      "sec",
+      "second",
+      "seconds"
+    ],
+    "fa": [
+      "ثانیه"
+    ]
+  },
+  "duration_unit.minute": {
+    "en": [
+      "m",
+      "min",
+      "minute",
+      "minutes"
+    ],
+    "fa": [
+      "دقیقه"
+    ]
+  },
+  "duration_unit.hour": {
+    "en": [
+      "h",
+      "hour",
+      "hours"
+    ],
+    "fa": [
+      "ساعت"
+    ]
+  },
+  "duration_unit.day": {
+    "en": [
+      "d",
+      "day",
+      "days"
+    ],
+    "fa": [
+      "روز"
+    ]
+  },
+  "duration_unit.week": {
+    "en": [
+      "w",
+      "week",
+      "weeks"
+    ],
+    "fa": [
+      "هفته"
+    ]
+  },
+  "duration_unit.month": {
+    "en": [
+      "mo",
+      "month",
+      "months"
+    ],
+    "fa": [
+      "ماه"
+    ]
+  },
+  "lock_mode.warn": {
+    "en": [
+      "warn"
+    ],
+    "fa": [
+      "اخطار"
+    ]
+  },
+  "lock_mode.mute": {
+    "en": [
+      "mute"
+    ],
+    "fa": [
+      "سکوت"
+    ]
+  },
+  "lock_mode.ban": {
+    "en": [
+      "ban"
+    ],
+    "fa": [
+      "مسدود",
+      "بن"
+    ]
+  },
+  "lock_mode.kick": {
+    "en": [
+      "kick"
+    ],
+    "fa": [
+      "اخراج"
+    ]
+  },
+  "lock_mode.delete": {
+    "en": [
+      "delete"
+    ],
+    "fa": [
+      "حذف"
+    ]
+  },
+  "lock_scope.all": {
+    "en": [
+      "group",
+      "all"
+    ],
+    "fa": [
+      "گروه",
+      "همه"
+    ]
+  },
+  "lock_name.fwd": {
+    "en": [
+      "forward"
+    ],
+    "fa": [
+      "فوروارد"
+    ]
+  },
+  "lock_name.inline": {
+    "en": [
+      "inline",
+      "inline bots"
+    ],
+    "fa": [
+      "اینلاین",
+      "ربات اینلاین"
+    ]
+  },
+  "lock_name.hashtag": {
+    "en": [
+      "hashtag"
+    ],
+    "fa": [
+      "هشتگ"
+    ]
+  },
+  "lock_name.files": {
+    "en": [
+      "file",
+      "files"
+    ],
+    "fa": [
+      "فایل"
+    ]
+  },
+  "lock_name.tgservice": {
+    "en": [
+      "tgservice",
+      "service"
+    ],
+    "fa": [
+      "سرویس"
+    ]
+  },
+  "lock_name.botjoin": {
+    "en": [
+      "botjoin",
+      "bot joins"
+    ],
+    "fa": [
+      "ورودربات",
+      "ورود ربات"
+    ]
+  },
+  "lock_name.botadder": {
+    "en": [
+      "botadder",
+      "adding bots"
+    ],
+    "fa": [
+      "اضافه‌کننده‌ربات",
+      "ادکننده‌ربات",
+      "افزودن ربات"
+    ]
+  },
+  "lock_name.pubcmd": {
+    "en": [
+      "pubcmd",
+      "public commands"
+    ],
+    "fa": [
+      "دستورات",
+      "دستورعمومی",
+      "دستورات عمومی"
+    ]
+  },
+  "lock_name.link": {
+    "en": [
+      "link"
+    ],
+    "fa": [
+      "لینک"
+    ]
+  },
+  "lock_name.photo": {
+    "en": [
+      "photo"
+    ],
+    "fa": [
+      "عکس"
+    ]
+  },
+  "lock_name.video": {
+    "en": [
+      "video"
+    ],
+    "fa": [
+      "فیلم"
+    ]
+  },
+  "lock_name.gif": {
+    "en": [
+      "gif"
+    ],
+    "fa": [
+      "گیف"
+    ]
+  },
+  "lock_name.sticker": {
+    "en": [
+      "sticker"
+    ],
+    "fa": [
+      "استیکر"
+    ]
+  },
+  "lock_name.voice": {
+    "en": [
+      "voice"
+    ],
+    "fa": [
+      "ویس"
+    ]
+  },
+  "lock_name.audio": {
+    "en": [
+      "audio",
+      "music"
+    ],
+    "fa": [
+      "آهنگ"
+    ]
+  },
+  "lock_name.video_note": {
+    "en": [
+      "videonote",
+      "video notes"
+    ],
+    "fa": [
+      "فیلمسلفی",
+      "فیلم سلفی"
+    ]
+  },
+  "lock_name.poll": {
+    "en": [
+      "poll"
+    ],
+    "fa": [
+      "نظرسنجی"
+    ]
+  },
+  "lock_name.contact": {
+    "en": [
+      "contact"
+    ],
+    "fa": [
+      "مخاطب"
+    ]
+  },
+  "lock_name.location": {
+    "en": [
+      "location"
+    ],
+    "fa": [
+      "مکان"
+    ]
+  },
+  "lock_name.dice": {
+    "en": [
+      "dice"
+    ],
+    "fa": [
+      "تاس"
+    ]
+  },
+  "lock_name.venue": {
+    "en": [
+      "venue",
+      "venues"
+    ],
+    "fa": [
+      "ونیو",
+      "مکان ثبت‌شده"
+    ]
+  },
+  "lock_name.game": {
+    "en": [
+      "game"
+    ],
+    "fa": [
+      "بازی"
+    ]
+  },
+  "lock_name.story": {
+    "en": [
+      "story"
+    ],
+    "fa": [
+      "استوری"
+    ]
+  },
+  "lock_name.giveaway": {
+    "en": [
+      "giveaway"
+    ],
+    "fa": [
+      "قرعه‌کشی"
+    ]
+  },
+  "lock_name.checklist": {
+    "en": [
+      "checklist",
+      "checklists"
+    ],
+    "fa": [
+      "چکلیست",
+      "چک‌لیست"
+    ]
+  },
+  "lock_name.cyrillic": {
+    "en": [
+      "cyrillic"
+    ],
+    "fa": [
+      "سیریلیک"
+    ]
+  },
+  "lock_name.english": {
+    "en": [
+      "english"
+    ],
+    "fa": [
+      "انگلیسی"
+    ]
+  },
+  "lock_name.persian": {
+    "en": [
+      "persian"
+    ],
+    "fa": [
+      "فارسی"
+    ]
+  },
+  "lock_name.zalgo": {
+    "en": [
+      "zalgo"
+    ],
+    "fa": [
+      "زالگو"
+    ]
+  },
+  "lock_name.emoji": {
+    "en": [
+      "emoji"
+    ],
+    "fa": [
+      "ایموجی"
+    ]
+  },
+  "lock_name.mention": {
+    "en": [
+      "mention"
+    ],
+    "fa": [
+      "منشن"
+    ]
+  },
+  "lock_name.tabchi": {
+    "en": [
+      "tabchi"
+    ],
+    "fa": [
+      "تبچی"
+    ]
+  },
+  "bool_toggle.on": {
+    "en": [
+      "on"
+    ],
+    "fa": [
+      "روشن",
+      "فعال"
+    ]
+  },
+  "bool_toggle.off": {
+    "en": [
+      "off"
+    ],
+    "fa": [
+      "خاموش",
+      "غیرفعال"
+    ]
+  },
+  "points_period.daily": {
+    "en": [
+      "daily"
+    ],
+    "fa": [
+      "روزانه"
+    ]
+  },
+  "points_period.weekly": {
+    "en": [
+      "weekly"
+    ],
+    "fa": [
+      "هفتگی"
+    ]
+  },
+  "points_period.monthly": {
+    "en": [
+      "monthly"
+    ],
+    "fa": [
+      "ماهانه"
+    ]
+  },
+  "captcha_type.button": {
+    "en": [
+      "button"
+    ],
+    "fa": [
+      "دکمه"
+    ]
+  },
+  "captcha_type.digits": {
+    "en": [
+      "digits"
+    ],
+    "fa": [
+      "اعداد"
+    ]
+  },
+  "captcha_type.math": {
+    "en": [
+      "math"
+    ],
+    "fa": [
+      "ریاضی"
+    ]
+  },
+  "captcha_type.multi_choice": {
+    "en": [
+      "multi_choice",
+      "multichoice",
+      "multi choice"
+    ],
+    "fa": [
+      "چندگزینه‌ای"
+    ]
+  },
+  "emergency_join_policy.mute": {
+    "en": [
+      "mute"
+    ],
+    "fa": [
+      "سکوت",
+      "خاموش‌کردن"
+    ]
+  },
+  "emergency_join_policy.kick": {
+    "en": [
+      "kick"
+    ],
+    "fa": [
+      "اخراج"
+    ]
+  },
+  "emergency_join_policy.reject": {
+    "en": [
+      "reject"
+    ],
+    "fa": [
+      "رد"
+    ]
+  },
+  "lock_name.community": {
+    "en": [
+      "community"
+    ],
+    "fa": [
+      "کامیونیتی",
+      "انجمن"
+    ]
+  },
+  "lock_name.spoiler": {
+    "en": [
+      "spoiler"
+    ],
+    "fa": [
+      "اسپویلر"
+    ]
+  },
+  "lock_name.animated_sticker": {
+    "en": [
+      "animatedsticker"
+    ],
+    "fa": [
+      "استیکر متحرک"
+    ]
+  },
+  "lock_name.edited_message": {
+    "en": [
+      "editedmessage"
+    ],
+    "fa": [
+      "ویرایش پیام"
+    ]
+  },
+  "lock_name.edited_media": {
+    "en": [
+      "editedmedia"
+    ],
+    "fa": [
+      "ویرایش رسانه"
+    ]
+  },
+  "lock_name.reply": {
+    "en": [
+      "reply"
+    ],
+    "fa": [
+      "ریپلای"
+    ]
+  },
+  "lock_name.external_reply": {
+    "en": [
+      "externalreply"
+    ],
+    "fa": [
+      "ریپلای خارجی"
+    ]
+  },
+  "lock_name.guest_bot": {
+    "en": [
+      "guestbot"
+    ],
+    "fa": [
+      "ربات‌های دیگر",
+      "ربات مهمان"
+    ]
+  },
+  "lock_name.anonymous_admin": {
+    "en": [
+      "anonymousadmin"
+    ],
+    "fa": [
+      "ادمین ناشناس"
+    ]
+  },
+  "lock_name.profanity": {
+    "en": [
+      "profanity"
+    ],
+    "fa": [
+      "کلمات رکیک",
+      "فحش"
+    ]
+  },
+  "lock_name.plain_text": {
+    "en": [
+      "plaintext"
+    ],
+    "fa": [
+      "متن ساده"
+    ]
+  },
+  "lock_name.numbers": {
+    "en": [
+      "numbers"
+    ],
+    "fa": [
+      "اعداد و شماره",
+      "اعداد"
+    ]
+  },
+  "lock_name.code": {
+    "en": [
+      "code"
+    ],
+    "fa": [
+      "متن کد"
+    ]
+  },
+  "lock_name.bold": {
+    "en": [
+      "bold"
+    ],
+    "fa": [
+      "متن پررنگ"
+    ]
+  },
+  "lock_name.italic": {
+    "en": [
+      "italic"
+    ],
+    "fa": [
+      "متن کج"
+    ]
+  }
+}

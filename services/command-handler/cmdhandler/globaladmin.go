@@ -19,9 +19,9 @@ package cmdhandler
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -70,7 +70,7 @@ func parseGlobalTargetArgs(args string) (targetID int64, rest string, ok bool) {
 		return 0, "", false
 	}
 	first, tail, _ := strings.Cut(args, " ")
-	id, err := strconv.ParseInt(first, 10, 64)
+	id, err := commands.ParseInt(first, 10, 64)
 	if err != nil || id <= 0 {
 		return 0, "", false
 	}
@@ -110,7 +110,7 @@ func (h *Handler) handleGlobalBanCommand(ctx context.Context, event models.Comma
 		reason = fmt.Sprintf("global ban by super-admin %d", event.UserID)
 	}
 	n := h.fanOutModerationAction(ctx, models.ActionBan, targetID, 0, reason)
-	h.replyDM(ctx, event.ChatID, botID, fmt.Sprintf(locale.T(lang, "cmd.superpanel_globalban_done"), targetID, n))
+	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalban_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), n))
 }
 
 func (h *Handler) handleGlobalUnbanCommand(ctx context.Context, event models.CommandEvent) {
@@ -124,7 +124,7 @@ func (h *Handler) handleGlobalUnbanCommand(ctx context.Context, event models.Com
 		return
 	}
 	n := h.fanOutModerationAction(ctx, models.ActionUnban, targetID, 0, fmt.Sprintf("global unban by super-admin %d", event.UserID))
-	h.replyDM(ctx, event.ChatID, botID, fmt.Sprintf(locale.T(lang, "cmd.superpanel_globalunban_done"), targetID, n))
+	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalunban_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), n))
 }
 
 func (h *Handler) handleGlobalMuteCommand(ctx context.Context, event models.CommandEvent) {
@@ -142,7 +142,7 @@ func (h *Handler) handleGlobalMuteCommand(ctx context.Context, event models.Comm
 		duration = 3600 // same default handler.go's single-group /mute falls back to
 	}
 	n := h.fanOutModerationAction(ctx, models.ActionMute, targetID, duration, fmt.Sprintf("global mute by super-admin %d", event.UserID))
-	h.replyDM(ctx, event.ChatID, botID, fmt.Sprintf(locale.T(lang, "cmd.superpanel_globalmute_done"), targetID, n))
+	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalmute_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), n))
 }
 
 func (h *Handler) handleGlobalUnmuteCommand(ctx context.Context, event models.CommandEvent) {
@@ -159,7 +159,7 @@ func (h *Handler) handleGlobalUnmuteCommand(ctx context.Context, event models.Co
 	// mapCommandToAction) — Telegram has no dedicated "unmute" API call,
 	// just restoring a chat member's normal permissions.
 	n := h.fanOutModerationAction(ctx, models.ActionUnlock, targetID, 0, fmt.Sprintf("global unmute by super-admin %d", event.UserID))
-	h.replyDM(ctx, event.ChatID, botID, fmt.Sprintf(locale.T(lang, "cmd.superpanel_globalunmute_done"), targetID, n))
+	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalunmute_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), n))
 }
 
 func (h *Handler) handleGlobalExemptCommand(ctx context.Context, event models.CommandEvent) {
@@ -182,7 +182,7 @@ func (h *Handler) handleGlobalExemptCommand(ctx context.Context, event models.Co
 			h.log.Warn("global exempt: failed for group", logger.Int64("group_id", groupID), logger.Error(err))
 		}
 	}
-	h.replyDM(ctx, event.ChatID, botID, fmt.Sprintf(locale.T(lang, "cmd.superpanel_globalexempt_done"), targetID, len(groupIDs)))
+	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalexempt_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), len(groupIDs)))
 }
 
 func (h *Handler) handleGlobalTitleCommand(ctx context.Context, event models.CommandEvent) {
@@ -195,15 +195,19 @@ func (h *Handler) handleGlobalTitleCommand(ctx context.Context, event models.Com
 		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globaltitle_usage"))
 		return
 	}
-	groupIDs, err := h.settings.ListAllGroupIDs(ctx)
-	if err != nil {
-		h.log.Warn("global title: failed to list groups", logger.Error(err))
+	// One row, not a copy per group. See mongostore/globaltitles.go for
+	// why the previous fan-out was wrong — chiefly that a group added
+	// afterwards never received the title, so "global" silently meant
+	// "every group that existed when you typed this".
+	if h.mongo == nil {
+		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.panel_error"))
 		return
 	}
-	for _, groupID := range groupIDs {
-		if err := h.settings.SetUserTitle(ctx, groupID, targetID, event.UserID, title); err != nil {
-			h.log.Warn("global title: failed for group", logger.Int64("group_id", groupID), logger.Error(err))
-		}
+	if err := h.mongo.SetGlobalTitle(ctx, targetID, event.UserID, title); err != nil {
+		h.log.Error("global title: failed to save", logger.Error(err), logger.Int64("user_id", targetID))
+		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.panel_error"))
+		return
 	}
-	h.replyDM(ctx, event.ChatID, botID, fmt.Sprintf(locale.T(lang, "cmd.superpanel_globaltitle_done"), targetID, len(groupIDs)))
+	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globaltitle_done",
+		locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), title))
 }

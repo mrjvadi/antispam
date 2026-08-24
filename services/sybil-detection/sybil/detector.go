@@ -88,6 +88,9 @@ func (d *Detector) Start(ctx context.Context) error {
 }
 
 func (d *Detector) handle(ctx context.Context, msg jetstream.Msg) {
+	start := time.Now()
+	defer func() { handleDuration.Observe(time.Since(start).Seconds()) }()
+
 	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
 	ctx, span := tracer.Start(ctx, "handle")
 	defer span.End()

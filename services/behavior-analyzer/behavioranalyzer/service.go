@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -20,15 +22,49 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/tracer"
 )
 
+// pendingSeen is one buffered "message_seen" signal awaiting a batch
+// flush — msg is kept unacked until its batch's write actually succeeds,
+// same at-least-once guarantee the unbuffered per-message path already
+// had (see flushSeen's own doc comment).
+type pendingSeen struct {
+	userID, groupID int64
+	msg             jetstream.Msg
+}
+
 type Service struct {
 	js  jetstream.JetStream
 	pg  *pgstore.Store
 	cfg sharedcfg.NATSConfig
 	log *logger.Logger
+
+	// seenMu/seenBuf/seenFlushSize/seenFlushEvery back message_seen's batch
+	// write path (found 2026-08-17 via a load test: message_seen fires on
+	// every single message, not just flagged ones, and the old per-message
+	// path cost up to 6 sequential Postgres round trips — by a wide margin
+	// the slowest consumer in the whole pipeline under sustained load).
+	// Every other signal type keeps the original immediate per-message
+	// write+ack (see handle()) — those are comparatively rare and benefit
+	// far less from batching than they'd lose in added latency before an
+	// incident is durably recorded.
+	seenMu         sync.Mutex
+	seenBuf        []pendingSeen
+	seenFlushSize  int
+	seenFlushEvery time.Duration
 }
 
 func New(js jetstream.JetStream, pg *pgstore.Store, cfg sharedcfg.NATSConfig, log *logger.Logger) *Service {
-	return &Service{js: js, pg: pg, cfg: cfg, log: log}
+	return &Service{
+		js:  js,
+		pg:  pg,
+		cfg: cfg,
+		log: log,
+		// Defaults chosen to keep worst-case staleness low (a message_seen
+		// bump is visible in aggregates within ~200ms even under light
+		// traffic) while still collapsing thousands of messages/sec down
+		// to a handful of Postgres round trips under real load.
+		seenFlushSize:  sharedcfg.Int("BEHAVIOR_SEEN_FLUSH_SIZE", 200),
+		seenFlushEvery: sharedcfg.Duration("BEHAVIOR_SEEN_FLUSH_INTERVAL", 200*time.Millisecond),
+	}
 }
 
 func (s *Service) Name() string { return "behavior-analyzer" }
@@ -53,11 +89,35 @@ func (s *Service) Start(ctx context.Context) error {
 		return fmt.Errorf("consume: %w", err)
 	}
 	defer cc.Stop()
+
+	// Time-based flush: guarantees a partially-filled buffer (traffic too
+	// light to ever hit seenFlushSize) still gets written and acked within
+	// one interval instead of sitting unacked indefinitely.
+	ticker := time.NewTicker(s.seenFlushEvery)
+	defer ticker.Stop()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.flushSeen(ctx)
+			}
+		}
+	}()
+
 	<-ctx.Done()
+	// Best-effort final flush so a shutdown doesn't strand a full buffer
+	// unacked until MaxDeliver's redelivery/AckWait timeout sorts it out —
+	// same shape as any other graceful-drain-on-shutdown in this codebase.
+	s.flushSeen(context.WithoutCancel(ctx))
 	return nil
 }
 
 func (s *Service) handle(ctx context.Context, msg jetstream.Msg) {
+	start := time.Now()
+	defer func() { handleDuration.Observe(time.Since(start).Seconds()) }()
+
 	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
 	ctx, span := tracer.Start(ctx, "handle")
 	defer span.End()
@@ -73,30 +133,83 @@ func (s *Service) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	var err error
 	if event.SignalType == models.SignalMessageSeen {
-		// The extremely-high-volume path: bump counters only, no
-		// behavior_incidents row (see RecordBehaviorMessage's own doc).
-		err = s.pg.RecordBehaviorMessage(ctx, event.UserID, event.GroupID)
-	} else {
-		err = s.pg.RecordBehaviorIncident(ctx, pgstore.BehaviorIncidentInput{
-			UserID:      event.UserID,
-			GroupID:     event.GroupID,
-			SignalType:  event.SignalType,
-			Weight:      event.Weight,
-			Severity:    severityFor(event.SignalType),
-			Confidence:  event.Confidence,
-			RuleName:    event.RuleName,
-			EvidenceRef: evidenceRefFor(event),
-			Metadata:    event.Metadata,
-		})
+		s.bufferSeen(ctx, event, msg)
+		return
 	}
+
+	err := s.pg.RecordBehaviorIncident(ctx, pgstore.BehaviorIncidentInput{
+		UserID:      event.UserID,
+		GroupID:     event.GroupID,
+		SignalType:  event.SignalType,
+		Weight:      event.Weight,
+		Severity:    severityFor(event.SignalType),
+		Confidence:  event.Confidence,
+		RuleName:    event.RuleName,
+		EvidenceRef: evidenceRefFor(event),
+		Metadata:    event.Metadata,
+	})
 	if err != nil {
 		s.log.Warn("behavior-analyzer: record failed", logger.Error(err), logger.String("signal", event.SignalType))
 		_ = msg.Nak()
 		return
 	}
 	_ = msg.Ack()
+}
+
+// bufferSeen appends to the pending batch and triggers an immediate flush
+// once seenFlushSize is reached — the ticker in Start covers every other
+// case (buffer never reaches full size before the next tick).
+func (s *Service) bufferSeen(ctx context.Context, event models.BehaviorSignalEvent, msg jetstream.Msg) {
+	s.seenMu.Lock()
+	s.seenBuf = append(s.seenBuf, pendingSeen{userID: event.UserID, groupID: event.GroupID, msg: msg})
+	full := len(s.seenBuf) >= s.seenFlushSize
+	s.seenMu.Unlock()
+	if full {
+		s.flushSeen(ctx)
+	}
+}
+
+// flushSeen drains the buffer and writes it in one batch. Aggregated in Go
+// (per (user, group) pair, since a burst of messages from the same user
+// almost always repeats the same pair many times over) before ever
+// reaching SQL — RecordBehaviorMessagesBatch's own arrays are then sized
+// by distinct-pair-count, not raw message count. On failure, every
+// buffered message is Nak'd (redelivered later, same at-least-once
+// guarantee as the original per-message path) rather than Ack'd and
+// silently losing that batch's counts.
+func (s *Service) flushSeen(ctx context.Context) {
+	start := time.Now()
+	defer func() { flushSeenDuration.Observe(time.Since(start).Seconds()) }()
+
+	s.seenMu.Lock()
+	buf := s.seenBuf
+	s.seenBuf = nil
+	s.seenMu.Unlock()
+	if len(buf) == 0 {
+		return
+	}
+
+	type key struct{ user, group int64 }
+	counts := make(map[key]int64, len(buf))
+	for _, p := range buf {
+		counts[key{p.userID, p.groupID}]++
+	}
+	entries := make([]pgstore.BehaviorMessageEntry, 0, len(counts))
+	for k, c := range counts {
+		entries = append(entries, pgstore.BehaviorMessageEntry{UserID: k.user, GroupID: k.group, Count: c})
+	}
+
+	if err := s.pg.RecordBehaviorMessagesBatch(ctx, entries); err != nil {
+		s.log.Warn("behavior-analyzer: batch write failed", logger.Error(err), logger.Int("batch_size", len(buf)))
+		for _, p := range buf {
+			_ = p.msg.Nak()
+		}
+		return
+	}
+	for _, p := range buf {
+		_ = p.msg.Ack()
+	}
 }
 
 // severityFor gives every incident a plain default severity when the

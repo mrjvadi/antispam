@@ -53,7 +53,7 @@ func (w *Worker) forwardToLogChannel(ctx context.Context, req models.ActionReque
 	}
 
 	lang := locale.Lang(snap.Settings.Language)
-	text := locale.T(lang, "log.entry", string(req.Action), req.GroupID, req.UserID, req.Reason)
+	text := locale.T(lang, "log.entry", string(req.Action), req.GroupID, locale.Mention(req.UserID, ""), req.Reason)
 	if err := client.sendMessage(ctx, snap.Settings.LogChannelID, text); err != nil {
 		w.log.Warn("log channel: send failed",
 			logger.Error(err),

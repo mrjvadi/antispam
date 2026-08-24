@@ -230,10 +230,10 @@ func (h *Handler) handlePanelSendToPV(ctx context.Context, event models.CommandE
 	// (see the doc comment on the panelRouteHome case in renderPanelRoute)
 	// — showing the button here would render a button that can't actually
 	// work from a private chat.
-	text, markup := renderHome(lang, pendingReview, recommendations, false)
+	text, markup := renderHome(lang, pendingReview, recommendations, false, h.routeFilter(ctx))
 	markup = rewriteMarkupForPV(markup, groupID)
 
-	send := models.ActionRequest{GroupID: event.UserID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup, BotID: botID}
+	send := models.ActionRequest{GroupID: event.UserID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup, BotID: botID, InteractivePanel: true}
 	h.publishBestEffort(ctx, send.ActionSubject(), send)
 
 	confirm := models.ActionRequest{
@@ -296,13 +296,13 @@ func (h *Handler) handlePanelCommandPV(ctx context.Context, event models.Command
 			pendingReview, _ = h.pg.CountPendingReviewQueue(ctx, groupID)
 			recommendations, _ = h.pg.CountRuleRecommendations(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate)
 		}
-		text, markup = renderHome(groupLang, pendingReview, recommendations, false) // see the other renderHome(..., false) call site's doc comment
+		text, markup = renderHome(groupLang, pendingReview, recommendations, false, h.routeFilter(ctx)) // see the other renderHome(..., false) call site's doc comment
 		markup = rewriteMarkupForPV(markup, groupID)
 	default:
 		text, markup = h.renderPVPicker(ctx, lang, groups)
 	}
 
-	send := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup, BotID: botID}
+	send := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup, BotID: botID, InteractivePanel: true}
 	h.publishBestEffort(ctx, send.ActionSubject(), send)
 }
 
