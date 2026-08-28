@@ -461,6 +461,20 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
+	// Fleet-wide automation pause (/globalpause, root-tier only — see
+	// cmdhandler/globaladmin.go): gates only AUTOMATED actions (Rule Engine
+	// / structural locks, RuleName != ""), never a human admin's own /ban,
+	// /warn, etc. (RuleName == ""). Dropped with a plain Ack, not a Nak —
+	// this is a deliberate skip, not a transient failure to retry.
+	if req.RuleName != "" && w.pg != nil {
+		if paused, err := w.pg.GetSystemFlag(ctx, pgstore.FlagGlobalAutomationPause); err == nil && paused {
+			w.log.Info("automated action skipped — global automation pause is on",
+				logger.String("action", string(req.Action)), logger.Int64("group_id", req.GroupID), logger.String("rule", req.RuleName))
+			_ = msg.Ack()
+			return
+		}
+	}
+
 	candidates, err := w.candidateBotsFor(ctx, req)
 	if err != nil {
 		w.log.Error("candidate bot lookup failed", logger.Error(err), logger.Int64("group_id", req.GroupID))
@@ -744,11 +758,33 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 			w.log.Warn("mute: invalid duration — not retrying", logger.Error(err), logger.Int64("group_id", req.GroupID), logger.Int64("user_id", req.UserID))
 			return nil
 		}
-		until := time.Now().Add(time.Duration(req.Duration) * time.Second).Unix()
+		// Mirrors ActionBan's own untilDate handling immediately above:
+		// req.Duration == 0 is the explicit "permanent" sentinel
+		// (models.ValidateDuration's own doc comment), so until must stay
+		// 0 — never time.Now().Unix() — or restrictUser's `if untilDate >
+		// 0` guard would send Telegram a real (non-zero) until_date of
+		// "right now" instead of omitting the field, relying on an
+		// incidental Telegram edge case (values within 30s of now also
+		// read as forever) instead of the explicit, documented sentinel
+		// every other permanent action in this file uses.
+		var until int64
+		if req.Duration > 0 {
+			until = time.Now().Add(time.Duration(req.Duration) * time.Second).Unix()
+		}
 		var muteProfile *groupsettings.ChatPermissionsSnapshot
 		if req.AllowInviteWhileMuted {
 			muteProfile = &groupsettings.ChatPermissionsSnapshot{CanInviteUsers: true}
 		}
+		// Mark this restriction as self-inflicted BEFORE calling Telegram —
+		// see shared/redisstore.MarkSelfInflictedRestrict's doc comment.
+		// Written ahead of the call, not after, so it's already in Redis well
+		// before Telegram's own chat_member update can round-trip back
+		// through the gateway to dispatcher, even if that update arrives
+		// unusually fast. Best-effort: a marker write failure must never
+		// block the mute itself, it only means dispatcher falls back to
+		// treating the resulting transition as a genuine join (today's
+		// pre-fix behavior) if the target happened to be left/kicked.
+		w.markSelfInflictedRestrict(ctx, req.GroupID, req.UserID)
 		if err := client.restrictUser(ctx, req.GroupID, req.UserID, until, false, muteProfile); err != nil {
 			return err
 		}
@@ -827,7 +863,7 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 		return client.setChatTitle(ctx, req.GroupID, req.Reason)
 
 	case models.ActionGlobalBan:
-		return w.executeGlobalBan(ctx, client, req)
+		return w.executeGlobalBan(ctx, req)
 
 	case models.ActionSendPhoto:
 		fingerprint, duplicate := w.claimBotMessage(ctx, req, req.Reason)

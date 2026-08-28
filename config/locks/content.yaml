@@ -1,0 +1,126 @@
+# config/locks/content.yaml — the non-media remainder of panel.go's
+# lockToggles table: structural content/service/member/command locks, plus
+# the two Rule-Engine locks (fwd, inline) that happen to live in that same
+# panel table rather than the «قفل متن» one (see config/locks/text.yaml).
+
+- id: fwd
+  category: content
+  enforcement: rule_engine
+  policy_key: forward.any
+  supports_mode: true
+  help_key: cmd.help_lock_fwd
+
+- id: inline
+  category: content
+  enforcement: rule_engine
+  policy_key: content.inline_bot
+  supports_mode: true
+  help_key: cmd.help_lock_inline
+
+- id: botjoin
+  category: member
+  enforcement: structural
+  policy_key: member.unknown_bot
+  supports_mode: true
+  help_key: cmd.help_lock_botjoin
+
+- id: botadder
+  category: member
+  enforcement: structural
+  policy_key: member.bot_adder
+  supports_mode: true
+  help_key: cmd.help_lock_botadder
+
+- id: pubcmd
+  category: command
+  enforcement: structural
+  policy_key: command.public
+  supports_mode: true
+  help_key: cmd.help_lock_pubcmd
+
+- id: story
+  category: content
+  enforcement: structural
+  policy_key: content.story
+  supports_mode: true
+  help_key: cmd.help_lock_story
+
+- id: giveaway
+  category: content
+  enforcement: structural
+  policy_key: content.giveaway
+  supports_mode: true
+  help_key: cmd.help_lock_giveaway
+
+- id: checklist
+  category: content
+  enforcement: structural
+  policy_key: content.checklist
+  supports_mode: true
+  help_key: cmd.help_lock_checklist
+
+# spoiler/reply/external_reply/anonymous_admin/guest_bot below all had a
+# working dispatcher-side policy key (routemessage.go already calls
+# publishPolicyOrDelete with these exact literals) but no
+# toggleKeyToPolicyKey entry until this pass — the panel's مسدود/سکوت/اخطار
+# mode row could never be opened for any of them. Fixed alongside
+# animated_sticker (config/locks/media.yaml).
+- id: spoiler
+  category: content
+  enforcement: structural
+  policy_key: content.spoiler
+  supports_mode: true
+  help_key: cmd.help_lock_spoiler
+
+# edited_message/edited_media are structural but genuinely have no policy
+# key: dispatcher's routeMessage still calls the plain publishDelete for
+# these two (never publishPolicyOrDelete), so there is nothing for
+# toggleKeyToPolicyKey to point at yet. A real residual gap, left as such —
+# see this catalog's own accompanying report; fixing it means changing
+# dispatcher's enforcement branch itself, out of this pass's scope (Part B
+# only added DryRun-respecting behavior to the existing branches, not new
+# policy-key wiring to them).
+- id: edited_message
+  category: content
+  enforcement: structural
+  supports_mode: false
+  help_key: cmd.help_lock_edited_message
+
+- id: edited_media
+  category: content
+  enforcement: structural
+  supports_mode: false
+  help_key: cmd.help_lock_edited_media
+
+# reply and external_reply are deliberately two panel toggle ids sharing
+# ONE policy key: dispatcher enforces both conditions
+# (m.ReplyToMessage != nil / m.ExternalReply != nil) under the same
+# "content.reply" PolicySpec regardless of which one actually matched — see
+# routemessage.go's own reply/external-reply branch.
+- id: reply
+  category: content
+  enforcement: structural
+  policy_key: content.reply
+  supports_mode: true
+  help_key: cmd.help_lock_reply
+
+- id: external_reply
+  category: content
+  enforcement: structural
+  policy_key: content.reply
+  supports_mode: true
+  help_key: cmd.help_lock_external_reply
+
+- id: guest_bot
+  category: content
+  enforcement: structural
+  policy_key: content.guest_bot
+  supports_mode: true
+  help_key: cmd.help_lock_guest_bot
+
+- id: anonymous_admin
+  category: content
+  enforcement: structural
+  policy_key: content.anonymous_admin
+  supports_mode: true
+  help_key: cmd.help_lock_anonymous_admin

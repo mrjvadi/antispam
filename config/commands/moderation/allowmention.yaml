@@ -1,0 +1,87 @@
+# Allow-lists migration (this task — see
+# /home/javad/.claude/plans/shimmying-rolling-pillow.md and
+# notes/savenote.yaml's own doc comment for the shared "named_entry"
+# conventions this file follows).
+#
+# Allowmention ("منشن مجاز") whitelists one @username so mentioning it
+# bypasses the mention lock (services/command-handler/cmdhandler/
+# allowlists.go's handleAllowMentionCommand, read by rules/checks_lang.go's
+# MentionRule) — a group-scoped, STRING-keyed mutation
+# (groupsettings.Settings.AllowedUsernames) exactly like notes/filters'
+# own shape, never a resolved user id (no resolveTarget call at all) —
+# hence the same execution.kind: named_entry, with entry: mention as the
+# third named-entry family alongside note/filter. Phase 3 originally left
+# this command family unmigrated ("genuinely different shape, the shared
+# parser doesn't yet support non-consume_rest required text args") — that
+# reasoning does not actually apply here: the real handler never uses the
+# generic parser at all (same as savenote/exempt), it reads event.Args as
+# one bare literal string itself.
+#
+# Deliberately declares NO `arguments:` list, same reasoning as
+# savenote.yaml/exempt.yaml: the real handleAllowMentionCommand reads
+# event.Args as a bare @username itself (normalizeMentionArg), so this
+# file's executor passes event through untouched rather than running the
+# generic parser over it first.
+id: moderation.allowmention
+legacy_id: allowmention
+version: 1
+
+command:
+  name: allowmention
+  aliases:
+    - allowmention
+    - "منشن مجاز"
+
+# groupsettings.PermManageLocks — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: AllowMention, Perm:
+# groupsettings.PermManageLocks}): whitelisting a mention-lock exception is
+# a lock-management action, not the broader PermConfig tier
+# exempt/addvip/settitle/notes/filters use.
+permission:
+  required:
+    - moderation.allowmention
+
+# TargetNone — matches the OLD registry entry exactly: an allowed mention
+# is keyed by a literal @username string, not a resolved user (the real
+# handler never calls resolveTarget).
+target:
+  types:
+    - none
+
+# No policy section: no protected-target concept applies to whitelisting a
+# literal username string (same reasoning as exempt.yaml's own "no policy
+# section" case).
+execution:
+  # ALLOW_MENTION is documentation-only — see command.schema.json's own
+  # doc comment on execution.action: there is no models.ActionType for a
+  # groupsettings list-append, so this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: ALLOW_MENTION
+  kind: named_entry
+  named_entry:
+    entry: mention
+    direction: add
+
+# cmd.allowmention_done is the REAL existing key handleAllowMentionCommand
+# already produces (locale.T call, allowlists.go) for a successful add.
+# cmd.allowmention_usage is what it replies with when event.Args is empty
+# — both untouched by this migration.
+messages:
+  success: cmd.allowmention_done
+  permission_denied: cmd.panel_no_permission
+
+# MENTION_ALLOWED is the standardized name — handleAllowMentionCommand
+# DOES write a real audit row today (Action: "allow_mention", unlike
+# savenote/exempt's documented gaps), just under the old lowercase action
+# string; see command.schema.json's own doc comment on `audit.event` for
+# why this field stays documentation-only rather than replacing that
+# string.
+audit:
+  event: MENTION_ALLOWED
+
+# Not a Rule Engine action and not a structural lock itself (it's an
+# exception list feeding MentionRule) — simulation/dry-run has no meaning
+# for this list-append, same reasoning as exempt.yaml's own
+# simulation.enabled: false.
+simulation:
+  enabled: false

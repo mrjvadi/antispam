@@ -121,6 +121,35 @@ func forwardSourceIdentity(raw *json.RawMessage) string {
 	return ""
 }
 
+// forwardOriginType peeks a forward_origin object for its real Bot API
+// 7.0+ "type" discriminator — "user", "hidden_user", "chat", or "channel"
+// (Telegram's MessageOrigin union: MessageOriginUser/MessageOriginHiddenUser/
+// MessageOriginChat/MessageOriginChannel, confirmed against
+// core.telegram.org/bots/api#messageorigin) — or "" when raw is nil or
+// unparseable. Sibling to forwardSourceIdentity above: both parse the same
+// forward_origin JSON, but for different jobs — that one exposes a
+// channel's specific IDENTITY for AllowedForwardSources' exemption
+// allowlist, this one exposes the coarse origin CATEGORY
+// groupsettings.Settings.ForwardLockMode filters on ("all"/"channel"/
+// "user" — see rules.ForwardedRule.Evaluate). A second small Unmarshal of
+// the same bytes rather than merging into forwardSourceIdentity's own
+// struct: that function's return type and every existing caller/test
+// expect a single identity string, and re-parsing a couple hundred bytes
+// of already-in-memory JSON costs nothing next to the NATS round trip this
+// value travels over regardless.
+func forwardOriginType(raw *json.RawMessage) string {
+	if raw == nil {
+		return ""
+	}
+	var origin struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(*raw, &origin); err != nil {
+		return ""
+	}
+	return origin.Type
+}
+
 func extractFileID(m *rawMessage, mediaType string) string {
 	// Extract file_id from the relevant media field.
 	// For photos we take the last (largest) size.

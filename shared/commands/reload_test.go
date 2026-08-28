@@ -41,7 +41,7 @@ func TestConfigureEmptyDirIsNoop(t *testing.T) {
 func TestConfigureAddsNewWordForExistingCommand(t *testing.T) {
 	resetIndexForTest(t)
 	dir := t.TempDir()
-	writeJSON(t, filepath.Join(dir, triggersOverrideFile), `{"ban":{"fa":["بزن"]}}`)
+	writeJSON(t, filepath.Join(dir, triggersOverrideFile), `{"ban":{"set":{"id":"ban","fa":["بزن"]}}}`)
 
 	Configure(t.Context(), dir, time.Hour, nil)
 
@@ -79,7 +79,7 @@ func TestConfigureRevertsWhenOverrideFileRemoved(t *testing.T) {
 	resetIndexForTest(t)
 	dir := t.TempDir()
 	overridePath := filepath.Join(dir, triggersOverrideFile)
-	writeJSON(t, overridePath, `{"ban":{"fa":["بزن"]}}`)
+	writeJSON(t, overridePath, `{"ban":{"set":{"id":"ban","fa":["بزن"]}}}`)
 
 	Configure(t.Context(), dir, time.Hour, nil)
 	if _, ok := Resolve("بزن"); !ok {
@@ -145,6 +145,22 @@ func TestResolveTextUsesLongestTriggerAndPreservesArgs(t *testing.T) {
 		{name: "multiline argument", text: "تنظیم خوشامد عنوان\nخط دوم", wantID: SetWelcome, wantArgs: "عنوان\nخط دوم"},
 		{name: "auto lock with Persian digits", text: "تنظیم قفل خودکار ۲۳ ۷", wantID: NightMode, wantArgs: "۲۳ ۷"},
 		{name: "auto lock status longest phrase", text: "وضعیت قفل خودکار", wantID: AutoLockStatus},
+		// Found live 2026-08-29: settings/commands.json's "setforward"
+		// entry used to register "قفل فوروارد" (and bare "فوروارد") as
+		// its OWN Persian triggers, alongside every other lock's generic
+		// "قفل <lock name>" grammar (commands.Lock + resolveLockCommand's
+		// own "فوروارد" lock-name word, settings/enums.json's
+		// lock_name.fwd). Being two words, "قفل فوروارد" outranked plain
+		// "قفل" under this package's own longest-trigger-wins rule, so it
+		// resolved straight to "setforward" with an empty argument
+		// string — a command that requires an explicit on/off argument
+		// and silently failed validation with no reply, while the
+		// generic lock path (which needs no argument at all, matching
+		// every other lock) was never reached. Fixed by dropping
+		// setforward's Persian triggers entirely (its English
+		// "setforward on/off" form is untouched) — this case pins that
+		// "قفل فوروارد" now reaches the generic Lock command instead.
+		{name: "forward lock no longer shadowed by setforward", text: "قفل فوروارد", wantID: Lock, wantArgs: "فوروارد"},
 	}
 
 	for _, tt := range tests {

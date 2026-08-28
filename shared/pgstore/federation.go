@@ -2,8 +2,14 @@ package pgstore
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"errors"
+	"fmt"
+	"math/big"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Federation is one row of federations — an opt-in network of groups with
@@ -13,8 +19,90 @@ type Federation struct {
 	ID        int64
 	Name      string
 	OwnerID   int64
+	// PublicID is the random ~10-character code shown to users by
+	// /newfed and /fedinfo, and typed into /joinfed — added in response
+	// to direct user feedback that the bare sequential ID (federations.id
+	// itself, unchanged and still every FK's real target) read as a toy
+	// counter ("شناسه: [ 1 ]"). Never used for anything internal — every
+	// FK relationship and every internal Go signature still keys on ID.
+	PublicID  string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// federationPublicIDAlphabet deliberately excludes 0/O/1/l/I — characters
+// that are easy to mis-copy from a Telegram message (this code is meant
+// to be typed by hand into /joinfed on a phone keyboard).
+const federationPublicIDAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz"
+
+// federationPublicIDLength matches the "۱۰ کاراکتری" (10-character) length
+// the user explicitly asked for.
+const federationPublicIDLength = 10
+
+// federationPublicIDMaxAttempts bounds the collision-retry loop below —
+// at 56^10 possible codes a real collision is astronomically unlikely, so
+// this only protects against a broken RNG looping forever.
+const federationPublicIDMaxAttempts = 10
+
+// errFederationPublicIDCollision is the sentinel an insert-attempt
+// callback returns to tell generateUniqueFederationPublicID "this code is
+// taken, generate another and retry" — isUniqueViolation maps a real
+// Postgres unique_violation to it in production; tests inject it directly
+// so the retry loop itself is fully testable without a live database.
+var errFederationPublicIDCollision = errors.New("pgstore: federation public_id collision")
+
+// newFederationPublicID returns one random federationPublicIDLength-byte
+// code drawn from federationPublicIDAlphabet using a CSPRNG (crypto/rand
+// — this codebase's own convention for anything that must not be
+// guessable, see shared/models.NewEventEnvelope).
+func newFederationPublicID() (string, error) {
+	alphabetLen := big.NewInt(int64(len(federationPublicIDAlphabet)))
+	b := make([]byte, federationPublicIDLength)
+	for i := range b {
+		n, err := rand.Int(rand.Reader, alphabetLen)
+		if err != nil {
+			return "", fmt.Errorf("pgstore: generating federation public_id: %w", err)
+		}
+		b[i] = federationPublicIDAlphabet[n.Int64()]
+	}
+	return string(b), nil
+}
+
+// generateUniqueFederationPublicID generates a candidate code and calls
+// attempt with it, retrying with a fresh code whenever attempt reports a
+// collision (errFederationPublicIDCollision), up to
+// federationPublicIDMaxAttempts times. Any other error from attempt is
+// returned immediately, unretried. Factored out of CreateFederation so
+// the retry behavior itself can be unit-tested with a fake attempt
+// callback, without a live Postgres unique constraint.
+func generateUniqueFederationPublicID(attempt func(code string) error) (string, error) {
+	var lastErr error
+	for i := 0; i < federationPublicIDMaxAttempts; i++ {
+		code, err := newFederationPublicID()
+		if err != nil {
+			return "", err
+		}
+		err = attempt(code)
+		if err == nil {
+			return code, nil
+		}
+		if !errors.Is(err, errFederationPublicIDCollision) {
+			return "", err
+		}
+		lastErr = err
+	}
+	return "", fmt.Errorf("pgstore: could not generate a unique federation public_id after %d attempts: %w", federationPublicIDMaxAttempts, lastErr)
+}
+
+// isUniqueViolation reports whether err is a Postgres unique_violation
+// (SQLSTATE 23505) — lib/pq is this codebase's own driver (see
+// shared/pgstore/store.go's `_ "github.com/lib/pq"` import).
+func isUniqueViolation(err error) bool {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		return pqErr.Code == "23505"
+	}
+	return false
 }
 
 type FederationAdmin struct {
@@ -36,16 +124,28 @@ type FederationBan struct {
 	RevokedAt    *time.Time
 }
 
-// CreateFederation makes a new federation owned by ownerID and returns its id.
-func (s *Store) CreateFederation(ctx context.Context, name string, ownerID int64) (int64, error) {
+// CreateFederation makes a new federation owned by ownerID and returns its
+// internal id (never shown to a user — every FK still keys on it) and its
+// randomly-generated public_id (what /newfed actually displays and what
+// /joinfed expects back, see GetFederationByPublicID).
+func (s *Store) CreateFederation(ctx context.Context, name string, ownerID int64) (int64, string, error) {
 	if err := s.UpsertUser(ctx, ownerID, "", "", "", false); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	var id int64
-	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO federations (name, owner_id) VALUES ($1, $2) RETURNING id
-	`, name, ownerID).Scan(&id)
-	return id, err
+	publicID, err := generateUniqueFederationPublicID(func(code string) error {
+		insertErr := s.db.QueryRowContext(ctx, `
+			INSERT INTO federations (name, owner_id, public_id) VALUES ($1, $2, $3) RETURNING id
+		`, name, ownerID, code).Scan(&id)
+		if insertErr != nil && isUniqueViolation(insertErr) {
+			return errFederationPublicIDCollision
+		}
+		return insertErr
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	return id, publicID, nil
 }
 
 // RenameFederation is owner-only — the caller must have already verified
@@ -55,12 +155,32 @@ func (s *Store) RenameFederation(ctx context.Context, fedID int64, newName strin
 	return err
 }
 
-// GetFederation returns nil, nil for an unknown id — not an error.
+// GetFederation returns nil, nil for an unknown internal id — not an
+// error. Internal-id lookup only; a user-typed code goes through
+// GetFederationByPublicID instead.
 func (s *Store) GetFederation(ctx context.Context, fedID int64) (*Federation, error) {
 	var f Federation
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, owner_id, created_at, updated_at FROM federations WHERE id = $1
-	`, fedID).Scan(&f.ID, &f.Name, &f.OwnerID, &f.CreatedAt, &f.UpdatedAt)
+		SELECT id, name, owner_id, public_id, created_at, updated_at FROM federations WHERE id = $1
+	`, fedID).Scan(&f.ID, &f.Name, &f.OwnerID, &f.PublicID, &f.CreatedAt, &f.UpdatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &f, nil
+}
+
+// GetFederationByPublicID resolves the random code /joinfed's caller
+// typed in (what /newfed and /fedinfo actually display) back to the real
+// federation row — returns nil, nil for an unknown code, not an error,
+// same convention as GetFederation.
+func (s *Store) GetFederationByPublicID(ctx context.Context, publicID string) (*Federation, error) {
+	var f Federation
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, owner_id, public_id, created_at, updated_at FROM federations WHERE public_id = $1
+	`, publicID).Scan(&f.ID, &f.Name, &f.OwnerID, &f.PublicID, &f.CreatedAt, &f.UpdatedAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -76,10 +196,10 @@ func (s *Store) GetFederation(ctx context.Context, fedID int64) (*Federation, er
 func (s *Store) GetFederationForGroup(ctx context.Context, groupID int64) (*Federation, error) {
 	var f Federation
 	err := s.db.QueryRowContext(ctx, `
-		SELECT f.id, f.name, f.owner_id, f.created_at, f.updated_at
+		SELECT f.id, f.name, f.owner_id, f.public_id, f.created_at, f.updated_at
 		FROM federations f JOIN federation_groups fg ON fg.federation_id = f.id
 		WHERE fg.group_id = $1
-	`, groupID).Scan(&f.ID, &f.Name, &f.OwnerID, &f.CreatedAt, &f.UpdatedAt)
+	`, groupID).Scan(&f.ID, &f.Name, &f.OwnerID, &f.PublicID, &f.CreatedAt, &f.UpdatedAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil

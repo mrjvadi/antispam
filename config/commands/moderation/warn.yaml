@@ -1,0 +1,106 @@
+# Phase 3 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and ban.yaml's own doc comment for the shared conventions this file
+# follows: legacy_id wiring, aliases documentation-only).
+#
+# UNLIKE ban/mute/kick/promote/demote/unban/unmute (the plain "resolve a
+# target -> publish one ActionRequest" shape) and UNLIKE lock/unlock (the
+# "settings_toggle" shape), warn keeps one genuinely bespoke piece of
+# business logic that a YAML file can describe as metadata but cannot
+# replace as logic: the warn-count DB increment and threshold-triggered
+# escalation to whatever action the group configured (mute by default,
+# never a hardcoded ban — see groupsettings.EffectiveWarnLimitAction).
+# execution.kind: warn_escalation is the new discriminator this task adds
+# (command.schema.json) for exactly this shape — see
+# shared/commandengine/executor/warn.go's own doc comment for the full
+# design, and its ExecuteWarn function for the real dispatch sequence this
+# file's fields drive: resolve target -> protected-target check (SAME gate
+# ban/mute/kick already get, warn is in the old harmfulModerationActions
+# set) -> delegate entirely to the real, unmodified cmdhandler.handleWarn.
+#
+# Deliberately declares NO `arguments:` list: the real handleWarn computes
+# its own "reason" as event.Args verbatim (no target-token stripping when
+# there's no reply — a real, unfixed quirk of the current behavior, not
+# reproduced generically here), so running the generic parser over
+# event.Args in this file's executor would silently diverge from what
+# handleWarn itself does with that exact same string. See warn.go's own
+# doc comment for the two other deliberate departures from Execute's
+# generic tail (no cleanup publish on success, event.Args untouched).
+id: moderation.warn
+legacy_id: warn
+version: 1
+
+command:
+  name: warn
+  aliases:
+    - warn
+    - اخطار
+    - وارن
+
+# groupsettings.PermWarn — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: Warn, Perm: groupsettings.PermWarn}).
+permission:
+  required:
+    - moderation.warn
+
+# TargetUser (any combination of reply/@username/id) — matches the OLD
+# registry entry's zero-value Target exactly (shared/commands/commands.go
+# never overrides Target for Warn).
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# Warn is in the OLD harmfulModerationActions map (permissions.go), same
+# tier as ban/kick/mute — owner/admin protection applies identically,
+# enforced by executor.ExecuteWarn reusing the exact same
+# deps.IsProtectedTarget gate Execute itself uses.
+#
+# NOTE (pre-existing gap, not fixed here — see moderationevidence.go's own
+# manualModerationActions doc comment): models.ActionWarn IS listed in
+# manualModerationActions ("worth learning from"), but the OLD dispatch's
+# own early return for `action == models.ActionWarn` (handler.go) means
+# recordModerationEvidence's call site is never actually reached for warn
+# — it only fires for ban/kick/mute today. executor.ExecuteWarn does NOT
+# call deps.RecordEvidence for exactly this reason: calling it here would
+# be a real, unrequested behavior CHANGE for warn (this migration's own
+# hard requirement is byte-identical behavior, not silently fixing
+# incidental gaps it happens to notice along the way).
+policy:
+  protected_targets:
+    - owner
+    - admin
+
+# WARN_USER maps onto models.ActionWarn by registry/symbols.go — consulted
+# ONLY for executor.Result.Action reporting (see symbols.go's own doc
+# comment on actionSymbols): the actual escalation action, if the group's
+# warn limit is reached, is chosen at runtime by
+# groupsettings.Settings.EffectiveWarnLimitAction inside handleWarn itself,
+# never by this field.
+execution:
+  action: WARN_USER
+  kind: warn_escalation
+
+# cmd.warn_notice is the REAL existing key handleWarn already produces
+# (locale.T call, warn.go) for the common case (warn count below the
+# group's limit). The escalation branch (limit reached) instead reuses the
+# existing per-action-type h.modActionConfirmText for whichever action
+# (mute/kick/ban) EffectiveWarnLimitAction chose — same "this field
+# documents/cross-checks rather than drives" relationship ban.yaml's own
+# messages.success doc comment describes.
+messages:
+  success: cmd.warn_notice
+  permission_denied: cmd.panel_no_permission
+
+# USER_WARNED is the standardized name (recorded in Metadata["engine_event"]
+# would be the pattern IF this executor wrote the audit row itself — it
+# does not: handleWarn writes its own audit row directly, Action: "warn",
+# with its own Metadata shape (warn_count/warn_limit/escalation), unrelated
+# to this field. Declared here purely for schema compliance and
+# documentation/future audit-standardization passes, same status as
+# lock.yaml's own audit.event note for its named-lock branches.
+audit:
+  event: USER_WARNED
+
+simulation:
+  enabled: true

@@ -110,3 +110,39 @@ func ToggleExists(key string) (string, bool) {
 	}
 	return toggle.Key, true
 }
+
+// PolicyKeyForToggle exposes toggleKeyToPolicyKey (lockmode.go) to tests
+// outside this package. tests/unit/rules cross-checks it against every
+// Rule Engine rule's own Violation.PolicyKey literal — the two are
+// hand-maintained string constants in two separate modules with no
+// compiler check tying them together, so a typo in either one (e.g.
+// "content.plaintext" here vs "content.plain_text" on the rule) would
+// otherwise leave a lock's panel-set mode silently unreachable, exactly
+// the failure class lockmode.go's own doc comment describes.
+func PolicyKeyForToggle(key string) (models.PolicyKey, bool) {
+	pk, ok := toggleKeyToPolicyKey[key]
+	return pk, ok
+}
+
+// AllLockToggleKeys lists every key in lockToggles, textLockToggles, and
+// serviceLockToggles (panel.go) — the three tables config/locks/*.yaml's
+// catalog is meant to fully cover. Deliberately excludes advToggles/
+// ownerToggles: those are "تنظیمات پیشرفته"/root-admin settings (dry-run,
+// welcome text, captcha enable, ...), not locks in the panel's own UI
+// sense, so they're out of scope for the lock catalog. Exported so
+// tests/unit/locks can check parity in both directions against
+// config/locks/*.yaml: every cataloged id names a real toggle (via
+// ToggleExists), and every real toggle here has a catalog entry.
+func AllLockToggleKeys() []string {
+	keys := make([]string, 0, len(lockToggles)+len(textLockToggles)+len(serviceLockToggles))
+	for _, t := range lockToggles {
+		keys = append(keys, t.Key)
+	}
+	for _, t := range textLockToggles {
+		keys = append(keys, t.Key)
+	}
+	for _, t := range serviceLockToggles {
+		keys = append(keys, t.Key)
+	}
+	return keys
+}

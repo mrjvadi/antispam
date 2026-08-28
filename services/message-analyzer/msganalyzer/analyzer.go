@@ -62,6 +62,8 @@ func newRegistry(longTextThreshold int) *rules.Registry {
 		rules.CodeRule{},
 		rules.BoldRule{},
 		rules.ItalicRule{},
+		rules.PhoneRule{},
+		rules.EmailRule{},
 	)
 }
 
@@ -413,6 +415,16 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	}
 
 	actions := models.BuildActionsFromViolations(locale.Lang(settings.Language), event, autoViolations, settings.Policies)
+
+	// Profanity reveal button (see profanityreveal.go's own doc comment):
+	// checked against every violation this message produced, not just
+	// autoViolations/the strongest one — "what did they actually say" is a
+	// question about the message, independent of which specific violation
+	// drove the delete.
+	if notice, ok := buildProfanityRevealNotice(locale.Lang(settings.Language), event, violations, actions, a.mongo != nil); ok {
+		actions = append(actions, notice)
+	}
+
 	if pctx.DryRun {
 		// Simulation (prog.md §42): every Rule already ran normally above —
 		// only the side effect changes. No Telegram action executes; what
@@ -502,6 +514,19 @@ func (a *Analyzer) archiveViolations(ctx context.Context, event models.TextEvent
 }
 
 func (a *Analyzer) normalize(text string) string {
+	return Normalize(text)
+}
+
+// Normalize is the legacy text-normalization pipeline (strip invisible
+// characters, Unicode-normalize, lowercase, collapse whitespace) that
+// builds every live message's PipelineContext.Normalized. Exported
+// (2026-08-28, command-engine Phase 5) so the read-only replay package
+// (msganalyzer/replay) can reproduce byte-for-byte the same text a live
+// Rule would have evaluated when re-running a Rule's matcher offline
+// against archived message text — a duplicated/divergent reimplementation
+// here would silently drift from the live pipeline and make "what if this
+// lock had been on" answers wrong in ways nobody would notice.
+func Normalize(text string) string {
 	text = invisibleRe.ReplaceAllString(text, "")
 	text = normalizeUnicode(text)
 	text = strings.ToLower(text)

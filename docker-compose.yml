@@ -10,7 +10,7 @@ x-common-environment: &common-environment
     POSTGRES_DB: "tgmod"
     POSTGRES_SSLMODE: "disable"
     MIGRATIONS_DIR: "./db/migrations"
-    MONGO_URI: "mongodb://mongo:27017"
+    MONGO_URI: "mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin"
     MONGO_DB: "antispam"
     GROUP_SETTINGS_CACHE_TTL: "30m"
     OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
@@ -45,7 +45,7 @@ services:
     # not a nats-server CLI flag; passing --max_payload made the container
     # print usage and exit successfully instead of starting the broker.
     command: ["-js", "-m=8222"]
-    ports: ["4222:4222", "8222:8222"]
+    ports: ["127.0.0.1:4222:4222", "127.0.0.1:8222:8222"]
     volumes: [nats-data:/data]
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8222/healthz"]
@@ -56,13 +56,15 @@ services:
     image: redis:7.2-alpine
     command:
       - redis-server
+      - --requirepass
+      - "${REDIS_PASSWORD}"
       - --appendonly yes
       - --maxmemory 256mb
       - --maxmemory-policy allkeys-lru
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
     volumes: [redis-data:/data]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "--no-auth-warning", "ping"]
       interval: 5s
       retries: 5
 
@@ -73,7 +75,7 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-localdev}"
       POSTGRES_DB: tgmod
       PGDATA: /var/lib/postgresql/data/pgdata
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -83,7 +85,8 @@ services:
 
   mongo:
     image: mongo:7
-    ports: ["27017:27017"]
+    command: ["--auth"]
+    ports: ["127.0.0.1:27017:27017"]
     volumes: [mongo-data:/data/db]
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
@@ -92,13 +95,13 @@ services:
 
   jaeger:
     image: jaegertracing/all-in-one:1.57
-    ports: ["16686:16686", "4318:4318"]
+    ports: ["127.0.0.1:16686:16686", "127.0.0.1:4318:4318"]
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
 
   prometheus:
     image: prom/prometheus:v2.52.0
-    ports: ["9090:9090"]
+    ports: ["127.0.0.1:9090:9090"]
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./infra/prometheus/alerts.yaml:/etc/prometheus/alerts.yaml:ro
@@ -109,7 +112,7 @@ services:
 
   grafana:
     image: grafana/grafana:10.4.0
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "${GRAFANA_AUTH_ANONYMOUS_ENABLED:-false}"
       GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-localdev}"
@@ -150,7 +153,7 @@ services:
       BOT_MODE_BOT9: "${BOT_MODE_BOT9:-polling}"
       BOT_TOKEN_BOT10: "${BOT_TOKEN_BOT10}"
       BOT_MODE_BOT10: "${BOT_MODE_BOT10:-polling}"
-    ports: ["8080:8080"]
+    ports: ["127.0.0.1:8080:8080"]
 
   dispatcher:
     <<: *common
@@ -270,7 +273,32 @@ services:
     volumes:
       - ./settings:/settings
 
+  # caddy fronts the gateway with automatic HTTPS (2026-08-22). Telegram —
+  # and this deployment's own self-hosted Bot API server — refuse a plain
+  # HTTP webhook, so a webhook needs TLS on a real hostname. Caddy obtains
+  # and renews the certificate for tele.ir32.site over ACME with no manual
+  # step.
+  #
+  # Only 80 and 443 are published. 80 exists because the ACME HTTP-01
+  # challenge needs it and because Caddy redirects it to HTTPS; the gateway
+  # itself is reached over the compose network, so its own port stays off
+  # the public internet.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - gateway
+
 volumes:
+  caddy-data:
+  caddy-config:
   nats-data:
   redis-data:
   postgres-data:

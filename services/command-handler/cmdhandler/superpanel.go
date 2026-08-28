@@ -25,6 +25,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -50,6 +51,9 @@ const superPanelCallbackPrefix = "sap:"
 // group-specific about any of them.
 const (
 	superPanelPickRoute   = "sap:pick"
+	// superPanelGroupsRoute is the group-list sub-page split out of the
+	// old flat home screen (see renderSuperAdminPicker's doc comment).
+	superPanelGroupsRoute = "sap:groups"
 	superPanelCloseRoute  = "sap:close"
 	superPanelAdminsRoute = "sap:admins"
 	// superPanelHelpRoute shows the /global* commands' syntax — inline
@@ -188,64 +192,180 @@ func (h *Handler) resolveGroupLabel(ctx context.Context, lang locale.Lang, group
 	return label
 }
 
-// superAdminGroupRow builds one group's row for any super-admin picker:
-// one button opens the group's FULL panel (panelpv.go's "pnv:<id>:home"
-// scheme — the exact same rendering a real group admin's own PV session
-// uses, authorized here via isSuperAdmin instead of CanManageSettings, see
-// handlePanelCallbackPV) and a second, narrower button opens this group's
-// super-admin-only settings (cross_group/dry_run — superToggles,
-// "sap:<id>:home"). Two separate routes because the full panel's own
-// تنظیمات پیشرفته legitimately excludes those two fields for every
-// viewer, super admin or not (see advToggles' own comment) — the second
-// button is the only place they're reachable at all.
+// superAdminGroupRow builds one group's row for any super-admin picker: a
+// single button opening the group's FULL panel (panelpv.go's
+// "pnv:<id>:home" scheme — the exact same rendering a real group admin's
+// own PV session uses, authorized here via isSuperAdmin instead of
+// CanManageSettings, see handlePanelCallbackPV). 2026-08-25 fix ("تمام
+// تنظیمات هر گروه باید وقتی روش زدم بیاد نه این که بغلش بنویس تنظیمات
+// ویژه"): this used to be two buttons per row — the full panel, plus a
+// second "تنظیمات ویژه" button for this group's super-admin-only settings
+// (cross_group/dry_run) — which the user found confusing. The special-
+// settings entry point now lives inside the opened panel itself (see
+// panelpv.go's addSuperAdminSettingsButton), so one tap gets a super
+// admin everything, in one place, instead of a second unexplained button
+// sitting next to the group name.
 func (h *Handler) superAdminGroupRow(ctx context.Context, lang locale.Lang, groupID int64) []inlineButton {
 	return []inlineButton{
 		{Text: h.resolveGroupLabel(ctx, lang, groupID), CallbackData: fmt.Sprintf("%s%d:home", panelCallbackPrefixPV, groupID)},
-		{Text: locale.TPlain(lang, "cmd.superpanel_group_settings_btn"), CallbackData: fmt.Sprintf("%s%d:home", superPanelCallbackPrefix, groupID)},
 	}
 }
 
-// renderSuperAdminPicker lists every group the bot knows about (has ever
-// had /setup run in it — see groupsettings.ListAllGroupIDs), plus a Close
-// button since (unlike the in-group panel) there's no implicit "top" to
-// this surface.
-func (h *Handler) renderSuperAdminPicker(ctx context.Context, lang locale.Lang) (text, markup string) {
-	groupIDs, err := h.settings.ListAllGroupIDs(ctx)
-	if err != nil {
-		h.log.Warn("superpanel: failed to list groups", logger.Error(err))
+// renderSuperAdminPicker is /superpanel's real home screen: a small fixed
+// 2-column grid of system-wide functions, mirroring /panel's own home
+// (panel.go's handlePanelCommand) instead of the flat, ever-growing list
+// this screen used to be. Found via a 2026-08-25 UX audit ("پنل ادمین
+// اصلی UX افتضاح داره"): the old version put one row per known group
+// (up to pvGroupPickerLimit=20) ahead of the six fixed admin functions, so
+// a root admin had to scroll past every group just to reach the dashboard
+// or feature switches. The group list now lives on its own page behind
+// "📁 گروه‌ها" (superPanelGroupsRoute/renderSuperAdminGroupPicker) — this
+// screen is O(1) regardless of fleet size.
+func (h *Handler) renderSuperAdminPicker(lang locale.Lang) (text, markup string) {
+	rows := [][]inlineButton{
+		{
+			{Text: locale.TPlain(lang, "cmd.superpanel_groups_btn"), CallbackData: superPanelGroupsRoute},
+			{Text: locale.TPlain(lang, "cmd.superpanel_dashboard_btn"), CallbackData: superPanelDashboardRoute},
+		},
+		{
+			{Text: locale.TPlain(lang, "cmd.superpanel_features_btn"), CallbackData: superPanelFeaturesRoute},
+			{Text: locale.TPlain(lang, "cmd.superpanel_admins_btn"), CallbackData: superPanelAdminsRoute},
+		},
+		{
+			{Text: locale.TPlain(lang, "cmd.superpanel_tabchi_btn"), CallbackData: superPanelTabchiRoute},
+			{Text: locale.TPlain(lang, "cmd.superpanel_gpatterns_btn"), CallbackData: superPanelGlobalPatternsRoute},
+		},
+		{{Text: locale.TPlain(lang, "cmd.superpanel_globalcmds_btn"), CallbackData: superPanelHelpRoute}},
+		{{
+			Text: locale.TPlain(lang, "cmd.panel_close"), CallbackData: superPanelCloseRoute,
+			Style: navButtonStyle("close"), IconCustomEmojiID: navButtonIconCustomEmojiID("close"),
+		}},
+	}
+	return locale.T(lang, "cmd.superpanel_group_title"), marshalKeyboard(rows)
+}
+
+// renderSuperAdminGroupPicker is the group-list sub-page split out of the
+// old renderSuperAdminPicker (see that function's own comment) — every
+// group the bot knows about (has ever had /setup run in it — see
+// groupsettings.ListAllGroupIDs), with a Back button to the real home
+// instead of the Close button the combined screen used to end with (this
+// is now a sub-page, not the top of the surface).
+// superAdminGroupsPageSize bounds one group-picker page — same 12-row
+// convention as /panel's own toggle pages (panelToggleRowsPerPage).
+const superAdminGroupsPageSize = 12
+
+// superPanelGroupsPageRoute builds "sap:groups:<page>" — the old flat
+// picker had a hardcoded pvGroupPickerLimit=20 with no way to see any
+// group past it at all (2026-08-25 fix: "وقتی که گروه‌ها رو میزنم بقیه‌ی
+// گروه‌ها رو نمیاره" — tapping گروه‌ها never showed groups past the
+// limit). Paginating properly means every known group is reachable, not
+// just the first 20.
+func superPanelGroupsPageRoute(page int) string {
+	return fmt.Sprintf("%s:%d", superPanelGroupsRoute, page)
+}
+
+// listAllKnownGroupIDs merges groupsettings.ListAllGroupIDs (Mongo
+// group_settings docs, only created once /setup runs) with
+// h.pg.ListDistinctGroupIDs (Postgres bot_group_permissions, written the
+// moment the bot's own membership/promotion event arrives) — 2026-08-25
+// fix ("من همه‌ی گروه‌ها رو نمی‌بینم"): a group the bot was added to but
+// where nobody ever ran /setup was invisible to the picker when it only
+// consulted the Mongo source. Deduplicated and sorted so pagination stays
+// stable across repeated calls.
+func (h *Handler) listAllKnownGroupIDs(ctx context.Context) []int64 {
+	seen := map[int64]struct{}{}
+	var out []int64
+
+	if ids, err := h.settings.ListAllGroupIDs(ctx); err != nil {
+		h.log.Warn("superpanel: failed to list groups from mongo", logger.Error(err))
+	} else {
+		for _, id := range ids {
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
+		}
 	}
 
-	rows := make([][]inlineButton, 0, len(groupIDs)+3)
-	for i, id := range groupIDs {
-		if i >= pvGroupPickerLimit {
-			break
+	if h.pg != nil {
+		if ids, err := h.pg.ListDistinctGroupIDs(ctx); err != nil {
+			h.log.Warn("superpanel: failed to list groups from postgres", logger.Error(err))
+		} else {
+			for _, id := range ids {
+				if _, ok := seen[id]; !ok {
+					seen[id] = struct{}{}
+					out = append(out, id)
+				}
+			}
 		}
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func (h *Handler) renderSuperAdminGroupPicker(ctx context.Context, lang locale.Lang, page int) (text, markup string) {
+	groupIDs := h.listAllKnownGroupIDs(ctx)
+
+	pageCount := (len(groupIDs) + superAdminGroupsPageSize - 1) / superAdminGroupsPageSize
+	if page < 0 {
+		page = 0
+	}
+	if pageCount > 0 && page >= pageCount {
+		page = pageCount - 1
+	}
+	start := page * superAdminGroupsPageSize
+	end := start + superAdminGroupsPageSize
+	if end > len(groupIDs) {
+		end = len(groupIDs)
+	}
+
+	rows := make([][]inlineButton, 0, end-start+2)
+	for _, id := range groupIDs[start:end] {
 		rows = append(rows, h.superAdminGroupRow(ctx, lang, id))
 	}
-	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_globalcmds_btn"), CallbackData: superPanelHelpRoute}})
-	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_admins_btn"), CallbackData: superPanelAdminsRoute}})
-	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_tabchi_btn"), CallbackData: superPanelTabchiRoute}})
-	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_gpatterns_btn"), CallbackData: superPanelGlobalPatternsRoute}})
-	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.superpanel_features_btn"), CallbackData: superPanelFeaturesRoute}})
+
+	nav := make([]inlineButton, 0, 2)
+	if page > 0 {
+		nav = append(nav, inlineButton{Text: locale.TPlain(lang, "cmd.panel_previous_page"), CallbackData: superPanelGroupsPageRoute(page - 1), Style: navButtonStyle("prev_page"), IconCustomEmojiID: navButtonIconCustomEmojiID("prev_page")})
+	}
+	if page+1 < pageCount {
+		nav = append(nav, inlineButton{Text: locale.TPlain(lang, "cmd.panel_next_page"), CallbackData: superPanelGroupsPageRoute(page + 1), Style: navButtonStyle("next_page"), IconCustomEmojiID: navButtonIconCustomEmojiID("next_page")})
+	}
+	if len(nav) > 0 {
+		rows = append(rows, nav)
+	}
+
 	rows = append(rows, []inlineButton{{
-		Text: locale.TPlain(lang, "cmd.panel_close"), CallbackData: superPanelCloseRoute,
-		Style: navButtonStyle("close"), IconCustomEmojiID: navButtonIconCustomEmojiID("close"),
+		Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: superPanelPickRoute,
+		Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back"),
 	}})
 
-	header := "cmd.superpanel_pick_header"
 	if len(groupIDs) == 0 {
-		header = "cmd.superpanel_no_groups"
+		return locale.T(lang, "cmd.superpanel_no_groups"), marshalKeyboard(rows)
 	}
-	return locale.T(lang, header), marshalKeyboard(rows)
+	body := fmt.Sprintf("%s\n\n%s", locale.T(lang, "cmd.superpanel_pick_header"), fmt.Sprintf(locale.T(lang, "cmd.panel_page_label"), page+1, pageCount))
+	return body, marshalKeyboard(rows)
 }
 
 // renderSuperAdminHelp is a static reference screen for the /global*
 // commands (see globaladmin.go) — informational only, no live data.
 func renderSuperAdminHelp(lang locale.Lang) (text, markup string) {
-	rows := [][]inlineButton{{{
-		Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: superPanelPickRoute,
-		Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back"),
-	}}}
+	rows := [][]inlineButton{
+		// Global audit-log/ban-list viewers (2026-08-25 addition) live here
+		// rather than on renderSuperAdminPicker's own button grid — that
+		// grid is owned by another workstream and this screen is already
+		// the natural "system-wide reference" landing spot for cross-fleet
+		// information, see globalauditpanel.go's own doc comment.
+		{
+			{Text: locale.TPlain(lang, "cmd.superpanel_auditlog_btn"), CallbackData: superPanelAuditLogRoute},
+			{Text: locale.TPlain(lang, "cmd.superpanel_banlist_global_btn"), CallbackData: superPanelBanListRoute},
+		},
+		{{
+			Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: superPanelPickRoute,
+			Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back"),
+		}},
+	}
 	return locale.T(lang, "cmd.superpanel_help_text"), marshalKeyboard(rows)
 }
 
@@ -308,7 +428,7 @@ func (h *Handler) handleSuperPanelCommand(ctx context.Context, event models.Comm
 		return
 	}
 
-	text, markup := h.renderSuperAdminPicker(ctx, lang)
+	text, markup := h.renderSuperAdminPicker(lang)
 	send := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup, BotID: botID, InteractivePanel: true}
 	h.publishBestEffort(ctx, send.ActionSubject(), send)
 }
@@ -336,7 +456,19 @@ func (h *Handler) handleSuperPanelCallback(ctx context.Context, event models.Pan
 		return
 	}
 	if event.Data == superPanelPickRoute {
-		text, markup := h.renderSuperAdminPicker(ctx, lang)
+		text, markup := h.renderSuperAdminPicker(lang)
+		h.publishPanelEdit(ctx, event, lang, text, markup)
+		h.answerPanelCallback(ctx, event, "")
+		return
+	}
+	if event.Data == superPanelGroupsRoute || strings.HasPrefix(event.Data, superPanelGroupsRoute+":") {
+		page := 0
+		if rest, ok := strings.CutPrefix(event.Data, superPanelGroupsRoute+":"); ok {
+			if p, err := commands.ParseInt(rest, 10, 64); err == nil {
+				page = int(p)
+			}
+		}
+		text, markup := h.renderSuperAdminGroupPicker(ctx, lang, page)
 		h.publishPanelEdit(ctx, event, lang, text, markup)
 		h.answerPanelCallback(ctx, event, "")
 		return
@@ -349,6 +481,12 @@ func (h *Handler) handleSuperPanelCallback(ctx context.Context, event models.Pan
 	}
 	if event.Data == superPanelAdminsRoute {
 		text, markup := h.renderSuperAdminsList(ctx, lang)
+		h.publishPanelEdit(ctx, event, lang, text, markup)
+		h.answerPanelCallback(ctx, event, "")
+		return
+	}
+	if event.Data == superPanelDashboardRoute {
+		text, markup := h.renderDashboard(ctx, lang)
 		h.publishPanelEdit(ctx, event, lang, text, markup)
 		h.answerPanelCallback(ctx, event, "")
 		return
@@ -377,6 +515,11 @@ func (h *Handler) handleSuperPanelCallback(ctx context.Context, event models.Pan
 	}
 	if event.Data == superPanelTabchiRoute {
 		text, markup := h.renderTabchiSuspects(ctx, lang)
+		h.publishPanelEdit(ctx, event, lang, text, markup)
+		h.answerPanelCallback(ctx, event, "")
+		return
+	}
+	if text, markup, handled := h.handleGlobalAuditPanelCallback(ctx, event.Data, lang); handled {
 		h.publishPanelEdit(ctx, event, lang, text, markup)
 		h.answerPanelCallback(ctx, event, "")
 		return
@@ -427,7 +570,7 @@ func (h *Handler) handleSuperPanelCallback(ctx context.Context, event models.Pan
 	var text, markup, toast string
 	switch {
 	case action == "home":
-		text, markup = renderToggleSectionPage(lang, snap.Settings, "cmd.superpanel_group_title", superToggles, "superpanel", 0, "")
+		text, markup = renderToggleSectionPage(lang, snap.Settings, "cmd.superpanel_group_settings_header", superToggles, "superpanel", 0, "")
 
 	case strings.HasPrefix(action, "tg:"):
 		key := strings.TrimPrefix(action, "tg:")
@@ -452,7 +595,7 @@ func (h *Handler) handleSuperPanelCallback(ctx context.Context, event models.Pan
 			Reason:   fmt.Sprintf("super-admin panel toggle: %s -> %v", toggle.Key, newVal),
 			Metadata: map[string]any{"field": toggle.Key, "value": newVal, "version": after.Version, "source": "superpanel"},
 		})
-		text, markup = renderToggleSectionPage(lang, after.Settings, "cmd.superpanel_group_title", superToggles, "superpanel", 0, "")
+		text, markup = renderToggleSectionPage(lang, after.Settings, "cmd.superpanel_group_settings_header", superToggles, "superpanel", 0, "")
 		toast = locale.TPlain(lang, "cmd.panel_updated")
 
 	default:

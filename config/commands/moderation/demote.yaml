@@ -1,0 +1,65 @@
+# Phase 1 migration — see ban.yaml's own doc comment for shared
+# conventions. Demote has no bespoke behavior at all in the old system
+# (mapCommandToAction's Demote case always returns (models.ActionDemote,
+# 0), no duration, no custom title) — a pure "plain ActionType" command
+# like ban, just with no protected-target policy (see below).
+#
+# legacy_id "demote" is the load-bearing field, same mechanism as
+# ban.yaml. aliases below are the REAL current words from
+# settings/commands.json's "telegramadmin.remove" entry.
+id: moderation.demote
+legacy_id: demote
+version: 1
+
+command:
+  name: demote
+  aliases:
+    - demote
+    - تنزل
+    - عزل
+
+# "moderation.demote" maps onto groupsettings.PermManageAdmins by
+# registry/symbols.go, matching the OLD registry entry
+# ({ID: Demote, Perm: groupsettings.PermManageAdmins}).
+permission:
+  required:
+    - moderation.demote
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# "reason" is the same additive, audit-only capability ban.yaml
+# introduced — the old system never captured free text after /demote at
+# all.
+arguments:
+  - name: reason
+    type: text
+    required: false
+    consume_rest: true
+
+# Demote is NOT in the OLD harmfulModerationActions map — stripping admin
+# rights isn't a "harmful" action needing owner/admin target protection
+# (and demoting is already gated by CanManageAdmins upstream of this
+# command entirely), so no protected-target check and no
+# moderation-evidence recording apply, matching the old generic tail
+# exactly.
+policy: {}
+
+# "DEMOTE_USER" maps onto models.ActionDemote by registry/symbols.go.
+execution:
+  action: DEMOTE_USER
+
+# cmd.mod_demote_done is the REAL existing key already produced for
+# models.ActionDemote by modActionConfirmKey.
+messages:
+  success: cmd.mod_demote_done
+  permission_denied: cmd.panel_no_permission
+
+audit:
+  event: USER_DEMOTED
+
+simulation:
+  enabled: true

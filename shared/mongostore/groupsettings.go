@@ -120,6 +120,8 @@ type GroupSettingsDoc struct {
 	BlockCode           bool `bson:"block_code"`
 	BlockBold           bool `bson:"block_bold"`
 	BlockItalic         bool `bson:"block_italic"`
+	BlockPhone          bool `bson:"block_phone"`
+	BlockEmail          bool `bson:"block_email"`
 
 	BlockCyrillic     bool `bson:"block_cyrillic"`
 	BlockEnglishText  bool `bson:"block_english_text"`
@@ -193,7 +195,15 @@ type GroupSettingsDoc struct {
 	// Phase 2, see groupsettings.Settings's own fields of the same name.
 	AllowedUsernames      []string `bson:"allowed_usernames,omitempty"`
 	AllowedForwardSources []string `bson:"allowed_forward_sources,omitempty"`
+	AllowedDomains        []string `bson:"allowed_domains,omitempty"`
 	TempMediaSecs         *int     `bson:"temp_media_secs,omitempty"`
+
+	// ForwardLockMode (2026-08-29, "قفل فوروارد" mode picker) — see
+	// groupsettings.Settings.ForwardLockMode for the full rationale.
+	// Omitempty is safe: "" already means "all" (today's exact
+	// pre-existing behavior), so a document that never wrote this key at
+	// all reads back identically to one that explicitly wrote "".
+	ForwardLockMode string `bson:"forward_lock_mode,omitempty"`
 
 	// ChatStatus (Plan 017 Phase B sub-step 2 — plan 050) — see
 	// groupsettings.Settings.ChatStatus for the full rationale. Found

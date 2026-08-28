@@ -283,6 +283,13 @@ type Settings struct {
 	BlockBold           bool `json:"block_bold,omitempty"`            // بولد: a bold entity
 	BlockItalic         bool `json:"block_italic,omitempty"`          // ایتالیک: an italic entity
 
+	// spec/44-CURRENT-STATE-MAPPING.md item #2 (2026-08-25): plain-text
+	// pattern locks. BlockNumbers above only catches Telegram's own
+	// structural phone_number entity (auto-linked numbers); BlockPhone
+	// catches phone-shaped digit runs Telegram never entity-tags at all.
+	BlockPhone bool `json:"block_phone,omitempty"` // تلفن: a phone-number-shaped digit run in plain text
+	BlockEmail bool `json:"block_email,omitempty"` // ایمیل: an email address in plain text
+
 	// Content locks (message-analyzer Rule Engine — see rules/checks_lang.go).
 	BlockCyrillic     bool `json:"block_cyrillic,omitempty"`
 	BlockEnglishText  bool `json:"block_english_text,omitempty"`
@@ -454,6 +461,30 @@ type Settings struct {
 	// log like notes/filters.
 	AllowedUsernames      []string `json:"allowed_usernames,omitempty"`
 	AllowedForwardSources []string `json:"allowed_forward_sources,omitempty"`
+	// ForwardLockMode (2026-08-29, explicit user request — "وقتی قفل
+	// فوروارد رو میزنیم بتونیم نوعشو انتخاب کنیم") narrows what BlockForwarded
+	// actually blocks, once it's on: "" (empty) or "all" blocks every
+	// forward (today's exact behavior — the only mode that ever existed
+	// before this field), "channel" blocks only a channel-origin forward,
+	// "user" blocks only a user-origin forward (including Telegram's
+	// "hidden_user" origin — a forward-privacy user is still a user, just
+	// anonymous to the sender). The empty string is deliberately also
+	// "all", not a separate "unset" state: a group whose BlockForwarded
+	// was already on before this field existed has never pressed any of
+	// the new mode buttons, so its stored document simply lacks this key —
+	// it must keep blocking every forward exactly as before, never
+	// silently narrow to a mode nobody chose. Set only via "قفل فوروارد"'s
+	// own inline-keyboard mode picker (command-handler's
+	// forwardlockmode.go), never typed directly. See
+	// rules.ForwardedRule.Evaluate for the enforcement side and
+	// dispatcher's forwardOriginType for how a forward's real origin
+	// category is detected.
+	ForwardLockMode string `json:"forward_lock_mode,omitempty"`
+	// AllowedDomains (2026-08-25, "این ها رو میتونی وایت لیست کنی؟"): a
+	// domain in this list never counts toward LinkRule's link limit, so an
+	// admin can keep «قفل لینک» on for spam links while still allowing a
+	// specific site (e.g. their own channel/shop).
+	AllowedDomains []string `json:"allowed_domains,omitempty"`
 
 	// TempMediaSecs (plan 089 Phase 2, رسانه موقت): when set, any
 	// user-sent media message is auto-deleted this many seconds after it's
@@ -579,6 +610,11 @@ type RulePolicy struct {
 // full command registry is under 60 entries, so this is generous, not a
 // real constraint on legitimate use.
 const MaxDisabledCommands = 60
+
+// MaxAllowedUsernames/MaxAllowedDomains bound Settings.AllowedUsernames/
+// AllowedDomains, same "سقف تعداد" reasoning as MaxDisabledCommands.
+const MaxAllowedUsernames = 100
+const MaxAllowedDomains = 100
 
 // ProtectedCommands can never be disabled (plan 008 §8.7: "فرمان‌های
 // حیاتی setup/panel/help و فرمان‌های مالک bot نباید به‌سادگی lockout
@@ -772,10 +808,41 @@ func defaultSettings() Settings {
 }
 
 const (
-	DefaultAutoDeleteSecs      = 180
+	// DefaultAutoDeleteSecs changed from 180 to 0 (= keep forever, see
+	// LegacyAutoDeleteSecsToPolicy's own "<= 0 یعنی keep" doc comment) on
+	// 2026-08-29, direct live user report: "چرا تمام پیام‌ها بعد از یه
+	// زمانی پاک می‌شن حتی پیام استارت" (why do ALL messages get deleted
+	// after a while, even the /start message). Every ActionSendMessage
+	// this project sends — command confirmations, /start's own reply,
+	// everything — goes through mutetracking.go's deleteAfterSeconds,
+	// which resolves this exact default whenever a group has never
+	// explicitly configured its own auto-delete duration (see
+	// resolveMessageLifetimePolicy/LegacyAutoDeleteSecsToPolicy). 180s
+	// was this project's own inherited default (mirroring "the old
+	// Postgres groups table's own column default," per this const's
+	// original neighboring comment) — never something an admin opted
+	// into, and clearly not what a real admin wants for e.g. /start's
+	// reply in their own private chat with the bot. Existing groups
+	// already storing the OLD 180 default (not a real customization) are
+	// self-healed back to "keep" by legacyAutoDeleteSecsMigration below,
+	// the same AppVersion-bump mechanism this file already uses for
+	// additive field backfills.
+	DefaultAutoDeleteSecs      = 0
 	DefaultBotMessageDedupSecs = 60
 	DefaultCommandCleanupSecs  = 180
 )
+
+// legacyAutoDeleteSecsPre20260829 is the OLD DefaultAutoDeleteSecs value
+// (180) that every pre-existing group's stored Settings document has,
+// purely because it was the default at the time — not a real admin
+// choice (an admin who explicitly wants a 3-minute auto-delete would have
+// to have picked exactly the same number as the old default by
+// coincidence, vanishingly unlikely). Named separately from the live
+// DefaultAutoDeleteSecs constant above specifically so this migration's
+// intent (match the OLD default, regardless of what the live default is
+// today or becomes in the future) never silently changes meaning if
+// DefaultAutoDeleteSecs is edited again later.
+const legacyAutoDeleteSecsPre20260829 = 180
 
 // CurrentAppVersion (2026-08-18) is bumped by hand exactly once per
 // deploy that adds/renames/removes a Settings field an existing group's
@@ -787,7 +854,25 @@ const (
 // use of this mechanism: every existing group's document gets the new
 // field's default persisted on its next read, with no admin action and
 // no existing value touched.
-const CurrentAppVersion = 6
+// Bumped to 9 on 2026-08-29 for the DefaultAutoDeleteSecs 180->0 default
+// change (see that constant's own doc comment) — this version's backfill
+// (applyVersionMigrations) resets a group's stored AutoDeleteSecs back to
+// unset when it's still exactly the OLD default, so existing groups get
+// the same "keep by default" behavior new groups now get automatically,
+// without touching a value any admin genuinely customized to something
+// else.
+const CurrentAppVersion = 9
+
+// applyVersionMigrations runs every one-time backfill a group's document
+// needs to catch up from its stored AppVersion to CurrentAppVersion —
+// called from maybeBackfillVersion. Each migration checks its own
+// precondition (never assumes the document is at any particular prior
+// version) so this stays correct however far behind a document is.
+func applyVersionMigrations(fromVersion int, s *Settings) {
+	if fromVersion < 9 && s.AutoDeleteSecs != nil && *s.AutoDeleteSecs == legacyAutoDeleteSecsPre20260829 {
+		s.AutoDeleteSecs = nil
+	}
+}
 
 // DefaultSettings is the exported form of defaultSettings, for callers (e.g.
 // the /setup command) that need to explicitly persist the system defaults

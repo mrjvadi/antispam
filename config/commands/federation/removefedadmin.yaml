@@ -1,0 +1,54 @@
+# See addfedadmin.yaml's own doc comment for shared conventions and the
+# full design rationale. This file is addfedadmin's mirror: same list
+# (fedadmins), opposite direction.
+id: federation.removefedadmin
+legacy_id: removefedadmin
+version: 1
+
+command:
+  name: removefedadmin
+  aliases:
+    - removefedadmin
+    - حذف مدیر فدراسیون
+    - عزل فدراسیون
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: RemoveFedAdmin, Perm: PermConfig}).
+permission:
+  required:
+    - federation.removefedadmin
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+    - id
+
+# No policy section: handleRemoveFedAdminCommand never calls
+# isProtectedTarget, same reasoning as addfedadmin.yaml's own doc comment.
+execution:
+  # REMOVE_FEDADMIN is documentation-only — see addfedadmin.yaml's own
+  # note on ADD_FEDADMIN for why this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: REMOVE_FEDADMIN
+  kind: list_membership
+  list_membership:
+    list: fedadmins
+    direction: remove
+
+# cmd.removefedadmin_done is the REAL existing key
+# handleRemoveFedAdminCommand already produces (locale.T call,
+# federation.go) for a successful remove.
+messages:
+  success: cmd.removefedadmin_done
+  permission_denied: cmd.fed_admin_required
+
+# FEDADMIN_REMOVED is documentation-only and, like addfedadmin.yaml's own
+# FEDADMIN_ADDED, never actually written — handleRemoveFedAdminCommand
+# writes no audit row at all (see addfedadmin.yaml's own header note).
+audit:
+  event: FEDADMIN_REMOVED
+
+simulation:
+  enabled: false

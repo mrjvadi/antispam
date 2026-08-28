@@ -24,6 +24,14 @@ COPY --from=builder /bin/worker /worker
 # Every service runs the idempotent migration bootstrap on startup. Keep the
 # migration bundle in the runtime image at the configured ./db/migrations path.
 COPY --from=builder /src/db/migrations /db/migrations
+# command-handler's declarative command engine (shared/commandengine)
+# reads config/commands/**/*.yaml + config/schemas/*.json at startup —
+# same "ship the data directory next to the binary" pattern as
+# db/migrations above. Missing is not fatal (commandengine.Init fails
+# closed: every command just keeps running through the old hardcoded
+# registry), but was silently missing entirely before this line, so the
+# Phase 0 pilot (/ban) never actually activated in a built image.
+COPY --from=builder /src/config /config
 
 # SERVICE env var تعیین میکنه کدوم سرویس اجرا بشه (خالی = همه، dev mode):
 # gateway | dispatcher | message-analyzer | command-handler |

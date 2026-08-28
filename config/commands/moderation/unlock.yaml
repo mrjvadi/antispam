@@ -1,0 +1,51 @@
+# See lock.yaml's own doc comment for shared conventions and the full
+# design rationale (execution.kind: settings_toggle,
+# shared/commandengine/executor/lock.go's ExecuteLock). This file is
+# unlock's mirror: same shape, opposite direction, and no mode support.
+id: moderation.unlock
+legacy_id: unlock
+version: 1
+
+command:
+  name: unlock
+  aliases:
+    - unlock
+    - باز
+
+permission:
+  required:
+    - moderation.unlock
+
+target:
+  required: false
+  types:
+    - none
+
+execution:
+  action: REOPEN_GROUP
+  kind: settings_toggle
+  settings_toggle:
+    # Resolving a named lock under THIS command turns it OFF.
+    direction: unlock
+    # "باز کردن لینک اخطار" would be contradictory — a mode word is only
+    # ever parsed on the "lock" direction (lock.yaml). Mirrors
+    # handler.go's own `if action == models.ActionLockGroup` gate around
+    # splitLockMode, which never runs for unlock.
+    supports_mode: false
+
+# cmd.mod_unlock_done is the REAL existing key modActionConfirmKey
+# already produces for models.ActionReopenGroup — consulted ONLY by the
+# whole-group branch ("باز کردن گروه"/"unlock group"), same as lock.yaml's
+# own messages.success.
+messages:
+  success: cmd.mod_unlock_done
+  permission_denied: cmd.panel_no_permission
+
+# GROUP_UNLOCKED is the standardized name for the whole-group branch only
+# — see lock.yaml's own doc comment on audit.event for the full
+# explanation (pgstore.AuditEntry.Action stays "reopen_group").
+audit:
+  event: GROUP_UNLOCKED
+
+simulation:
+  enabled: false

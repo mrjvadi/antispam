@@ -193,7 +193,19 @@ type TextEvent struct {
 	// user (Telegram gives no "source chat" identity to whitelist there).
 	// ForwardedRule checks this against Settings.AllowedForwardSources.
 	ForwardSource string `json:"forward_source,omitempty"`
-	IsInlineBot   bool   `json:"is_inline_bot,omitempty"` // sent via an inline bot (via_bot present)
+	// ForwardOriginType (2026-08-29, "قفل فوروارد" mode picker) is set only
+	// for a forward: Telegram's real forward_origin "type" discriminator —
+	// "user", "hidden_user", "chat", or "channel" (Bot API 7.0+'s
+	// MessageOrigin union; see dispatcher's forwardOriginType) — or "" when
+	// IsForwarded is true but the origin couldn't be parsed (e.g. a legacy
+	// forward_date-only forward with no forward_origin at all). A different
+	// job from ForwardSource above: that field is a specific channel's
+	// IDENTITY for the AllowedForwardSources exemption allowlist; this one
+	// is the coarse origin CATEGORY groupsettings.Settings.ForwardLockMode
+	// filters on ("all"/"channel"/"user"). ForwardedRule consults both,
+	// against different settings, in that order (allowlist first).
+	ForwardOriginType string `json:"forward_origin_type,omitempty"`
+	IsInlineBot       bool   `json:"is_inline_bot,omitempty"` // sent via an inline bot (via_bot present)
 	// BotLabel is which configured bot (e.g. "bot1", matching BOT_LABELS/
 	// BOT_TOKEN_<LABEL>) this update arrived through — dispatcher already
 	// knows this from the NATS subject it consumed
@@ -732,6 +744,12 @@ const (
 	ViolationCode      ViolationType = "code_format"
 	ViolationBold      ViolationType = "bold_format"
 	ViolationItalic    ViolationType = "italic_format"
+
+	// spec/44-CURRENT-STATE-MAPPING.md item #2 (2026-08-25) — plain-text
+	// pattern locks, complementing NumbersRule (which only catches
+	// Telegram's own structural phone_number entity).
+	ViolationPhone ViolationType = "phone_number_text"
+	ViolationEmail ViolationType = "email_text"
 )
 
 type Violation struct {
@@ -865,13 +883,25 @@ func displayLabel(event TextEvent) string {
 // path's own dual-action shape.
 func actionsFromPolicy(event TextEvent, worst Violation, spec PolicySpec, reason string) []ActionRequest {
 	var actions []ActionRequest
+	actionType, hasAction := spec.Action.ToActionType()
+	// PolicyActionDeleteOnly's ActionType IS ActionDelete (see
+	// PolicyAction.ToActionType's own doc comment) — lockmode.go's real
+	// production shape sets Delete=true alongside Action for every mode,
+	// including delete_only, so without this check both branches below
+	// would each append their own identical ActionDelete, publishing the
+	// same delete twice for every hit of any lock in plain "delete" mode.
+	// Found 2026-08-28 (live report, "قفل فورارد کار نمیکنه" — the
+	// forward-lock report itself turned out to be an unrelated
+	// VIP-exemption test artifact, but this duplicate was real and
+	// present for every lock, not just forward).
+	deleteAlreadyCoveredByAction := spec.Delete && hasAction && actionType == ActionDelete
 	if spec.Delete {
 		actions = append(actions, ActionRequest{
 			GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID,
 			Action: ActionDelete, Reason: reason, RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence,
 		})
 	}
-	if actionType, ok := spec.Action.ToActionType(); ok {
+	if hasAction && !deleteAlreadyCoveredByAction {
 		// Deliberately group-scoped, even for PolicyActionBan — the
 		// existing severity-3 fallback's ActionGlobalBan (ban across every
 		// group this bot serves) is a distinct, more drastic action Plan

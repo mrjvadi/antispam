@@ -189,8 +189,10 @@ toast های `answerCallbackQuery`) با `PlainEmoji()` (همیشه یونیکد
   `command_id → {lang: [کلمه‌ها]}`. `ID`/`Route`/`Perm` هر فرمان همچنان Go
   constant می‌مونن (منطق مسیریابی/دسترسیه، نه متن)، فقط خودِ کلمه‌ها JSON شدن.
 - **override اختیاری** — همون پوشه‌ی `LOCALE_LANG_DIR`، فایل رزرو‌شده‌ی
-  `<dir>/commands.json`: `{"ban": {"fa": ["بزن"]}}` یعنی «بزن» هم مثل «بن»
-  فرمان بن رو صدا می‌زنه، برای همه‌ی گروه‌ها.
+  `<dir>/commands.json`، به همون شکل گروه‌بندی‌شده‌ی شیء+عملیات که
+  `settings/commands.json` استفاده می‌کنه (شناسه‌ی واقعی همیشه فیلد `id`
+  است): `{"ban": {"set": {"id": "ban", "fa": ["بزن"]}}}` یعنی «بزن» هم مثل
+  «بن» فرمان بن رو صدا می‌زنه، برای همه‌ی گروه‌ها.
 - **توزیع با NATS KV** — bucket جدای `command-triggers`
   (`commands.PublishTriggers`/`commands.Watch`)، همون الگوی متن/ایموجی —
   `locale-service` تنها ناظر دیسکه، بقیه فقط `commands.Watch` رو صدا می‌زنن.

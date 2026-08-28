@@ -55,7 +55,7 @@ func (h *Handler) handleExemptCommand(ctx context.Context, event models.CommandE
 	confirm := models.ActionRequest{
 		GroupID: event.ChatID,
 		Action:  models.ActionSendMessage,
-		Reason:  locale.T(lang, confirmKey),
+		Reason:  locale.T(lang, confirmKey, locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))),
 	}
 	h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
 

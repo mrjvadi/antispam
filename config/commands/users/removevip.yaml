@@ -1,0 +1,44 @@
+# See exempt.yaml's own doc comment for shared conventions, and
+# addvip.yaml's own doc comment for VIP-specific rationale. This file is
+# addvip's mirror: same list, opposite direction.
+id: users.removevip
+legacy_id: removevip
+version: 1
+
+command:
+  name: removevip
+  aliases:
+    - removevip
+    - حذف ویژه
+    - لغو ویژه
+
+permission:
+  required:
+    - users.removevip
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+execution:
+  action: REMOVE_VIP
+  kind: list_membership
+  list_membership:
+    list: vip
+    direction: remove
+
+# cmd.removevip_confirm is the REAL existing key handleVIPCommand already
+# produces for a successful removevip.
+messages:
+  success: cmd.removevip_confirm
+  permission_denied: cmd.panel_no_permission
+
+# See addvip.yaml's own doc comment on audit.event — same pre-existing gap
+# (no audit row written today), not fixed here.
+audit:
+  event: VIP_REMOVED
+
+simulation:
+  enabled: false

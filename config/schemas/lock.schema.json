@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antispamv2.internal/schemas/lock.schema.json",
+  "title": "Lock definition",
+  "description": "Phase 2 (Decision Engine completion) catalog schema for config/locks/*.yaml — every real lock this bot has, structural (dispatcher/routemessage.go short-circuits) and Rule-Engine-backed (services/message-analyzer/msganalyzer/rules, consulted via models.BuildActionsFromViolations) alike. Extended from Phase 0's deliberately bare stub now that a real instance file exists to validate against — still a flat catalog, not a dependency graph (requires/conflicts stay plain id lists; no example of a real dependency case was found, see the master plan's own 'Lock dependency modeling' section). DATA ONLY in this phase: nothing in shared/commandengine or the running services loads or validates against this file yet (see tests/unit/locks' own loader/parity test, which is the only current reader) — that wiring is a later phase's job, same discipline as command.schema.json's own pilot-only Phase 0 scope.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "category", "enforcement", "help_key"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "The /panel toggle key — panelToggle.Key in services/command-handler/cmdhandler/panel.go's lockToggles/textLockToggles/serviceLockToggles/ownerToggles/advToggles tables. Also what a typed 'قفل <id>' command resolves via settings/enumwords's lock_name catalog, and the suffix of the pnl:tg:<id> callback_data a panel button press sends."
+    },
+    "category": {
+      "type": "string",
+      "enum": ["media", "content", "text_script", "member", "command", "service", "owner", "advanced"],
+      "description": "Which config/locks/*.yaml file this entry lives in and, independently, which semantic group it belongs to (a file may mix categories the same way panel.go's own lockToggles table mixes media and non-media structural locks)."
+    },
+    "enforcement": {
+      "type": "string",
+      "enum": ["structural", "rule_engine", "bespoke"],
+      "description": "structural = services/dispatcher/dispatcher/routemessage.go decides before message-analyzer ever sees the message (publishDelete/publishPolicyOrDelete). rule_engine = a services/message-analyzer/msganalyzer/rules.Rule sets Violation.PolicyKey, consulted by models.BuildActionsFromViolations. bespoke = enforced by its own dedicated code path outside the PolicyKey/Policies mechanism entirely (e.g. Tabchi's ban logic, or a feature/engine-level opt-in flag that gates a whole subsystem rather than one message check) — such a lock legitimately has no policy_key and no lock-mode support."
+    },
+    "policy_key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.]*$",
+      "description": "The models.PolicyKey (shared/models/policyspec.go) this lock's enforcement path looks up in groupsettings.Settings.Policies — the same string that must appear, verbatim, on both sides: the rule's Violation{PolicyKey: ...} literal (or dispatcher's publishPolicyOrDelete call) and cmdhandler's toggleKeyToPolicyKey map (services/command-handler/cmdhandler/lockmode.go). Omitted entirely for a lock with no policy-driven enforcement path (every service-message lock, and every 'bespoke' entry above) — never an empty string standing in for 'none'."
+    },
+    "supports_mode": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether /panel's lock-mode row (پاک کردن / اخطار / سکوت / مسدود — lockmode.go's lockSupportsMode) applies to this lock, i.e. whether toggleKeyToPolicyKey has an entry for it. Always false when policy_key is absent — a lock with nothing to look up has nothing to change the mode of."
+    },
+    "triggers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enable": { "type": "array", "items": { "type": "string" } },
+        "disable": { "type": "array", "items": { "type": "string" } }
+      },
+      "description": "Optional, documentation-only mirror of settings/enumwords's lock_name enum trigger words for this id — not re-declared as a second source of truth by this Phase's catalog, so most entries omit this entirely."
+    },
+    "help_key": {
+      "type": "string",
+      "pattern": "^cmd\\.help_lock_[a-z0-9_]+$",
+      "description": "The settings/fa.json + settings/en.json locale key rendered on راهنما's per-lock detail page (renderHelpTopicDetail / panelHelpLockPrefix in panel.go) — always \"cmd.help_lock_<id>\", pinned as an invariant by services/command-handler/cmdhandler/lockaudit_test.go's TestEveryLockHasHelpText."
+    },
+    "requires": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Other lock ids that must already be enabled for this one to make sense. Plain id list, not a graph engine — empty/omitted for every lock cataloged in this phase; no real dependency case has been found yet."
+    },
+    "conflicts": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Other lock ids that cannot be enabled at the same time as this one. Same plain-list shape as requires; empty/omitted for every lock cataloged in this phase."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["supports_mode"],
+        "properties": { "supports_mode": { "const": true } }
+      },
+      "then": { "required": ["policy_key"] }
+    }
+  ]
+}

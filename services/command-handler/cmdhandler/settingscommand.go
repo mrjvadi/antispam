@@ -122,7 +122,154 @@ func settingsConfirmation(lang locale.Lang, field, value string) string {
 // anyone in it — see the caller in handle() for why. Re-running it on an
 // already-configured group is a real settings change and requires
 // PermConfig like any other.
-func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEvent) {
+// setupPresetCommands maps every "/setup" family command id — the plain
+// one plus every ready-made group-type variant (2026-08-28 user request:
+// "نصب گروه چت"/"نصب گروه برنامه‌نویسی"/"نصب گروه هوش مصنوعی" و چندتای
+// دیگه) — to the category applySetupPreset switches on. Plain Setup maps
+// to "", which applySetupPreset treats identically to "chat": this
+// project's original, single-profile /setup default, byte-for-byte
+// unchanged from before presets existed.
+var setupPresetCommands = map[commands.ID]string{
+	commands.Setup:            "",
+	commands.SetupChat:        "chat",
+	commands.SetupProgramming: "programming",
+	commands.SetupAI:          "ai",
+	commands.SetupEducation:   "education",
+	commands.SetupGaming:      "gaming",
+}
+
+// applySetupPreset applies category's starting lock/settings profile on
+// top of groupsettings.DefaultSettings() — a genuinely different starting
+// point per real group type, not the same defaults with a different
+// label. This is a STARTING POINT only: every value here is a normal
+// /panel toggle an admin can change afterward exactly like any other
+// setting, nothing about a preset is a locked-in mode.
+//
+//   - "" / "chat": this project's original, single-profile default — a
+//     general chat group has no reason to need open links/files, so it
+//     stays strict (no links, no files, forwards/service messages/unknown
+//     bots/bot-adders/public commands all blocked).
+//   - "programming": links and files are core to how a coding group
+//     actually works (repo/package/doc links, code snippets, screenshots)
+//     — locking those down the way the generic default does would break
+//     the group's whole purpose. Forwards/service noise/bot spam still
+//     blocked, since none of that is specific to programming content.
+//   - "ai": same reasoning as programming — links to papers, models,
+//     tools, and datasets are the normal content of an AI discussion
+//     group, and files (dataset samples, model outputs, screenshots) are
+//     just as normal. Kept identical to programming's profile rather than
+//     inventing an artificial difference between two group types with the
+//     same real access needs.
+//   - "education": course groups regularly need to both share files
+//     (readings, slides, assignments) and forward useful material from
+//     other channels (an announcement, a resource someone found
+//     elsewhere) — the only category here that leaves forwards unblocked,
+//     since forcing a teacher to re-type/re-upload someone else's post
+//     just to share it works against the group's purpose.
+//   - "gaming": clips and screenshots are the normal currency of a gaming
+//     community, so files stay open — but gaming groups are also a
+//     favorite target for spam/scam links (free-item scams, cheat-seller
+//     ads), so the strict link lock stays on, same as the generic default.
+func applySetupPreset(category string, s *groupsettings.Settings) {
+	zero := 0
+	s.BlockTelegramService = true
+	s.BlockUnknownBots = true
+	s.BlockBotAdder = true
+	s.BlockPublicCommands = true
+	s.WelcomeEnabled = true
+
+	// Every lock this function turns on is also written through
+	// groupsettings.Settings.Policies — the same PolicySpec mechanism
+	// lockmode.go's own handleLockModeCommand writes ("قفل X سکوت/اخطار/
+	// مسدود") — rather than leaving it to BuildActionsFromViolations'
+	// unconfigured-policy severity fallback (which happens to produce the
+	// identical plain-delete outcome today, but only as an implicit
+	// default, not a real configured policy an admin's later "قفل X
+	// سکوت" can find and upgrade). Found 2026-08-28: the very first
+	// version of this preset function only touched the boolean Block*
+	// gate, the same "capability built, real config path skipped" pattern
+	// this project has hit and fixed repeatedly elsewhere this session —
+	// setLockPolicy below is the fix, applied to every lock every preset
+	// enables, including the plain/"chat" default.
+	if s.Policies == nil {
+		s.Policies = map[models.PolicyKey]models.PolicySpec{}
+	}
+	setLockPolicy := func(toggleKey string, enabled bool) {
+		key, ok := PolicyKeyForToggle(toggleKey)
+		if !ok {
+			return
+		}
+		if !enabled {
+			delete(s.Policies, key)
+			return
+		}
+		s.Policies[key] = models.PolicySpec{Enabled: true, Action: models.PolicyActionDeleteOnly, Delete: true}
+	}
+
+	switch category {
+	case "programming", "ai":
+		s.BlockForwarded = true
+		s.BlockFiles = false
+		// MaxLinksAllowed left nil — unlimited, links are essential here.
+		setLockPolicy("fwd", true)
+		setLockPolicy("link", false)
+		setLockPolicy("files", false)
+	case "education":
+		s.BlockForwarded = false
+		s.BlockFiles = false
+		// MaxLinksAllowed left nil — unlimited, educational resources.
+		setLockPolicy("fwd", false)
+		setLockPolicy("link", false)
+		setLockPolicy("files", false)
+	case "gaming":
+		s.BlockForwarded = true
+		s.MaxLinksAllowed = &zero
+		s.BlockFiles = false
+		setLockPolicy("fwd", true)
+		setLockPolicy("link", true)
+		setLockPolicy("files", false)
+	default: // "" and "chat"
+		s.BlockForwarded = true
+		s.MaxLinksAllowed = &zero
+		s.BlockFiles = true
+		setLockPolicy("fwd", true)
+		setLockPolicy("link", true)
+		setLockPolicy("files", true)
+	}
+}
+
+// setupPresetLabelKey names the locale key describing category in the
+// setup-complete confirmation — "" (plain /setup) gets no extra line at
+// all, matching this project's original confirmation text exactly.
+// setupLocksBlockKey names the locale key listing which locks a preset
+// actually turned on — "" and "chat" reuse the project's original
+// cmd.setup_locks_block verbatim (it correctly describes their identical
+// profile); every other category gets its own, since that fixed block
+// literally claims "link lock is on"/"file lock is on," which would be
+// wrong for programming/ai/education, and "forward lock is on," wrong for
+// education.
+func setupLocksBlockKey(category string) string {
+	switch category {
+	case "programming", "ai":
+		return "cmd.setup_locks_block_dev"
+	case "education":
+		return "cmd.setup_locks_block_education"
+	case "gaming":
+		return "cmd.setup_locks_block_gaming"
+	default:
+		return "cmd.setup_locks_block"
+	}
+}
+
+var setupPresetLabelKey = map[string]string{
+	"chat":        "cmd.setup_preset_chat",
+	"programming": "cmd.setup_preset_programming",
+	"ai":          "cmd.setup_preset_ai",
+	"education":   "cmd.setup_preset_education",
+	"gaming":      "cmd.setup_preset_gaming",
+}
+
+func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEvent, category string) {
 	before, err := h.settings.Get(ctx, event.ChatID)
 	if err != nil {
 		h.log.Warn("setup: failed to read current settings", logger.Error(err))
@@ -243,18 +390,10 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 		return
 	}
 
-	zero := 0
 	after, err := h.settings.UpdateSettings(ctx, event.ChatID, func(s *groupsettings.Settings) {
 		lang := s.Language // preserve any previously-chosen language
 		defaults := groupsettings.DefaultSettings()
-		defaults.BlockForwarded = true
-		defaults.MaxLinksAllowed = &zero
-		defaults.BlockFiles = true
-		defaults.BlockTelegramService = true
-		defaults.BlockUnknownBots = true
-		defaults.BlockBotAdder = true
-		defaults.BlockPublicCommands = true
-		defaults.WelcomeEnabled = true
+		applySetupPreset(category, &defaults)
 		defaults.Language = lang
 		*s = defaults
 	})
@@ -301,24 +440,25 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 		}
 	}
 
-	body := locale.T(lang, "cmd.setup_installed") + "\n\n" + ownerLine + "\n\n"
+	// The only genuinely dynamic pieces are joined here: which owner/admin
+	// line applies (conditional on the live getChatAdministrators lookup
+	// above) and whether a support link is configured. Everything else —
+	// the locks-enabled block and the command-reference footer — is fixed
+	// text and lives as one template each (cmd.setup_locks_block,
+	// cmd.setup_footer), not nine separate T() calls glued with "\n".
+	sections := []string{locale.T(lang, "cmd.setup_installed")}
+	if labelKey, ok := setupPresetLabelKey[category]; ok {
+		sections = append(sections, locale.T(lang, labelKey))
+	}
+	sections = append(sections, ownerLine)
 	if adminsFoundLine != "" {
-		body += adminsFoundLine + "\n\n"
+		sections = append(sections, adminsFoundLine)
 	}
-	body += locale.T(lang, "cmd.setup_locks_intro") + "\n\n" +
-		locale.T(lang, "cmd.setup_lock_link") + "\n" +
-		locale.T(lang, "cmd.setup_lock_file") + "\n" +
-		locale.T(lang, "cmd.setup_lock_service") + "\n" +
-		locale.T(lang, "cmd.setup_lock_botjoin") + "\n" +
-		locale.T(lang, "cmd.setup_lock_botadder") + "\n" +
-		locale.T(lang, "cmd.setup_lock_forward") + "\n" +
-		locale.T(lang, "cmd.setup_lock_pubcmd") + "\n" +
-		locale.T(lang, "cmd.setup_lock_welcome") + "\n\n" +
-		locale.T(lang, "cmd.setup_footer")
-
+	sections = append(sections, locale.T(lang, setupLocksBlockKey(category)), locale.T(lang, "cmd.setup_footer"))
 	if link := sharedcfg.Env("SUPPORT_GROUP_LINK", ""); link != "" {
-		body += "\n\n" + locale.T(lang, "cmd.setup_support", link)
+		sections = append(sections, locale.T(lang, "cmd.setup_support", link))
 	}
+	body := strings.Join(sections, "\n\n")
 
 	confirm := models.ActionRequest{
 		GroupID: event.ChatID,

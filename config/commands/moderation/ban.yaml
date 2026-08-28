@@ -1,0 +1,124 @@
+# Phase 0 pilot command for the declarative command engine
+# (shared/commandengine). This is the ONE command migrated off
+# services/command-handler/cmdhandler/handler.go's old hardcoded switch in
+# this phase — every other command (mute, warn, settitle, all ~147 others)
+# is untouched and keeps running exactly as before.
+#
+# legacy_id "ban" is the load-bearing field: shared/commands.Get("ban") now
+# checks shared/commandengine's registry for a definition whose legacy_id
+# is "ban" BEFORE falling back to the old hardcoded Spec table. Trigger-word
+# resolution itself ("بن"/"مسدود"/"ban" -> ID "ban") is completely
+# unchanged — still settings/commands.json -> shared/commands/triggers.json
+# -> shared/commands.Resolve/ResolveText, none of which this file touches
+# or duplicates. aliases below are the REAL current words from
+# triggers.json's "ban" entry ("set" sub-block), copied for documentation/
+# cross-check only, not re-declared as a second source of truth.
+id: moderation.ban
+legacy_id: ban
+version: 1
+
+command:
+  name: ban
+  aliases:
+    - ban
+    - بن
+    - مسدود
+
+# "moderation.ban" is a symbolic name, not a raw bitmask — mapped onto the
+# real groupsettings.PermBan bit by shared/commandengine/registry's own
+# symbol table (registry/symbols.go), the same value
+# shared/commands/commands.go's old registry entry already used
+# ({ID: Ban, Perm: groupsettings.PermBan}). Enforcement itself still goes
+# through the existing, unmodified checkCapability
+# (services/command-handler/cmdhandler/permissions.go) — this field is
+# consulted transparently via shared/commands.Get("ban").Perm, the same way
+# requiredPermission already reads Spec.Perm today.
+permission:
+  required:
+    - moderation.ban
+
+# "user"/"reply" both resolve through the one existing resolveTarget
+# (reply > @username > numeric id) — shared/commands.TargetUser already
+# covers all of that as a single shape, matching the old registry's
+# {ID: Ban, Target: TargetUser (zero value)}.
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# Both optional, order-independent in the raw text exactly like today
+# (duration first or last both work) — parsed generically by
+# shared/commandengine/parser instead of a hand-rolled split. See the
+# Phase 0 report for why the ACTUAL seconds value fed to the real
+# moderation action still comes from the existing, battle-tested
+# cmdhandler.ParseDuration (byte-identical behavior), while this generic
+# parse is what's exercised end-to-end and unit-tested as the new pipeline
+# piece, plus what supplies the free-text "reason" for audit metadata — a
+# genuinely new capability the old system never had (it discarded any
+# trailing text after the duration).
+arguments:
+  - name: duration
+    type: duration
+    required: false
+  - name: reason
+    type: text
+    required: false
+    consume_rest: true
+
+# Absolute, no super-admin override — the group's creator can never be
+# targeted by anyone, and a regular admin can never be targeted by another
+# regular admin. Enforced by the existing, unmodified isProtectedTarget
+# (permissions.go); this field documents the same policy this pilot
+# consumes, not a reimplementation of it.
+policy:
+  protected_targets:
+    - owner
+    - admin
+
+# "BAN_USER" is a symbolic name mapped onto models.ActionBan by
+# registry/symbols.go's action-symbol table — Phase 0's executor only
+# needs the "plain ActionType" path (ban has zero bespoke business logic
+# today, see handler.go's own generic tail), so no Go step-function is
+# registered for this command.
+execution:
+  action: BAN_USER
+
+# cmd.mod_ban_done is the REAL existing key (settings/fa.json,
+# settings/en.json) that services/command-handler/cmdhandler/modconfirm.go's
+# modActionConfirmKey map already produces for models.ActionBan (with
+# cmd.mod_ban_done_temp as its own duration>0 variant, same file). The
+# Phase 0 executor calls that exact existing function
+# (h.modActionConfirmText) rather than re-deriving text from this key
+# directly, so the two can never drift — see the executor package's own
+# doc comment.
+#
+# permission_denied references a real existing key, but is NOT yet wired
+# to a user-visible reply in Phase 0 — see this field's own description in
+# config/schemas/command.schema.json for why (byte-identical-to-today
+# silent failure is the deliberate Phase 0 choice).
+#
+# target_not_found is deliberately OMITTED: grepped settings/en.json and
+# settings/fa.json for anything resembling "no target"/"cannot resolve
+# target" and found no existing key at all — the old system has never had
+# a user-facing message for this case (resolveTarget's failure today is
+# logged and the command silently Acks, see handler.go's own generic
+# tail). The plan requires referencing a REAL existing key, never
+# inventing one, so this field stays unset rather than pointing at a key
+# that means something else (e.g. cmd.mod_target_protected_owner, which is
+# about a protected target, not a missing one). Flagged as a real gap for
+# a later phase to either add a proper key for or deliberately keep silent.
+messages:
+  success: cmd.mod_ban_done
+  permission_denied: cmd.panel_no_permission
+
+# See command.schema.json's own doc comment on this field: the actual
+# pgstore.AuditEntry.Action written in Phase 0 is still the OLD "ban"
+# string (audit_log has live SQL consumers filtering on it), not this
+# standardized name — this value is recorded in Metadata["engine_event"]
+# instead, until those consumers migrate too.
+audit:
+  event: USER_BANNED
+
+simulation:
+  enabled: true

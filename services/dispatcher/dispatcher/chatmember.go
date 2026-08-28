@@ -14,7 +14,28 @@ func (d *Dispatcher) routeChatMember(ctx context.Context, updateID int64, cm *ra
 	new := cm.NewChatMember.Status
 	user := cm.NewChatMember.User
 
-	action := classifyMemberChange(old, new, user.IsBot, isMyChatMember)
+	// Disambiguate the one ambiguous (old, new) pair: left/kicked→restricted
+	// is reported identically by Telegram for a genuine new member landing
+	// directly in restricted status and for action-worker muting a user
+	// Telegram doesn't currently consider a member (e.g. banned earlier,
+	// then unbanned but not yet rejoined) — see
+	// shared/redisstore.MarkSelfInflictedRestrict's doc comment. Only probe
+	// Redis for this one specific transition shape, not on every update.
+	selfInflictedRestrict := false
+	if (old == "left" || old == "kicked") && new == "restricted" && d.redis != nil {
+		found, err := d.redis.ConsumeSelfInflictedRestrictMarker(ctx, cm.Chat.ID, user.ID)
+		if err != nil {
+			d.log.Warn("self-inflicted restrict marker check failed",
+				logger.Error(err),
+				logger.Int64("user_id", user.ID),
+				logger.Int64("chat_id", cm.Chat.ID),
+			)
+		} else {
+			selfInflictedRestrict = found
+		}
+	}
+
+	action := classifyMemberChange(old, new, user.IsBot, isMyChatMember, selfInflictedRestrict)
 	if action == "" {
 		return nil
 	}
@@ -59,8 +80,22 @@ func (d *Dispatcher) routeChatMember(ctx context.Context, updateID int64, cm *ra
 
 // classifyMemberChange maps (old_status, new_status) → action string.
 // Telegram member statuses: creator, administrator, member, restricted, left, kicked
-func classifyMemberChange(old, new string, isBot, isMyChatMember bool) string {
+//
+// selfInflictedRestrict disambiguates the one case Telegram reports
+// identically for two unrelated events: left/kicked → restricted. It is
+// true only when routeChatMember found (and consumed) a marker action-worker
+// left just before muting a user Telegram doesn't currently consider a
+// member — see shared/redisstore.MarkSelfInflictedRestrict. Every other
+// caller (a genuine new member landing directly in restricted status) leaves
+// it false, and that transition is still correctly treated as "join" —
+// found 2026-08-28: reply-muting an already-banned-then-unbanned member
+// fired the group's welcome message because this exact pair also matches a
+// real join.
+func classifyMemberChange(old, new string, isBot, isMyChatMember, selfInflictedRestrict bool) string {
 	switch {
+	case (old == "left" || old == "kicked") && new == "restricted" && selfInflictedRestrict:
+		return "restricted"
+
 	case (old == "left" || old == "kicked") && (new == "member" || new == "restricted" || new == "administrator"):
 		if isBot && isMyChatMember {
 			return "bot_added"
@@ -111,6 +146,6 @@ func classifyMemberChange(old, new string, isBot, isMyChatMember bool) string {
 }
 
 // ClassifyMemberChange is the exported version for unit tests.
-func ClassifyMemberChange(old, new string, isBot, isMyCM bool) string {
-	return classifyMemberChange(old, new, isBot, isMyCM)
+func ClassifyMemberChange(old, new string, isBot, isMyCM, selfInflictedRestrict bool) string {
+	return classifyMemberChange(old, new, isBot, isMyCM, selfInflictedRestrict)
 }

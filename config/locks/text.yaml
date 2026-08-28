@@ -1,0 +1,123 @@
+# config/locks/text.yaml — panel.go's textLockToggles table («قفل متن»):
+# every lock that inspects a message's TEXT (script, entities, wordlist).
+# All 16 are enforcement: rule_engine — each corresponds to exactly one
+# services/message-analyzer/msganalyzer/rules.Rule (see that package's
+# newRegistry()), and every one of them already sets Violation.PolicyKey.
+
+- id: hashtag
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.hashtag
+  supports_mode: true
+  help_key: cmd.help_lock_hashtag
+
+- id: link
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.link
+  supports_mode: true
+  help_key: cmd.help_lock_link
+
+- id: cyrillic
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.script.cyrillic
+  supports_mode: true
+  help_key: cmd.help_lock_cyrillic
+
+- id: english
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.script.english
+  supports_mode: true
+  help_key: cmd.help_lock_english
+
+- id: persian
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.script.persian
+  supports_mode: true
+  help_key: cmd.help_lock_persian
+
+- id: zalgo
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.script.zalgo
+  supports_mode: true
+  help_key: cmd.help_lock_zalgo
+
+- id: emoji
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.emoji_excess
+  supports_mode: true
+  help_key: cmd.help_lock_emoji
+
+- id: mention
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.mention_spam
+  supports_mode: true
+  help_key: cmd.help_lock_mention
+
+- id: profanity
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.profanity
+  supports_mode: true
+  help_key: cmd.help_lock_profanity
+
+# plain_text/numbers/code/bold/italic below all had a real PolicyKey on
+# their rule (services/message-analyzer/msganalyzer/rules/checks_lang.go)
+# since plan 089 Phase 2, but no toggleKeyToPolicyKey entry until this
+# pass — the exact gap this Decision Engine completion task was scoped to
+# close. See services/command-handler/cmdhandler/lockmode.go's own updated
+# doc comment.
+- id: plain_text
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.plain_text
+  supports_mode: true
+  help_key: cmd.help_lock_plain_text
+
+- id: numbers
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.numbers
+  supports_mode: true
+  help_key: cmd.help_lock_numbers
+
+- id: code
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.code
+  supports_mode: true
+  help_key: cmd.help_lock_code
+
+- id: bold
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.bold
+  supports_mode: true
+  help_key: cmd.help_lock_bold
+
+- id: italic
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.italic
+  supports_mode: true
+  help_key: cmd.help_lock_italic
+
+- id: phone
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.phone
+  supports_mode: true
+  help_key: cmd.help_lock_phone
+
+- id: email
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.email
+  supports_mode: true
+  help_key: cmd.help_lock_email

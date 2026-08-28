@@ -1,0 +1,100 @@
+# This task's migration — lock/unlock, the one command family Phase 1's
+# own report explicitly skipped ("Target: TargetNone... and real bespoke
+# logic: topic-qualifier splitting, lock-mode splitting, per-lock-name
+# resolution"). See ban.yaml's own doc comment for shared conventions this
+# file still follows (legacy_id wiring, aliases documentation-only).
+#
+# UNLIKE ban/mute/kick/promote/demote/unban/unmute, this command does NOT
+# fit the plain "resolve a user target -> publish one ActionRequest"
+# shape at all for its most common use: "قفل لینک" (lock the link lock)
+# resolves no user, and mutates groupsettings.Settings directly instead of
+# publishing a moderation action. execution.kind: settings_toggle is the
+# new discriminator this task adds (command.schema.json) for exactly this
+# shape — see shared/commandengine/executor/lock.go's own doc comment for
+# the full design, and its ExecuteLock function for the real dispatch
+# sequence this file's fields drive.
+#
+# Only "قفل گروه"/"lock group" (the whole-group qualifier, resolved via
+# the lock_scope enum catalog, NOT this file's own arguments/target
+# section) is a genuinely plain ActionType command — execution.action
+# below (LOCK_GROUP -> models.ActionLockGroup) is what THAT one case
+# executes, by falling through to the exact same executor.Execute every
+# other migrated command uses. Every other input shape ("قفل <name>",
+# "قفل <name> <mode>", "قفل <name> این تاپیک") never touches
+# execution.action at all — it's handled entirely by the real cmdhandler
+# functions injected via executor.LockDeps (locktext.go's
+# handleLockNameCommand/handleLockNameCommandForTopic, lockmode.go's
+# handleLockModeCommand), reused unchanged, not reimplemented here.
+id: moderation.lock
+legacy_id: lock
+version: 1
+
+command:
+  name: lock
+  aliases:
+    - lock
+    - قفل
+
+# groupsettings.PermConfig, NOT PermBan — locking a setting is a config
+# change, not a moderation action against a person. Cross-checked against
+# shared/commands/commands.go's OLD registry entry
+# ({ID: Lock, Perm: groupsettings.PermConfig}).
+permission:
+  required:
+    - moderation.lock
+
+# TargetNone: /lock never resolves a user (plan 008 §5.2's own fix for the
+# bug where resolveTarget ran unconditionally here). Matches the OLD
+# registry entry ({ID: Lock, Target: TargetNone}) exactly.
+target:
+  required: false
+  types:
+    - none
+
+# No policy section: locking a setting can never target the group's
+# creator or a fellow admin, and models.ActionLockGroup is deliberately
+# absent from harmfulModerationActions (permissions.go) — omitted
+# entirely (an optional section, see command.schema.json) rather than
+# declaring an empty policy this command has never enforced.
+
+# LOCK_GROUP only drives the "قفل گروه" whole-group case (see this file's
+# own top doc comment) — mapped onto models.ActionLockGroup by
+# registry/symbols.go's action-symbol table.
+execution:
+  action: LOCK_GROUP
+  kind: settings_toggle
+  settings_toggle:
+    # Resolving a named lock under THIS command turns it ON.
+    direction: lock
+    # "قفل <name> اخطار|سکوت|مسدود|اخراج|حذف" — an optional mode word,
+    # only meaningful when locking (see lockmode.go's own doc comment).
+    supports_mode: true
+
+# cmd.mod_lock_done is the REAL existing key modActionConfirmKey already
+# produces for models.ActionLockGroup — consulted ONLY by the whole-group
+# branch (executor.Execute, via the exact same h.modActionConfirmText).
+# Every named-lock branch (plain toggle, mode, topic-scoped) sends its OWN
+# existing reply via the real cmdhandler function it calls
+# (cmd.lock_name_on/off, cmd.lock_mode_set, cmd.locktopic_on/off,
+# cmd.lock_disabled_no_delete_permission, cmd.lock_name_already_on/off) —
+# none of those are referenced here because this file never drives their
+# text directly, exactly like ban.yaml's own messages.success doc comment
+# explains for its one action.
+messages:
+  success: cmd.mod_lock_done
+  permission_denied: cmd.panel_no_permission
+
+# GROUP_LOCKED is the standardized name for the whole-group branch only
+# (recorded in Metadata["engine_event"], see command.schema.json's own
+# doc comment on this field for why pgstore.AuditEntry.Action itself stays
+# the OLD "lock_group" string). The named-lock branches' own audit
+# behavior is UNCHANGED by this migration, including a real pre-existing
+# gap: handleLockNameCommand (plain toggle, no mode) writes NO audit row
+# at all today — not fixed here, since this task's scope is preserving
+# existing behavior exactly, not standardizing it (that's a later-phase
+# concern, same as ban.yaml's own audit-event note).
+audit:
+  event: GROUP_LOCKED
+
+simulation:
+  enabled: false

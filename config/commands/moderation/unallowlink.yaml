@@ -1,0 +1,48 @@
+# Allow-lists migration (this task) — see allowlink.yaml's own doc
+# comment for the shared design rationale. This file is allowlink's
+# mirror: same list (groupsettings.Settings.AllowedDomains), opposite
+# direction (handleUnallowLinkCommand, allowlists.go).
+id: moderation.unallowlink
+legacy_id: unallowlink
+version: 1
+
+command:
+  name: unallowlink
+  aliases:
+    - unallowlink
+    - "لغو لینک مجاز"
+
+# groupsettings.PermManageLocks — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: UnallowLink, Perm:
+# groupsettings.PermManageLocks}).
+permission:
+  required:
+    - moderation.unallowlink
+
+target:
+  types:
+    - none
+
+execution:
+  # UNALLOW_LINK is documentation-only — see allowlink.yaml's own doc
+  # comment on execution.action.
+  action: UNALLOW_LINK
+  kind: named_entry
+  named_entry:
+    entry: domain
+    direction: remove
+
+# cmd.unallowlink_done / cmd.allowlink_usage are the REAL existing keys
+# handleUnallowLinkCommand already produces (allowlists.go) — note the
+# usage key is shared with allowlink, matching the old code exactly.
+messages:
+  success: cmd.unallowlink_done
+  permission_denied: cmd.panel_no_permission
+
+# DOMAIN_UNALLOWED is the standardized name — see allowlink.yaml's own
+# doc comment on audit.event for why this stays documentation-only.
+audit:
+  event: DOMAIN_UNALLOWED
+
+simulation:
+  enabled: false

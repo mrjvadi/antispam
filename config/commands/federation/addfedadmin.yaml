@@ -1,0 +1,85 @@
+# The last federation sub-family migrated (see
+# /home/javad/.claude/plans/shimmying-rolling-pillow.md and fban.yaml's own
+# doc comment for the shared federation conventions this file follows:
+# legacy_id wiring, aliases documentation-only, resolveTarget happening
+# INSIDE the real cmdhandler function rather than re-resolved by this
+# engine).
+#
+# Addfedadmin ("افزودن مدیر فدراسیون") resolves a user target exactly like
+# fban/unfban (same target.types, same resolveTarget call happening inside
+# the real handler), then requires federation-admin authorization
+# (requireFederationAdmin) before adding that target to the caller's
+# federation's admin roster via pgstore.AddFederationAdmin. Unlike
+# fban/unfban there is no per-group fan-out at all — a single pgstore
+# write, the exact same "resolve a target, then add/remove it from one
+# named list" shape exempt/unexempt/addvip/removevip already use, just
+# FEDERATION-scoped instead of group-scoped — hence execution.kind:
+# list_membership (list: fedadmins) rather than a new kind, see
+# shared/commandengine/executor/listmembership.go's own doc comment for
+# the full design and the one real wrinkle (HandleFedAdmin needs a thin DI
+# wrapper because handleAddFedAdminCommand/handleRemoveFedAdminCommand are
+# two separate real functions, not one function with a bool parameter).
+id: federation.addfedadmin
+legacy_id: addfedadmin
+version: 1
+
+command:
+  name: addfedadmin
+  aliases:
+    - addfedadmin
+    - افزودن مدیر فدراسیون
+    - ارتقا فدراسیون
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: AddFedAdmin, Perm: PermConfig}).
+permission:
+  required:
+    - federation.addfedadmin
+
+# "user"/"reply"/"id" — matches the OLD registry entry's zero-value
+# Target exactly (shared/commands/commands.go never overrides Target for
+# AddFedAdmin) and fban.yaml's own target shape. Resolution itself
+# happens INSIDE the real handleAddFedAdminCommand (not re-resolved by
+# this engine), same convention as fban.yaml/exempt.yaml.
+target:
+  required: true
+  types:
+    - user
+    - reply
+    - id
+
+# No policy section: handleAddFedAdminCommand never calls
+# isProtectedTarget — its own gate is requireFederationAdmin, same
+# reasoning as fban.yaml's own doc comment, and the same "no
+# protected-target check at all" convention exempt.yaml documents for its
+# own group-scoped list mutation.
+execution:
+  # ADD_FEDADMIN is documentation-only — see command.schema.json's own doc
+  # comment on execution.action: there is no models.ActionType for a pure
+  # pgstore roster mutation, so this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table and
+  # executor.ExecuteListMembership never calls Definition.Action() at all.
+  action: ADD_FEDADMIN
+  kind: list_membership
+  list_membership:
+    list: fedadmins
+    direction: add
+
+# cmd.addfedadmin_done is the REAL existing key handleAddFedAdminCommand
+# already produces (locale.T call, federation.go) for a successful add.
+messages:
+  success: cmd.addfedadmin_done
+  permission_denied: cmd.fed_admin_required
+
+# FEDADMIN_ADDED is the standardized name — NOT actually written anywhere
+# today: handleAddFedAdminCommand writes NO audit row at all for
+# add/removefedadmin (a real pre-existing gap, same status as exempt.yaml's
+# own documented "writes no audit row" note — not fixed here).
+audit:
+  event: FEDADMIN_ADDED
+
+# Not a Rule Engine action and not a structural lock — simulation/dry-run
+# has no meaning for a roster mutation, same reasoning as exempt.yaml's
+# own simulation.enabled: false.
+simulation:
+  enabled: false

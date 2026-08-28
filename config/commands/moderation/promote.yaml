@@ -1,0 +1,76 @@
+# Phase 1 migration — see ban.yaml's own doc comment for shared
+# conventions. Promote is the other command in this batch needing a real
+# (small, documented) executor extension: «ارتقا پشمک شمشیری» promotes AND
+# sets that admin's custom title in one command
+# (services/command-handler/cmdhandler/handler.go's old generic tail:
+# `if action == models.ActionPromote { req.CustomTitle =
+# promoteTitleFromArgs(event) }`, modconfirm.go's promoteTitleFromArgs).
+#
+# The "title" argument below is declared for documentation/audit-metadata
+# purposes only (captured into the audit row's Metadata["title"] by
+# executor.Execute's generic per-argument metadata capture, same as every
+# other command's "reason") — it deliberately does NOT drive the actual
+# ActionRequest.CustomTitle sent to Telegram. That value continues to come
+# from the existing, unmodified promoteTitleFromArgs via the new
+# executor.Deps.TitleFromArgs seam, because this package's own generic text
+# parser normalizes Persian/Arabic digits and collapses internal whitespace
+# differently than promoteTitleFromArgs's reply-target branch (which uses
+# the raw argument text verbatim) — reusing the old function keeps the
+# actual admin-facing title byte-identical to before this migration; see
+# executor.go's own doc comment on the TitleFromArgs field for the full
+# reasoning.
+#
+# legacy_id "promote" is the load-bearing field, same mechanism as
+# ban.yaml. aliases below are the REAL current words from
+# settings/commands.json's "telegramadmin.add" entry.
+id: moderation.promote
+legacy_id: promote
+version: 1
+
+command:
+  name: promote
+  aliases:
+    - promote
+    - ارتقا
+    - ادمین
+
+# "moderation.promote" maps onto groupsettings.PermManageAdmins by
+# registry/symbols.go, matching the OLD registry entry
+# ({ID: Promote, Perm: groupsettings.PermManageAdmins}).
+permission:
+  required:
+    - moderation.promote
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+arguments:
+  - name: title
+    type: text
+    required: false
+    consume_rest: true
+
+# Promote is NOT in the OLD harmfulModerationActions map (only Ban/Kick/
+# Mute/Warn are) — promoting someone doesn't restrict or remove them, so
+# no owner/admin protected-target check and no moderation-evidence
+# recording apply, matching the old generic tail exactly.
+policy: {}
+
+# "PROMOTE_USER" maps onto models.ActionPromote by registry/symbols.go.
+execution:
+  action: PROMOTE_USER
+
+# cmd.mod_promote_done is the REAL existing key already produced for
+# models.ActionPromote by modActionConfirmKey.
+messages:
+  success: cmd.mod_promote_done
+  permission_denied: cmd.panel_no_permission
+
+audit:
+  event: USER_PROMOTED
+
+simulation:
+  enabled: true

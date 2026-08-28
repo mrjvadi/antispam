@@ -15,27 +15,14 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
 
-// timezoneForGroupLanguage deliberately chooses a stable IANA timezone rather
-// than a numeric offset, so daylight-saving transitions remain correct. The
-// repository currently ships fa/en catalogs; the extra mappings make the
-// behavior sensible when another existing command language gains a catalog.
+// timezoneForGroupLanguage delegates to shared/locale.TimezoneForLanguage —
+// moved there 2026-08-27 so events-manager's welcome-message date/time
+// rendering can share the exact same language→timezone mapping instead of
+// forking its own copy. Kept as a thin wrapper so every existing call site
+// in this package (and the exported TimezoneForGroupLanguage below, which
+// tests/unit depends on) stays unchanged.
 func timezoneForGroupLanguage(lang locale.Lang) string {
-	base := strings.ToLower(string(lang))
-	if i := strings.IndexAny(base, "-_"); i >= 0 {
-		base = base[:i]
-	}
-	switch base {
-	case "fa":
-		return "Asia/Tehran"
-	case "tr":
-		return "Europe/Istanbul"
-	case "ar":
-		return "Asia/Riyadh"
-	case "ru":
-		return "Europe/Moscow"
-	default:
-		return "UTC"
-	}
+	return locale.TimezoneForLanguage(lang)
 }
 
 // handleNightModeCommand sets the schedule. Exactly two whole hours are

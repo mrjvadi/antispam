@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"embed"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -35,8 +34,8 @@ const triggersOverrideFile = "commands.json"
 var reloadMu sync.Mutex
 
 func loadTriggersJSON(raw []byte) map[string]map[string][]string {
-	var msgs map[string]map[string][]string
-	if err := json.Unmarshal(raw, &msgs); err != nil {
+	msgs, err := unmarshalNestedTriggers(raw)
+	if err != nil {
 		panic(fmt.Sprintf("commands: embedded triggers.json failed to parse: %v", err))
 	}
 	return msgs
@@ -73,8 +72,8 @@ func BuildTriggersFromDir(dir string, log *logger.Logger) map[string]map[string]
 		// contract as every other layer in this project's config loading.
 		return next
 	}
-	var overrides map[string]map[string][]string
-	if err := json.Unmarshal(raw, &overrides); err != nil {
+	overrides, err := unmarshalNestedTriggers(raw)
+	if err != nil {
 		if log != nil {
 			log.Warn("commands: reading trigger override failed — keeping previous catalog",
 				logger.String("path", path), logger.Error(err))

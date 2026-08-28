@@ -1,0 +1,71 @@
+# Phase 4 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and notes/savenote.yaml's own doc comment for the shared conventions
+# this file follows).
+#
+# Savefilter ("فیلتر") adds a blocked word/phrase (or, replying to a media
+# message, a blocked media item) to the group's filter list (DigiAnti's
+# کلمات فیلتر — a block-word list, NOT an auto-reply; see
+# groupsettings.FilterEntry's own doc comment) — a groupsettings-backed,
+# group-scoped, STRING-keyed mutation, never a resolved user id — hence
+# execution.kind: named_entry, same family as savenote.yaml/clearnote.yaml
+# but a materially different real function (handleSaveFilterCommand
+# branches on a replied-to media message before falling back to a bare
+# trigger word — no separate content half the way notes have).
+#
+# Deliberately declares NO `arguments:` list: the real
+# handleSaveFilterCommand reads event.Args as a bare trigger (or
+# event.ReplyMediaUniqueID/ReplyMediaType when replying to media) itself.
+id: filters.savefilter
+legacy_id: filter
+version: 1
+
+command:
+  name: savefilter
+  aliases:
+    - filter
+    - "فیلتر"
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: SaveFilter, Perm: PermConfig}).
+permission:
+  required:
+    - filters.savefilter
+
+# TargetNone — a filter is keyed by an arbitrary trigger word or a
+# replied-to media item's unique id, never a resolved user; matches the
+# OLD registry entry exactly.
+target:
+  types:
+    - none
+
+# No policy section: no protected-target concept applies to a group-scoped
+# string-keyed filter (same reasoning as savenote.yaml's own "no policy
+# section" case).
+execution:
+  # SAVE_FILTER is documentation-only — see command.schema.json's own doc
+  # comment on execution.action: there is no models.ActionType for a
+  # groupsettings filter-list mutation, so this symbol is deliberately
+  # absent from registry/symbols.go's actionSymbols table.
+  action: SAVE_FILTER
+  kind: named_entry
+  named_entry:
+    entry: filter
+    direction: add
+
+# cmd.filter_saved is the REAL existing key handleSaveFilterCommand
+# already produces (locale.T call, notesfilters.go) for a successful text
+# filter save — cmd.media_filter_saved is its own separate key for the
+# replied-to-media branch, not represented here, same "documents/
+# cross-checks the primary case, doesn't drive it" relationship ban.yaml's
+# own messages.success doc comment describes.
+messages:
+  success: cmd.filter_saved
+  permission_denied: cmd.panel_no_permission
+
+# FILTER_SAVED is the standardized name — NOT actually written anywhere
+# today, same pre-existing-gap status as savenote.yaml's own audit note.
+audit:
+  event: FILTER_SAVED
+
+simulation:
+  enabled: false

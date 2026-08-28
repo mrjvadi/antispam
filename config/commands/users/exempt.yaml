@@ -1,0 +1,86 @@
+# Phase 3 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and ban.yaml's own doc comment for the shared conventions this file
+# follows: legacy_id wiring, aliases documentation-only).
+#
+# Exempt/unexempt (معاف/لغو معاف — Rose's Approvals / DigiAnti's معاف
+# list): a trust tier lighter than admin that makes a user immune to
+# message-analyzer's automated Rule Engine actions, without granting any
+# actual moderation power. This is a settings-LIST mutation (add/remove a
+# target user from groupsettings.Settings.Exemptions), not an
+# models.ActionRequest publish — closer in shape to lock/unlock's
+# settings_toggle than to ban's plain Execute, but modeled around a
+# per-user list entry with real target resolution rather than a boolean
+# lock flag, hence its own execution.kind: list_membership (see
+# shared/commandengine/executor/listmembership.go's own doc comment for
+# the full design). addvip.yaml/removevip.yaml (config/commands/users/)
+# reuse the exact same kind for the structurally identical VIP list.
+#
+# Deliberately declares NO `arguments:` list, same reasoning as warn.yaml:
+# the real handleExemptCommand computes its own reason from event.Args
+# (stripping a leading bare target token only when there's no reply), so
+# this file's executor passes event through untouched rather than running
+# the generic parser over it first.
+id: users.exempt
+legacy_id: exempt
+version: 1
+
+command:
+  name: exempt
+  aliases:
+    - exempt
+    - approve
+    - معاف
+    - تایید شده
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: Exempt, Perm: PermConfig}):
+# granting trust-list membership is a config change, not a moderation
+# action against a person (matches lock/unlock's own reasoning).
+permission:
+  required:
+    - users.exempt
+
+# TargetUser — matches the OLD registry entry's zero-value Target exactly.
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# No policy section: the real handleExemptCommand never calls
+# isProtectedTarget at all — exempting the group's own creator or a fellow
+# admin is harmless (it grants immunity FROM automated actions, never a
+# capability to act against anyone), so there has never been a
+# protected-target check here. Omitted entirely rather than declaring an
+# empty policy this command has never enforced (same convention lock.yaml
+# uses for its own "no policy section" case).
+execution:
+  # EXEMPT_USER is documentation-only — see command.schema.json's own doc
+  # comment on execution.action: there is no models.ActionType for a pure
+  # settings-list mutation, so this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: EXEMPT_USER
+  kind: list_membership
+  list_membership:
+    list: exemptions
+    direction: add
+
+# cmd.exempt_confirm is the REAL existing key handleExemptCommand already
+# produces (locale.T call, exemptions.go) for a successful exempt.
+messages:
+  success: cmd.exempt_confirm
+  permission_denied: cmd.panel_no_permission
+
+# USER_EXEMPTED is the standardized name — NOT actually written anywhere
+# today: handleExemptCommand writes NO audit row at all for exempt/unexempt
+# (a real pre-existing gap, same status as lock.yaml's own documented
+# "handleLockNameCommand writes NO audit row" note — not fixed here, since
+# this task's scope is preserving existing behavior exactly).
+audit:
+  event: USER_EXEMPTED
+
+# Not a Rule Engine action and not a structural lock — simulation/dry-run
+# has no meaning for a trust-list mutation, same reasoning as lock/unlock's
+# own simulation.enabled: false.
+simulation:
+  enabled: false

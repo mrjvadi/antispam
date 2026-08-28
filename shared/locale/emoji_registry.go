@@ -41,11 +41,17 @@ const emojiRegistryFile = "emoji.json"
 // named "commands".
 const commandsTriggersFile = "commands.json"
 
+// enumsFile mirrors emojiRegistryFile/commandsTriggersFile: settings/
+// also holds enums.json (shared/enumwords' own override-dir target, same
+// nested {en:[],fa:[]} shape as commands.json), which is not a flat
+// key->string locale catalog either.
+const enumsFile = "enums.json"
+
 // isReservedLangDirFile reports whether name is one of LOCALE_LANG_DIR's
 // non-language reserved files, so the text catalog's directory scan never
 // mistakes another package's config file for a language.
 func isReservedLangDirFile(name string) bool {
-	return name == emojiRegistryFile || name == commandsTriggersFile
+	return name == emojiRegistryFile || name == commandsTriggersFile || name == enumsFile
 }
 
 // EmojiEntry is one name's full configuration: the unicode emoji every

@@ -387,9 +387,11 @@ func (s *Store) maybeBackfillVersion(groupID int64, snap *Snapshot) {
 	if _, already := backfilling.LoadOrStore(groupID, struct{}{}); already {
 		return
 	}
+	fromVersion := snap.Settings.AppVersion
 	go func() {
 		defer backfilling.Delete(groupID)
 		if _, err := s.UpdateSettings(context.Background(), groupID, func(settings *Settings) {
+			applyVersionMigrations(fromVersion, settings)
 			settings.AppVersion = CurrentAppVersion
 		}); err != nil {
 			s.log.Warn("groupsettings: version backfill failed", logger.Int64("group_id", groupID), logger.Error(err))
@@ -579,8 +581,12 @@ func settingsFromDoc(doc mongostore.GroupSettingsDoc) Settings {
 		BlockCode:                    doc.BlockCode,
 		BlockBold:                    doc.BlockBold,
 		BlockItalic:                  doc.BlockItalic,
+		BlockPhone:                   doc.BlockPhone,
+		BlockEmail:                   doc.BlockEmail,
 		AllowedUsernames:             doc.AllowedUsernames,
 		AllowedForwardSources:        doc.AllowedForwardSources,
+		ForwardLockMode:              doc.ForwardLockMode,
+		AllowedDomains:               doc.AllowedDomains,
 		TempMediaSecs:                doc.TempMediaSecs,
 		BlockCyrillic:                doc.BlockCyrillic,
 		BlockEnglishText:             doc.BlockEnglishText,
@@ -707,8 +713,12 @@ func docFromSettings(groupID int64, s Settings, version int64) mongostore.GroupS
 		BlockCode:                    s.BlockCode,
 		BlockBold:                    s.BlockBold,
 		BlockItalic:                  s.BlockItalic,
+		BlockPhone:                   s.BlockPhone,
+		BlockEmail:                   s.BlockEmail,
 		AllowedUsernames:             s.AllowedUsernames,
 		AllowedForwardSources:        s.AllowedForwardSources,
+		ForwardLockMode:              s.ForwardLockMode,
+		AllowedDomains:               s.AllowedDomains,
 		TempMediaSecs:                s.TempMediaSecs,
 		BlockCyrillic:                s.BlockCyrillic,
 		BlockEnglishText:             s.BlockEnglishText,

@@ -1,0 +1,53 @@
+# Allow-lists migration (this task) — see allowmention.yaml's own doc
+# comment for the shared design rationale (entry: mention vs entry:
+# domain are the only difference between the two families).
+#
+# Allowlink ("لینک مجاز") whitelists one domain so links to it bypass the
+# link lock (services/command-handler/cmdhandler/allowlists.go's
+# handleAllowLinkCommand, read by rules/checks.go's LinkRule) — a
+# group-scoped, STRING-keyed mutation
+# (groupsettings.Settings.AllowedDomains).
+id: moderation.allowlink
+legacy_id: allowlink
+version: 1
+
+command:
+  name: allowlink
+  aliases:
+    - allowlink
+    - "لینک مجاز"
+
+# groupsettings.PermManageLocks — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: AllowLink, Perm:
+# groupsettings.PermManageLocks}).
+permission:
+  required:
+    - moderation.allowlink
+
+target:
+  types:
+    - none
+
+execution:
+  # ALLOW_LINK is documentation-only — see allowmention.yaml's own doc
+  # comment on execution.action.
+  action: ALLOW_LINK
+  kind: named_entry
+  named_entry:
+    entry: domain
+    direction: add
+
+# cmd.allowlink_done / cmd.allowlink_usage are the REAL existing keys
+# handleAllowLinkCommand already produces (allowlists.go).
+messages:
+  success: cmd.allowlink_done
+  permission_denied: cmd.panel_no_permission
+
+# DOMAIN_ALLOWED is the standardized name — handleAllowLinkCommand DOES
+# write a real audit row today (Action: "allow_link"), same status as
+# allowmention.yaml's own audit.event note.
+audit:
+  event: DOMAIN_ALLOWED
+
+simulation:
+  enabled: false

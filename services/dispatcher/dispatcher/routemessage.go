@@ -6,7 +6,6 @@ import (
 
 	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
-	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
@@ -186,6 +185,46 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 		return d.routePrivateAdminCommand(ctx, updateID, m, botLabel)
 	}
 
+	// Global blacklist check (blacklist.go) — found missing entirely
+	// 2026-08-28 (live user report): a member already sitting in a group
+	// before being globally banned, or one whose per-group ActionBan
+	// fan-out (actionworker.executeGlobalBan) hasn't reached this specific
+	// group yet, could keep posting indefinitely — the only existing
+	// enforcement point was events-manager's join-time check. Checked as
+	// early as practical (right after the private-chat branch, before any
+	// heavier per-message work) and as broadly as practical (every message
+	// type reaching this point, commands included — a blacklisted user
+	// typing a command is exactly as much a bypass risk as one posting
+	// plain text). No admin/root bypass here on purpose: a global ban is a
+	// deliberate super-admin action already gated at issue time
+	// (isSuperAdmin, globaladmin.go), not a heuristic rule an admin's own
+	// standing should exempt them from — matching isProtectedTarget's own
+	// "even the acting admin's privilege can't reach certain targets"
+	// precedent, applied here to the target side instead.
+	if banned, err := d.isBlacklisted(ctx, m.From.ID); err != nil {
+		d.log.Warn("blacklist check failed", logger.Error(err), logger.Int64("user_id", m.From.ID))
+	} else if banned {
+		d.log.Warn("blacklisted user posted — banning",
+			logger.Int64("user_id", m.From.ID),
+			logger.Int64("group_id", m.Chat.ID),
+		)
+		req := models.ActionRequest{
+			GroupID: m.Chat.ID,
+			UserID:  m.From.ID,
+			Action:  models.ActionBan,
+			Reason:  "globally blacklisted user",
+		}
+		if err := d.pub.Publish(ctx, req.ActionSubject(), req); err != nil {
+			d.log.Warn("publish ban for blacklisted user failed", logger.Error(err))
+		}
+		if settings, ok := getGroupSettings(); ok {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID, settings); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	// Plan 011 §6.1/§4.1: MessageObservedEvent fires once per message,
 	// independent of how it later routes (join/leave/pin/media/text/...),
 	// and never for private chats (already excluded by the branch above).
@@ -209,7 +248,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 				edited = settings.EffectiveLock(topicID, "edited_media", settings.BlockEditedMedia)
 			}
 			if edited {
-				if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+				if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID, settings); err != nil {
 					return err
 				}
 				return nil
@@ -227,7 +266,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 			locked := (m.ReplyToMessage != nil && settings.EffectiveLock(topicID, "reply", settings.BlockReply)) ||
 				(m.ExternalReply != nil && settings.EffectiveLock(topicID, "external_reply", settings.BlockExternalReply))
 			if locked {
-				if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.reply", settings.Policies, locale.Lang(settings.Language)); err != nil {
+				if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.reply", settings); err != nil {
 					return err
 				}
 				return nil
@@ -240,7 +279,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// checked regardless of content type, same as reply above.
 	if m.SenderChat != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "anonymous_admin", settings.BlockAnonymousAdmin) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.anonymous_admin", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.anonymous_admin", settings); err != nil {
 				return err
 			}
 			return nil
@@ -253,7 +292,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// already-member bot's ongoing messages.
 	if m.From.IsBot {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "guest_bot", settings.BlockGuestBot) && !d.isRegisteredBot(ctx, m.Chat.ID, m.From.ID) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.guest_bot", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.guest_bot", settings); err != nil {
 				return err
 			}
 			return nil
@@ -308,7 +347,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 			(settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) ||
 				(selfJoin && settings.EffectiveLock(topicID, "join_via_link", settings.BlockJoinViaLink)) ||
 				(!selfJoin && settings.EffectiveLock(topicID, "member_added", settings.BlockMemberAdded))) {
-			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID, settings); err != nil {
 				return err
 			}
 		}
@@ -325,7 +364,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 		// Same service-message cleanup as the join case above ("X left" /
 		// "X was removed").
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) {
-			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID, settings); err != nil {
 				return err
 			}
 		}
@@ -347,7 +386,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 		// notification. Fixed to m.MessageID, the pin service message's own
 		// id, alongside adding the new toggle.
 		if settings, ok := getGroupSettings(); ok && (settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) || settings.EffectiveLock(topicID, "pin", settings.BlockPin)) {
-			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID, settings); err != nil {
 				return err
 			}
 		}
@@ -359,7 +398,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// check-and-delete shape as pin above, no other content to route.
 	if m.VideoChatStarted != nil || m.VideoChatEnded != nil || m.VideoChatScheduled != nil || m.VideoChatParticipantsInvited != nil {
 		if settings, ok := getGroupSettings(); ok && (settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) || settings.EffectiveLock(topicID, "video_chat", settings.BlockVideoChat)) {
-			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID, settings); err != nil {
 				return err
 			}
 		}
@@ -372,7 +411,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// there is nothing else in the message to route.
 	if m.CommunityChatAdded != nil || m.CommunityChatRemoved != nil {
 		if settings, ok := getGroupSettings(); ok && (settings.EffectiveLock(topicID, "tgservice", settings.BlockTelegramService) || settings.EffectiveLock(topicID, "community", settings.BlockCommunity)) {
-			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID); err != nil {
+			if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID, settings); err != nil {
 				return err
 			}
 		}
@@ -384,7 +423,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// just a structural lock check, same delete-before-publish treatment.
 	if m.Poll != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "poll", settings.BlockPoll) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.poll", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.poll", settings); err != nil {
 				return err
 			}
 		}
@@ -392,7 +431,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	}
 	if m.Contact != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "contact", settings.BlockContact) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.contact", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.contact", settings); err != nil {
 				return err
 			}
 		}
@@ -400,7 +439,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	}
 	if m.Location != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "location", settings.BlockLocation) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.location", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.location", settings); err != nil {
 				return err
 			}
 		}
@@ -408,7 +447,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	}
 	if m.Dice != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "dice", settings.BlockDice) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.dice", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.dice", settings); err != nil {
 				return err
 			}
 		}
@@ -416,7 +455,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	}
 	if m.Venue != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "venue", settings.BlockVenue) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.venue", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.venue", settings); err != nil {
 				return err
 			}
 		}
@@ -424,7 +463,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	}
 	if m.Game != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "game", settings.BlockGame) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.game", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "media.game", settings); err != nil {
 				return err
 			}
 		}
@@ -432,7 +471,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	}
 	if m.Story != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "story", settings.BlockStory) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.story", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.story", settings); err != nil {
 				return err
 			}
 		}
@@ -443,7 +482,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// variants (created/winners/completed) — all gated on the same lock.
 	if m.Giveaway != nil || m.GiveawayCreated != nil || m.GiveawayWinners != nil || m.GiveawayCompleted != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "giveaway", settings.BlockGiveaway) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.giveaway", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.giveaway", settings); err != nil {
 				return err
 			}
 		}
@@ -454,7 +493,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	// messages — all gated on the same lock.
 	if m.Checklist != nil || m.ChecklistTasksDone != nil || m.ChecklistTasksAdded != nil {
 		if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "checklist", settings.BlockChecklist) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.checklist", settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.checklist", settings); err != nil {
 				return err
 			}
 		}
@@ -470,7 +509,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 		// into it.
 		if m.HasMediaSpoiler {
 			if settings, ok := getGroupSettings(); ok && settings.EffectiveLock(topicID, "spoiler", settings.BlockSpoiler) {
-				if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.spoiler", settings.Policies, locale.Lang(settings.Language)); err != nil {
+				if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, "content.spoiler", settings); err != nil {
 					return err
 				}
 				return nil
@@ -479,7 +518,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 		// Locked media types are deleted outright, never even reach
 		// nsfw-scanner — there's nothing to scan in a deleted message.
 		if settings, ok := getGroupSettings(); ok && structuralMediaLocked(mediaType, settings, topicID) {
-			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, mediaTypeToPolicyKey(mediaType), settings.Policies, locale.Lang(settings.Language)); err != nil {
+			if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, mediaTypeToPolicyKey(mediaType), settings); err != nil {
 				return err
 			}
 			return nil
@@ -546,19 +585,20 @@ func (d *Dispatcher) routeText(ctx context.Context, updateID int64, m *rawMessag
 	entities := toSharedEntities(entitiesForText(m, text))
 
 	base := models.TextEvent{
-		UpdateID:        updateID,
-		MessageID:       m.MessageID,
-		ChatID:          m.Chat.ID,
-		UserID:          m.From.ID,
-		Username:        m.From.Username,
-		Text:            text,
-		Date:            m.Date,
-		Entities:        entities,
-		IsForwarded:     m.isForwarded(),
-		ForwardSource:   forwardSourceIdentity(m.ForwardOrigin),
-		IsInlineBot:     m.isInlineBot(),
-		MessageThreadID: m.MessageThreadID,
-		DispatchedAtUS:  time.Now().UnixMicro(),
+		UpdateID:          updateID,
+		MessageID:         m.MessageID,
+		ChatID:            m.Chat.ID,
+		UserID:            m.From.ID,
+		Username:          m.From.Username,
+		Text:              text,
+		Date:              m.Date,
+		Entities:          entities,
+		IsForwarded:       m.isForwarded(),
+		ForwardSource:     forwardSourceIdentity(m.ForwardOrigin),
+		ForwardOriginType: forwardOriginType(m.ForwardOrigin),
+		IsInlineBot:       m.isInlineBot(),
+		MessageThreadID:   m.MessageThreadID,
+		DispatchedAtUS:    time.Now().UnixMicro(),
 		// Which bot received this message. Previously set only on the
 		// private-chat path, so every group command arrived with it empty —
 		// and any handler that needed to know which bot it was speaking as

@@ -171,7 +171,7 @@ func (h *Handler) resolveLearningRecommendation(ctx context.Context, lang locale
 	}
 
 	if approve && rec.Kind == pgstore.LearnAdDomain && rec.Subject != "" {
-		if _, err := h.settings.SaveFilter(ctx, groupID, rec.Subject, adminID); err != nil {
+		if _, _, err := h.settings.SaveFilter(ctx, groupID, rec.Subject, adminID); err != nil {
 			h.log.Warn("learning: applying domain filter failed", logger.Error(err),
 				logger.Int64("group_id", groupID), logger.String("domain", rec.Subject))
 			t, m := render()

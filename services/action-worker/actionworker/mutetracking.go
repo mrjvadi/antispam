@@ -31,6 +31,31 @@ func (w *Worker) recordMuteTracking(ctx context.Context, req models.ActionReques
 	}
 }
 
+// selfInflictedRestrictTTL only needs to outlast the round trip of our own
+// restrictChatMember call plus Telegram delivering the resulting
+// chat_member update back through the gateway to dispatcher — a few
+// seconds is generous margin, not a window meant to matter for any later,
+// unrelated event on the same user.
+const selfInflictedRestrictTTL = 15 * time.Second
+
+// markSelfInflictedRestrict tells dispatcher's routeChatMember that the
+// left/kicked→restricted chat_member transition about to arrive for
+// (groupID, userID) was caused by this mute call, not an organic Telegram
+// join — see shared/redisstore.MarkSelfInflictedRestrict's doc comment for
+// the full disambiguation story (found 2026-08-28: muting a user Telegram
+// currently considers not-a-member, e.g. banned earlier then unbanned but
+// not yet rejoined, was misclassified as a fresh join and fired the
+// group's welcome message). Best-effort and non-fatal, same as
+// recordMuteTracking: a write failure must never block the mute itself.
+func (w *Worker) markSelfInflictedRestrict(ctx context.Context, groupID, userID int64) {
+	if w.store == nil {
+		return
+	}
+	if err := w.store.MarkSelfInflictedRestrict(ctx, groupID, userID, selfInflictedRestrictTTL); err != nil {
+		w.log.Warn("mark self-inflicted restrict failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", userID))
+	}
+}
+
 // resolveBanRevokeMessages reads the per-group ban policy (plan 018
 // §Phase A — "revoke_messages per-policy به‌جای هاردکد"). Best-effort: a
 // missing settings store, a fetch failure, or an unset override all fall

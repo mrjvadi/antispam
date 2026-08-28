@@ -80,9 +80,35 @@ func (r LinkRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult
 	}
 	if count > maxLinks {
 		domains := ExtractDomains(pctx.Normalized)
+		// AllowedDomains (2026-08-25, "این ها رو میتونی وایت لیست کنی؟"):
+		// a message whose links all resolve to whitelisted domains passes
+		// through untouched, same short-circuit shape as
+		// AllowedForwardSources on ForwardedRule.
+		if len(domains) > 0 && allDomainsAllowed(domains, pctx.Settings.AllowedDomains) {
+			return RuleResult{}, nil
+		}
 		return RuleResult{Violations: []models.Violation{{Type: models.ViolationLink, Detail: strings.Join(domains, ","), Severity: 2, PolicyKey: "content.link"}}}, nil
 	}
 	return RuleResult{}, nil
+}
+
+// allDomainsAllowed reports whether every domain in found is covered by
+// allowed — either an exact match or a subdomain of an allowed entry (so
+// whitelisting "example.com" also covers "shop.example.com").
+func allDomainsAllowed(found, allowed []string) bool {
+	for _, d := range found {
+		ok := false
+		for _, a := range allowed {
+			if d == a || strings.HasSuffix(d, "."+a) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ExtractDomains returns every unique hostname found in text — used by
@@ -148,15 +174,64 @@ func (r ForwardedRule) Applies(pctx *PipelineContext) bool {
 func (r ForwardedRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
 	// AllowedForwardSources (plan 089 Phase 2, فوروارد مجاز): a
 	// channel-origin forward from a whitelisted source passes through
-	// untouched, same short-circuit shape as an exempt user.
+	// untouched, same short-circuit shape as an exempt user. Checked
+	// BEFORE ForwardLockMode below — an allowlisted source stays exempt no
+	// matter which mode the lock is narrowed to, exactly as it did before
+	// ForwardLockMode existed.
 	if pctx.Event.IsForwarded && pctx.Event.ForwardSource != "" &&
 		slices.Contains(pctx.Settings.AllowedForwardSources, pctx.Event.ForwardSource) {
 		return RuleResult{}, nil
 	}
-	if pctx.Event.IsForwarded {
+	if pctx.Event.IsForwarded && forwardLockModeMatches(pctx.Settings.ForwardLockMode, pctx.Event.ForwardOriginType) {
 		return RuleResult{Violations: []models.Violation{{Type: models.ViolationForwarded, Detail: "forwarded message", Severity: 1, PolicyKey: "forward.any"}}}, nil
 	}
 	return RuleResult{}, nil
+}
+
+// forwardLockModeMatches decides whether a forward whose real origin type
+// is originType counts as a violation under mode (groupsettings.Settings.
+// ForwardLockMode's stored value: ""/"all"/"channel"/"user").
+//
+// ""/"all" matches every origin — today's exact behavior, and critically
+// the value every group had before this field existed (a Go zero-value
+// string decodes from a document that never wrote this key at all), so a
+// group that turned «قفل فوروارد» on before the mode picker shipped keeps
+// blocking every forward exactly as before, never silently narrowing to a
+// mode nobody chose.
+//
+// "channel" matches only Telegram's "channel" origin type (a genuine
+// channel post forwarded in).
+//
+// "user" matches "user" AND "hidden_user" — a forward-privacy user
+// (Telegram's "hidden_user" origin, shown as "Anonymous forward" with no
+// linked account) is still a real person forwarding a message, just
+// anonymous from the sender's perspective; "فوروارد از کاربر" reads
+// naturally as covering both.
+//
+// Telegram's fourth real origin type, "chat" (MessageOriginChat — a
+// message originally posted anonymously ON BEHALF OF a group/chat, e.g. an
+// admin's "send as group" post, then forwarded elsewhere), deliberately
+// matches neither "channel" nor "user": it is not a channel post, and
+// there is no identifiable person behind it either, so narrowing to
+// either named mode should not silently start covering a materially
+// different kind of origin the admin never picked. It only counts as a
+// violation under "all" (the default) — unchanged from today's behavior
+// for that origin.
+//
+// An empty originType (IsForwarded true but the origin couldn't be
+// parsed — e.g. a legacy forward_date-only forward with no forward_origin
+// object at all) is treated the same as "chat": caught by "all", not by
+// either narrow mode, since it can't be confirmed to actually match the
+// admin's chosen category.
+func forwardLockModeMatches(mode, originType string) bool {
+	switch mode {
+	case "channel":
+		return originType == "channel"
+	case "user":
+		return originType == "user" || originType == "hidden_user"
+	default: // "", "all", or any unrecognized future value
+		return true
+	}
 }
 
 // ── InlineBotRule ──────────────────────────────────────────────────────────

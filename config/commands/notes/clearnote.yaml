@@ -1,0 +1,62 @@
+# Phase 4 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and notes/savenote.yaml's own doc comment for the shared conventions
+# this file follows).
+#
+# Clearnote ("پاک کن") deletes a previously saved note by its trigger word
+# — the "remove" counterpart of savenote.yaml, same named_entry kind, a
+# genuinely SEPARATE real Go function (handleClearNoteCommand only reads a
+# bare trigger, no content split) rather than the same function with an
+# `add` flag — see shared/commandengine/executor/namedentry.go's own doc
+# comment for why NamedEntryDeps has four distinct HandleXxx fields
+# instead of two.
+#
+# Deliberately declares NO `arguments:` list, same reasoning as
+# savenote.yaml: the real handleClearNoteCommand reads event.Args as a
+# bare trigger itself.
+id: notes.clearnote
+legacy_id: clearnote
+version: 1
+
+command:
+  name: clearnote
+  aliases:
+    - clear
+    - "پاک کن"
+    - "حذف نوت"
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: ClearNote, Perm: PermConfig}).
+permission:
+  required:
+    - notes.clearnote
+
+# TargetNone — matches savenote.yaml's own reasoning exactly.
+target:
+  types:
+    - none
+
+# No policy section: same reasoning as savenote.yaml.
+execution:
+  # CLEAR_NOTE is documentation-only — see command.schema.json's own doc
+  # comment on execution.action: there is no models.ActionType for a
+  # Mongo note-document delete, so this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: CLEAR_NOTE
+  kind: named_entry
+  named_entry:
+    entry: note
+    direction: remove
+
+# cmd.note_cleared is the REAL existing key handleClearNoteCommand already
+# produces (locale.T call, notesfilters.go) for a successful delete.
+messages:
+  success: cmd.note_cleared
+  permission_denied: cmd.panel_no_permission
+
+# NOTE_CLEARED is the standardized name — NOT actually written anywhere
+# today, same pre-existing-gap status as savenote.yaml's own audit note.
+audit:
+  event: NOTE_CLEARED
+
+simulation:
+  enabled: false

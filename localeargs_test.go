@@ -219,8 +219,11 @@ func TestLocaleCallSitesMatchTemplateArity(t *testing.T) {
 	}
 }
 
-// localeKey reports the catalog key of a locale.T/locale.TPlain call whose
-// key is a string literal.
+// localeKey reports the catalog key of a locale.T/locale.TPlain/
+// locale.TSafeHTML call whose key is a string literal. TSafeHTML was
+// missing here until 2026-08-25 — every one of that pass's 7 confirmed
+// {mention}/arity bugs was a TSafeHTML call site, invisible to this guard
+// until it also walked that function name.
 //
 // A non-literal key cannot be checked at all, which is not a harmless gap:
 // action-worker's warn-limit notice computed its key in a helper, so this
@@ -229,7 +232,7 @@ func TestLocaleCallSitesMatchTemplateArity(t *testing.T) {
 // "{mention}" in their warning. TestNoComputedLocaleKeys below now fails on
 // the pattern itself rather than letting it hide.
 func localeKey(call *ast.CallExpr) (string, bool) {
-	if !isSelector(call.Fun, "locale", "T") && !isSelector(call.Fun, "locale", "TPlain") {
+	if !isSelector(call.Fun, "locale", "T") && !isSelector(call.Fun, "locale", "TPlain") && !isSelector(call.Fun, "locale", "TSafeHTML") {
 		return "", false
 	}
 	if len(call.Args) < 2 {

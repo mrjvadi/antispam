@@ -1,0 +1,86 @@
+# Phase 4 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and newfed.yaml's own doc comment for the shared federation conventions
+# this file follows: legacy_id wiring, aliases documentation-only).
+#
+# Fban ("فبن") bans a resolved user target across every group in the
+# caller's federation (plan 008 §10) — requires federation-admin
+# authorization (requireFederationAdmin), refuses to run at all when the
+# federation has fbanFanoutWarnThreshold (50) or more groups instead of
+# fanning out unbounded (see
+# services/command-handler/cmdhandler/federation.go's own doc comment on
+# that constant), records the ban durably via pgstore.FBan (the
+# federation_bans table — a SEPARATE mechanism from the fleet-wide
+# global-ban blacklist an unrelated work-stream touched the same day this
+# file was written; see executor/federationban.go's own doc comment for
+# why the two must never be conflated), then publishes one
+# models.ActionBan per group in the federation. Genuinely bespoke: unlike
+# federation_action's TargetNone siblings, this resolves a real user
+# target AND fans out across a whole federation — hence its own
+# execution.kind: federation_ban_action (see
+# shared/commandengine/executor/federationban.go's own doc comment for the
+# full design).
+id: federation.fban
+legacy_id: fban
+version: 1
+
+command:
+  name: fban
+  aliases:
+    - fban
+    - بن فدراسیون
+    - اف بن
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: FBan, Perm: PermConfig}): the OLD
+# registry never gave fban a moderation-tier bit despite its ban-like
+# effect, preserved exactly as-is (byte-identical permission behavior).
+permission:
+  required:
+    - federation.fban
+
+# "user"/"reply"/"id" all resolve through the one existing resolveTarget —
+# matches the OLD registry entry's zero-value Target exactly (shared/
+# commands/commands.go never overrides Target for FBan). Resolution itself
+# happens INSIDE the real handleFBanCommand (not re-resolved by this
+# engine), same convention as custom_title's settitle.yaml.
+target:
+  required: true
+  types:
+    - user
+    - reply
+    - id
+
+# No policy section: handleFBanCommand never calls isProtectedTarget —
+# its own gate is requireFederationAdmin, a materially different
+# authority check (federation admin/owner, not owner/admin-of-THIS-group)
+# — preserved exactly as-is, not "fixed" to add one, same discipline
+# leavefed.yaml's own doc comment documents for its own missing gate.
+execution:
+  # FBAN_USER is documentation-only — see command.schema.json's own doc
+  # comment on execution.action: there is no single models.ActionType for
+  # a per-federation fan-out (one models.ActionBan is published per group,
+  # not once), so this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: FBAN_USER
+  kind: federation_ban_action
+  federation_ban_action:
+    operation: ban
+
+# cmd.fban_done is the REAL existing key handleFBanCommand already
+# produces (locale.T call, federation.go) for a successful fan-out ban.
+messages:
+  success: cmd.fban_done
+  permission_denied: cmd.fed_admin_required
+
+# FEDERATION_BAN is the standardized name — NOT actually written to
+# pgstore.AuditEntry.Action itself (handleFBanCommand writes the OLD
+# lowercase "fban" string there, matching every other migrated command's
+# audit.event convention, see command.schema.json's own doc comment).
+audit:
+  event: FEDERATION_BAN
+
+# Not a Rule Engine action and not a structural lock — simulation/dry-run
+# has no meaning for a federation fan-out mutation, same reasoning as
+# newfed.yaml's own simulation.enabled: false.
+simulation:
+  enabled: false

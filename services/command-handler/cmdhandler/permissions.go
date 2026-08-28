@@ -28,7 +28,11 @@ var durationSuffixRE = regexp.MustCompile(`^(\d+)([a-zA-Z\p{Arabic}]+)$`)
 // it stays a plain Go map rather than living in the JSON catalog itself.
 // "month" is a fixed 30-day approximation (2592000s) — a real calendar
 // month is ambiguous (28-31 days) and this project's Duration fields are
-// always a plain second count.
+// always a plain second count. "year" is a fixed 365-day approximation for
+// the same reason — added 2026-08-28 at explicit user request ("سکوت ۹۰
+// سال هم اضافه کن") for a practically-permanent mute duration that isn't
+// the actual permanent sentinel (Duration 0): admins sometimes want a mute
+// that shows a concrete future end date rather than "forever."
 var durationUnitSeconds = map[string]int{
 	"second": 1,
 	"minute": 60,
@@ -36,6 +40,7 @@ var durationUnitSeconds = map[string]int{
 	"day":    86400,
 	"week":   604800,
 	"month":  2592000,
+	"year":   31536000,
 }
 
 // resolveTarget finds target user_id: reply > @username > numeric ID
@@ -279,22 +284,25 @@ func parseDuration(s string) int {
 	return 0
 }
 
-// humanDurationFa renders a duration in seconds as a short Persian phrase
-// ("2 ساعت", "5 دقیقه", "1 روز") for user-facing confirmations — the
-// reverse of parseDuration's own units. Falls back to whole seconds for a
-// remainder that doesn't divide evenly into a coarser unit.
-func humanDurationFa(seconds int) string {
+// durationUnit resolves a duration in seconds to its coarsest evenly-
+// dividing unit key (one of the four locale.T "duration.<unit>_one"/
+// "_other" pairs) plus that unit's count — the reverse of parseDuration's
+// own units. Falls back to seconds for a remainder that doesn't divide
+// evenly into a coarser unit.
+func durationUnit(seconds int) (unitKey string, count int) {
 	switch {
+	case seconds >= 31536000 && seconds%31536000 == 0:
+		return "year", seconds / 31536000
 	case seconds >= 604800 && seconds%604800 == 0:
-		return fmt.Sprintf("%d هفته", seconds/604800)
+		return "week", seconds / 604800
 	case seconds >= 86400 && seconds%86400 == 0:
-		return fmt.Sprintf("%d روز", seconds/86400)
+		return "day", seconds / 86400
 	case seconds >= 3600 && seconds%3600 == 0:
-		return fmt.Sprintf("%d ساعت", seconds/3600)
+		return "hour", seconds / 3600
 	case seconds >= 60 && seconds%60 == 0:
-		return fmt.Sprintf("%d دقیقه", seconds/60)
+		return "minute", seconds / 60
 	default:
-		return fmt.Sprintf("%d ثانیه", seconds)
+		return "second", seconds
 	}
 }
 
@@ -342,38 +350,53 @@ func (h *Handler) isProtectedTarget(ctx context.Context, groupID, actorID, targe
 	return actor.Status != "creator", false, nil
 }
 
-// humanDurationEn is humanDurationFa's English counterpart, same unit
-// selection, so cmd.mod_ban_done_temp doesn't mix a Persian unit word into
-// an English sentence when the group's language is "en".
-func humanDurationEn(seconds int) string {
-	plural := func(n int, unit string) string {
-		if n == 1 {
-			return fmt.Sprintf("1 %s", unit)
-		}
-		return fmt.Sprintf("%d %ss", n, unit)
-	}
-	switch {
-	case seconds >= 604800 && seconds%604800 == 0:
-		return plural(seconds/604800, "week")
-	case seconds >= 86400 && seconds%86400 == 0:
-		return plural(seconds/86400, "day")
-	case seconds >= 3600 && seconds%3600 == 0:
-		return plural(seconds/3600, "hour")
-	case seconds >= 60 && seconds%60 == 0:
-		return plural(seconds/60, "minute")
-	default:
-		return plural(seconds, "second")
-	}
-}
-
-// humanDuration picks humanDurationFa/humanDurationEn by group language —
-// used only by the ban confirmation today, factored out so any future
-// duration-bearing confirmation (temp-mute, etc.) can reuse it directly.
+// humanDuration renders a duration in seconds as a short localized phrase
+// ("2 hours"/"2 ساعت", "1 day"/"1 روز") for user-facing confirmations, via
+// the locale catalog rather than hardcoding unit words in Go — used only
+// by the ban confirmation today, factored out so any future duration-
+// bearing confirmation (temp-mute, etc.) can reuse it directly.
+//
+// Every locale.T call below uses a literal key, deliberately not a
+// computed "duration."+unit+"_one" string: this project's own guard
+// (localeargs_test.go) can only verify a call site's argument count/types
+// against a literal key, and a prior bug (the warn-limit notice) shipped
+// with a computed key that the guard silently could not check — see that
+// test file's own doc comment.
 func humanDuration(lang locale.Lang, seconds int) string {
-	if lang == locale.En {
-		return humanDurationEn(seconds)
+	unit, count := durationUnit(seconds)
+	one := count == 1
+	switch unit {
+	case "year":
+		if one {
+			return locale.T(lang, "duration.year_one", count)
+		}
+		return locale.T(lang, "duration.year_other", count)
+	case "week":
+		if one {
+			return locale.T(lang, "duration.week_one", count)
+		}
+		return locale.T(lang, "duration.week_other", count)
+	case "day":
+		if one {
+			return locale.T(lang, "duration.day_one", count)
+		}
+		return locale.T(lang, "duration.day_other", count)
+	case "hour":
+		if one {
+			return locale.T(lang, "duration.hour_one", count)
+		}
+		return locale.T(lang, "duration.hour_other", count)
+	case "minute":
+		if one {
+			return locale.T(lang, "duration.minute_one", count)
+		}
+		return locale.T(lang, "duration.minute_other", count)
+	default:
+		if one {
+			return locale.T(lang, "duration.second_one", count)
+		}
+		return locale.T(lang, "duration.second_other", count)
 	}
-	return humanDurationFa(seconds)
 }
 
 func isPositiveInteger(s string) bool {
@@ -387,6 +410,16 @@ func MapCommandToAction(cmd, args string) (models.ActionType, int) {
 
 func ParseDuration(s string) int {
 	return parseDuration(s)
+}
+
+// SplitArgsRemainder is the exported test/external-use wrapper around
+// splitCommandArgs(args).Duration (commandargs.go) — same shape as
+// ParseDuration/MapCommandToAction above. Named for what
+// shared/commandengine/executor actually needs from it (the args string
+// with a no-reply command's target token already removed), not for the
+// commandArgs struct field it happens to be sourced from.
+func SplitArgsRemainder(args string) string {
+	return splitCommandArgs(args).Duration
 }
 
 func RequiredPermission(cmd string) int {
@@ -407,4 +440,37 @@ func ResolveLockToggleWord(word string) (key string, ok bool) {
 // wrapper around isLockAllWord, same shape as ResolveLockToggleWord above.
 func IsLockAllWord(word string) bool {
 	return isLockAllWord(word)
+}
+
+// SplitTopicQualifier is the exported test/external-use wrapper around
+// splitTopicQualifier (locktext.go) — same shape as
+// ResolveLockToggleWord/IsLockAllWord above, named for what
+// shared/commandengine/executor.LockDeps' own SplitTopicQualifier field
+// needs from it. engineLockDeps (commandengine.go) binds this directly in
+// production; tests/unit/commandengine lives outside this package and
+// needs this wrapper to exercise the REAL, unmodified topic-qualifier
+// parsing rather than a fake standing in for it.
+func SplitTopicQualifier(args string) (remainder string, topicScoped bool) {
+	return splitTopicQualifier(args)
+}
+
+// SplitLockMode is the exported test/external-use wrapper around
+// splitLockMode (lockmode.go) — same shape as SplitTopicQualifier above.
+func SplitLockMode(args string) (remainder, mode string) {
+	return splitLockMode(args)
+}
+
+// ResolveLockCommand is the exported test/external-use wrapper around
+// resolveLockCommand (locktext.go), reduced to a plain string toggle key
+// so callers outside this package never need the unexported *panelToggle
+// type — same reduction shared/commandengine/executor.LockDeps'
+// ResolveLockCommand field itself uses. groupWide is true and toggleKey
+// is "" for the whole-group qualifier; ok is false for bare/unrecognized
+// text.
+func ResolveLockCommand(args string) (toggleKey string, groupWide, ok bool) {
+	toggle, groupWide, ok := resolveLockCommand(args)
+	if toggle != nil {
+		toggleKey = toggle.Key
+	}
+	return toggleKey, groupWide, ok
 }

@@ -10,7 +10,7 @@ import (
 
 // help.go implements the standalone /help command (plan 082). /panel's own
 // راهنما drill-down tree already exists (plan 072/3J, renderHelpHome/
-// renderHelpPage in panel.go) but is only reachable by opening /panel
+// renderHelpTopicIndex in panel.go) but is only reachable by opening /panel
 // itself, which requires CanManageSettings — an admin below that tier, and
 // every regular member, had no way to ever see it. /help reuses the exact
 // same body/menu locale keys (single source of truth for the text) but is
@@ -18,7 +18,7 @@ import (
 // (the same PermBan tier as the other read-only lookups: Info/Id/
 // ChatStatus/GroupIntel) instead of reusing panel.go's stricter
 // CanManageSettings gate — deliberately not a shared render function with
-// renderHelpHome/renderHelpPage, since the two surfaces navigate back to
+// renderHelpHome/renderHelpTopicIndex, since the two surfaces navigate back to
 // different places (/panel's own home vs nowhere) and are gated at
 // different permission tiers; keeping them separate avoids a single
 // function serving two different permission contracts.

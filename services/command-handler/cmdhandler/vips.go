@@ -71,7 +71,7 @@ func (h *Handler) handleVIPCommand(ctx context.Context, event models.CommandEven
 	confirm := models.ActionRequest{
 		GroupID: event.ChatID,
 		Action:  models.ActionSendMessage,
-		Reason:  locale.T(lang, confirmKey),
+		Reason:  locale.T(lang, confirmKey, locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))),
 	}
 	h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
 

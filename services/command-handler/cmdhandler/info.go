@@ -60,7 +60,7 @@ func (h *Handler) handleInfoCommand(ctx context.Context, event models.CommandEve
 	reply := models.ActionRequest{
 		GroupID: event.ChatID,
 		Action:  models.ActionSendMessage,
-		Reason:  locale.TSafeHTML(lang, "cmd.info_card", targetID, rank, addToday, addTotal, warnCount, title),
+		Reason:  locale.TSafeHTML(lang, "cmd.info_card", targetID, rank, addToday, addTotal, warnCount, title, locale.Mention(targetID, "")),
 	}
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 

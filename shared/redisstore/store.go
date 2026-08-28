@@ -296,6 +296,68 @@ func (s *Store) ReleaseChatActionClaim(ctx context.Context, groupID, updateID in
 	return err
 }
 
+// ── Self-inflicted restrict marker (mute/join disambiguation) ──────────────
+// Telegram reports the exact same (old_status="left"/"kicked",
+// new_status="restricted") chat_member transition for two unrelated
+// events: a genuine new member landing directly in restricted status (a
+// group with restrictive default permissions, or a join-request flow), and
+// action-worker muting a user Telegram currently considers not-a-member
+// (e.g. banned earlier, then unbanned — unban does not make Telegram treat
+// them as "member" again until they actually rejoin). Both look identical
+// to dispatcher's classifyMemberChange from the (old, new) pair alone, so
+// muting such a user was misclassified as a fresh "join" and triggered the
+// group's welcome message (found 2026-08-28: reply-muting an
+// already-banned-then-unbanned member fired the welcome flow).
+//
+// action-worker calls MarkSelfInflictedRestrict immediately before issuing
+// the restrictChatMember call for a mute — well before Telegram's resulting
+// chat_member update can round-trip back through the gateway — and
+// dispatcher's routeChatMember calls ConsumeSelfInflictedRestrictMarker
+// (a single atomic get-and-delete) when it sees that exact ambiguous
+// transition, so the marker only ever suppresses the one expected event: a
+// second, unrelated left/kicked→restricted transition for the same user
+// finds no marker and is still treated as a genuine join.
+var getDelScript = redis.NewScript(`
+	local v = redis.call('GET', KEYS[1])
+	if v then
+		redis.call('DEL', KEYS[1])
+	end
+	return v
+`)
+
+func selfInflictedRestrictKey(groupID, userID int64) string {
+	return fmt.Sprintf("selfrestrict:%d:%d", groupID, userID)
+}
+
+// MarkSelfInflictedRestrict records that the next left/kicked→restricted
+// chat_member transition for (groupID, userID) was caused by our own mute
+// action, not an organic Telegram join. ttl only needs to outlast the
+// round trip to Telegram and back through the gateway — a few seconds is
+// generous; it is not meant to survive long enough to matter for an
+// unrelated later event.
+func (s *Store) MarkSelfInflictedRestrict(ctx context.Context, groupID, userID int64, ttl time.Duration) error {
+	key := selfInflictedRestrictKey(groupID, userID)
+	_, err := setWithTTLScript.Run(ctx, s.rdb, []string{key}, "1", int(ttl.Seconds())).Result()
+	return err
+}
+
+// ConsumeSelfInflictedRestrictMarker atomically checks for and clears the
+// marker left by MarkSelfInflictedRestrict, so it suppresses at most one
+// chat_member event. found=false (with no error) means either no marker
+// was ever set, or it already expired — the caller must then treat the
+// transition as a genuine join.
+func (s *Store) ConsumeSelfInflictedRestrictMarker(ctx context.Context, groupID, userID int64) (found bool, err error) {
+	key := selfInflictedRestrictKey(groupID, userID)
+	v, err := getDelScript.Run(ctx, s.rdb, []string{key}).Text()
+	if err != nil {
+		if err == redis.Nil {
+			return false, nil
+		}
+		return false, fmt.Errorf("consume self-inflicted restrict marker: %w", err)
+	}
+	return v != "", nil
+}
+
 // ── Cross-group spam ──────────────────────────────────────────────────────────
 
 func (s *Store) RecordCrossGroup(ctx context.Context, userID int64, hash string, groupID int64, ttl time.Duration) (int64, error) {
@@ -712,15 +774,14 @@ func (s *Store) SetRawGroupSettings(ctx context.Context, groupID int64, data []b
 	return err
 }
 
-// ── Global blacklist cache (per-user result, TTL-only) ─────────────────────
+// ── Global blacklist cache (per-user result, TTL + write-invalidated) ──────
 // events-manager's join handler used to call pgstore.IsBlacklisted on
-// every single join with no caching at all. No explicit invalidation call
-// site exists anywhere in this codebase yet (there is no "unblacklist"
-// command, and AddToBlacklist has no current caller either — blacklist
-// rows are written by hand today), so this is deliberately TTL-only, not
-// write-invalidated: a newly-blacklisted user added directly in Postgres
-// is caught within one TTL window, an acceptable, self-healing gap given
-// there's no live write path to hook a Clear into yet.
+// every single join with no caching at all. Originally shipped TTL-only
+// ("no explicit invalidation call site exists anywhere in this codebase
+// yet... blacklist rows are written by hand today") — no longer true as of
+// the 2026-08-28 global-ban/unban work, which gave AddToBlacklist its
+// first real callers and added RemoveFromBlacklist for /globalunban. See
+// ClearBlacklistCache below, called from both directions of that change.
 
 func blacklistKey(userID int64) string {
 	return fmt.Sprintf("blacklist:%d", userID)
@@ -743,5 +804,30 @@ func (s *Store) SetBlacklistCache(ctx context.Context, userID int64, blacklisted
 		v = "1"
 	}
 	_, err := setWithTTLScript.Run(ctx, s.rdb, []string{blacklistKey(userID)}, v, int(ttl.Seconds())).Result()
+	return err
+}
+
+// ClearBlacklistCache invalidates the cached blacklist result for a user —
+// write-invalidation for both directions of a change to pgstore's blacklist
+// table (AddToBlacklist and the new RemoveFromBlacklist), matching this
+// file's own ClearPanelActive/ClearCaptchaPending/ClearEmergencyActive
+// naming convention for "drop a cached value on write" helpers. Deleting
+// the key (rather than overwriting it with the new known value) is
+// deliberate: the very next GetBlacklistCache call simply misses and falls
+// through to a fresh pgstore.IsBlacklisted read, so this can't drift from
+// whatever AddToBlacklist/RemoveFromBlacklist actually persisted even if a
+// caller passed the "wrong" boolean here.
+//
+// Before this existed, this cache was documented as deliberately
+// TTL-only "since there's no live write path to hook a Clear into yet" —
+// no longer true as of the 2026-08-28 global-ban/unban work: AddToBlacklist
+// gained its first real callers (handleGlobalBanCommand,
+// executeGlobalBan) and RemoveFromBlacklist now exists for
+// handleGlobalUnbanCommand. Without this, a freshly-banned user could keep
+// reading as "not banned" — or a freshly-unbanned user keep reading as
+// "banned" — from a stale cache entry for up to blacklistCacheTTL (30
+// minutes) after the Postgres row already changed.
+func (s *Store) ClearBlacklistCache(ctx context.Context, userID int64) error {
+	_, err := delScript.Run(ctx, s.rdb, []string{blacklistKey(userID)}).Result()
 	return err
 }

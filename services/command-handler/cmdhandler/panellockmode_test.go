@@ -260,3 +260,47 @@ func TestButtonLabelsAreAlsoTypeable(t *testing.T) {
 		}
 	}
 }
+
+// TestSectionRoutingCoversEveryHeaderKey guards the pairing findToggle
+// (panel.go) / sectionRouting (this file) — two independently-maintained
+// switches that must agree on every headerKey findToggle can return.
+// sectionRouting silently falls back to "advanced" on an unrecognized
+// header key rather than failing loudly (panellockmode.go's own doc
+// comment on sectionRouting explains why: three render call sites all
+// need *some* section to re-render, so silence-and-guess was chosen over
+// a crash). That means a new toggle table or a renamed header key could
+// drift the two switches apart with no visible symptom until an admin
+// presses a toggle in the new section and lands back on the wrong page —
+// this test converts that silent drift into a build-time failure instead.
+func TestSectionRoutingCoversEveryHeaderKey(t *testing.T) {
+	// cmd.superpanel_group_title (ownerToggles) is deliberately exempt:
+	// superpanel.go renders that table via its own direct
+	// renderToggleSectionPage(..., "superpanel", ...) call, never through
+	// sectionRouting — see superpanel.go's renderSuperAdminGroupPanel.
+	// findToggle still returns this header key (it searches ownerToggles
+	// too), so without this exemption every run would flag a "gap" that
+	// isn't reachable in practice.
+	const exempt = "cmd.superpanel_group_title"
+
+	seen := map[string]bool{}
+	all := append(append(append(append(append([]panelToggle{}, lockToggles...), textLockToggles...), serviceLockToggles...), ownerToggles...), advToggles...)
+	for _, tg := range all {
+		_, _, headerKey := findToggle(tg.Key)
+		if headerKey == "" {
+			t.Errorf("findToggle(%q) returned an empty header key", tg.Key)
+			continue
+		}
+		if seen[headerKey] || headerKey == exempt {
+			continue
+		}
+		seen[headerKey] = true
+
+		section, _ := sectionRouting(headerKey)
+		if headerKey != "cmd.panel_title_locks" && headerKey != "cmd.panel_title_text_locks" &&
+			headerKey != "cmd.panel_title_service_locks" && headerKey != "cmd.panel_title_advanced" &&
+			section == "advanced" {
+			t.Errorf("sectionRouting(%q) fell through to its \"advanced\" default — "+
+				"add an explicit case for this header key", headerKey)
+		}
+	}
+}

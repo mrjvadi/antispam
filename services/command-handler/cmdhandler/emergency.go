@@ -125,7 +125,7 @@ func (h *Handler) handleUnverifyCommand(ctx context.Context, event models.Comman
 		h.log.Error("unverify: failed", logger.Error(err))
 		return
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unverify_done"))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unverify_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
 	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "unverify",
 		Reason: "global verification revoked",

@@ -6,7 +6,10 @@ import (
 
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
+	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
+	"github.com/mrjvadi/antispamV2/shared/pgstore"
+	"github.com/mrjvadi/antispamV2/shared/tracer"
 )
 
 // ── Publish helpers ────────────────────────────────────────────────────────────
@@ -84,14 +87,20 @@ func (d *Dispatcher) publishJoin(ctx context.Context, updateID, chatID, userID, 
 // publishDelete publishes a Delete action for one message — used by the
 // dispatcher-level structural locks (قفل فایل, قفل سرویس تلگرام) that
 // decide to delete a message before it ever reaches message-analyzer.
-func (d *Dispatcher) publishDelete(ctx context.Context, chatID, messageID int64) error {
+//
+// settings is threaded through so this goes via publishOrDryRun — see that
+// function's own doc comment for why every structural lock needs it (found
+// 2026-08-26: DryRunEnabled only ever gated message-analyzer's Rule Engine
+// path, so a group testing dry-run mode still had its structural locks
+// delete/mute/ban for real).
+func (d *Dispatcher) publishDelete(ctx context.Context, chatID, messageID int64, settings groupsettings.Settings) error {
 	req := models.ActionRequest{
 		GroupID:   chatID,
 		MessageID: messageID,
 		Action:    models.ActionDelete,
 		Reason:    "blocked by group lock",
 	}
-	return d.pub.Publish(ctx, req.ActionSubject(), req)
+	return d.publishOrDryRun(ctx, settings, req)
 }
 
 // publishDelayedDelete schedules a not-locked message for deletion after
@@ -127,13 +136,68 @@ func (d *Dispatcher) publishDelayedDelete(ctx context.Context, chatID, messageID
 // Settings.Policies yet), this function is behavior-identical to
 // publishDelete for every group that exists today — proven by test, not
 // just argued.
-func (d *Dispatcher) publishPolicyOrDelete(ctx context.Context, chatID, userID, messageID int64, policyKey models.PolicyKey, policies map[models.PolicyKey]models.PolicySpec, lang locale.Lang) error {
-	for _, action := range policyOrDeleteActions(chatID, userID, messageID, policyKey, policies, lang) {
-		if err := d.pub.Publish(ctx, action.ActionSubject(), action); err != nil {
+func (d *Dispatcher) publishPolicyOrDelete(ctx context.Context, chatID, userID, messageID int64, policyKey models.PolicyKey, settings groupsettings.Settings) error {
+	lang := locale.Lang(settings.Language)
+	for _, action := range policyOrDeleteActions(chatID, userID, messageID, policyKey, settings.Policies, lang) {
+		if err := d.publishOrDryRun(ctx, settings, action); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// publishOrDryRun is every structural lock's one exit door to the action
+// queue — added 2026-08-26 alongside the DecisionEngine-completion pass
+// that also finished PolicyKey coverage for the Rule Engine. Before this,
+// publishDelete/publishPolicyOrDelete always published for real regardless
+// of Settings.DryRunEnabled, even though message-analyzer's own Rule
+// Engine path (see msganalyzer/analyzer.go's `if pctx.DryRun` block) had
+// respected it since plan 042's simulation feature — a group running a
+// trial deployment with dry-run on would still see its structural locks
+// (media types, reply/forward/anonymous-admin locks, poll/contact/...)
+// delete or punish for real. That inconsistency is what this closes: every
+// call site that used to publish straight to NATS now goes through here.
+//
+// Mirrors analyzer.go's dry-run branch exactly — same audit-row shape
+// (TelegramAPIResult: "dry_run"), same "log it, don't act" contract — so a
+// query against audit_log can't tell whether a dry-run record came from
+// the Rule Engine or a structural lock.
+func (d *Dispatcher) publishOrDryRun(ctx context.Context, settings groupsettings.Settings, action models.ActionRequest) error {
+	if !settings.DryRunEnabled {
+		return d.pub.Publish(ctx, action.ActionSubject(), action)
+	}
+	d.log.Info("dry run — structural lock action suppressed",
+		logger.Int64("group_id", action.GroupID),
+		logger.Int64("user_id", action.UserID),
+		logger.Int64("message_id", action.MessageID),
+		logger.String("action", string(action.Action)),
+	)
+	if d.pg != nil {
+		if err := d.pg.WriteAuditLog(ctx, dryRunAuditEntry(ctx, action)); err != nil {
+			d.log.Warn("dry run audit log write failed", logger.Error(err))
+		}
+	}
+	return nil
+}
+
+// dryRunAuditEntry is publishOrDryRun's pure decision half — same split as
+// policyOrDeleteActions below, so the audit row's exact shape is directly
+// unit-testable without a live Postgres connection. Field-for-field match
+// with message-analyzer/msganalyzer/analyzer.go's own dry-run audit write
+// (TelegramAPIResult: "dry_run" is otherwise only ever "ok" or an error
+// string, by that function's own doc comment) — a query against audit_log
+// must not be able to tell whether a dry-run record came from the Rule
+// Engine or a structural lock.
+func dryRunAuditEntry(ctx context.Context, action models.ActionRequest) pgstore.AuditEntry {
+	return pgstore.AuditEntry{
+		GroupID:           action.GroupID,
+		TargetID:          action.UserID,
+		Action:            string(action.Action),
+		Reason:            action.Reason,
+		TelegramAPIResult: "dry_run",
+		TraceID:           tracer.TraceIDFromContext(ctx),
+		Metadata:          map[string]any{"message_id": action.MessageID},
+	}
 }
 
 // policyOrDeleteActions is publishPolicyOrDelete's pure decision half,

@@ -1,0 +1,70 @@
+# Phase 4 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and warn.yaml/exempt.yaml's own doc comments for the shared conventions
+# this file follows: legacy_id wiring, aliases documentation-only, no
+# `arguments:` list when the real handler computes its own text).
+#
+# Newfed ("فدراسیون جدید") creates a new federation (plan 008 §10) owned by
+# the caller — a pure pgstore.CreateFederation write with no user target at
+# all (TargetNone, matching the OLD shared/commands/commands.go registry
+# entry exactly) and no models.ActionRequest publish. Genuinely bespoke:
+# the federation-id-generation/ownership logic lives in pgstore, the reply
+# needs the newly-created fedID interpolated — hence execution.kind:
+# federation_action (see shared/commandengine/executor/federation.go's own
+# doc comment for the full design, and why fedadmins/fedbans/addfedadmin/
+# removefedadmin/fban/unfban are deliberately NOT part of this kind).
+id: federation.newfed
+legacy_id: newfed
+version: 1
+
+command:
+  name: newfed
+  aliases:
+    - newfed
+    - فدراسیون جدید
+    - ساخت فدراسیون
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: NewFed, Perm: PermConfig, Target:
+# TargetNone}): federation management is a config-tier action.
+permission:
+  required:
+    - federation.newfed
+
+# TargetNone — newfed never resolves a user target, matching the OLD
+# registry entry exactly.
+target:
+  types:
+    - none
+
+# No policy section: no protected-target concept applies to a group-scoped
+# federation-management command (same reasoning as lock/unlock's own "no
+# policy section" case).
+execution:
+  # CREATE_FEDERATION is documentation-only — see command.schema.json's own
+  # doc comment on execution.action: there is no models.ActionType for a
+  # federation-table mutation, so this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: CREATE_FEDERATION
+  kind: federation_action
+  federation_action:
+    operation: create
+
+# cmd.newfed_done is the REAL existing key handleNewFedCommand already
+# produces (locale.T call, federation.go) for a successful creation.
+messages:
+  success: cmd.newfed_done
+
+# FEDERATION_CREATED is the standardized name — NOT actually written
+# anywhere today: handleNewFedCommand writes no audit row for newfed (a
+# real pre-existing gap, same status as exempt.yaml's own documented
+# "writes no audit row" note — not fixed here, since this task's settitle-
+# specific audit fix was explicitly scoped to the two bugs the plan itself
+# flagged for settitle, not a general federation audit-standardization
+# pass).
+audit:
+  event: FEDERATION_CREATED
+
+# Not a Rule Engine action and not a structural lock — simulation/dry-run
+# has no meaning for a federation-table mutation.
+simulation:
+  enabled: false

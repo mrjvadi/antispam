@@ -86,7 +86,7 @@ func (w *Worker) applyAutomatedWarn(ctx context.Context, client *telegramClient,
 		return nil
 	}
 
-	w.notifyOffender(ctx, client, req, locale.T(lang, "auto.action_warn_count", count, limit))
+	w.notifyOffender(ctx, client, req, locale.T(lang, "auto.action_warn_count", locale.Mention(req.UserID, ""), count, limit))
 	w.writeWarnAudit(ctx, req, count, limit, "auto_warn")
 	return nil
 }

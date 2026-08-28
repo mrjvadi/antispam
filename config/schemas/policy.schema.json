@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antispamv2.internal/schemas/policy.schema.json",
+  "title": "Policy definition (stub)",
+  "description": "Phase 0 stub only — no config/policies/*.yaml instance exists yet. groupsettings.Settings.Policies map[models.PolicyKey]models.PolicySpec (Enabled/Action/Duration/Delete/Notify) is already the real, working declarative policy store (see the plan's own \"Decision Engine\" section); this schema exists only so a future phase's YAML catalog of policy KEYS (which rules map to which key, not the per-group Enabled/Action/Duration values themselves — those stay in Mongo, per-group) has something real to validate against. Deliberately minimal per the plan's Phase 0 instructions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["key"],
+  "properties": {
+    "key": {
+      "type": "string",
+      "description": "A models.PolicyKey value (shared/models) this entry documents."
+    },
+    "default_action": { "type": "string" },
+    "default_delete": { "type": "boolean" },
+    "default_notify": { "type": "boolean" }
+  }
+}

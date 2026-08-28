@@ -23,7 +23,7 @@ func (h *Handler) renderReviewQueue(ctx context.Context, lang locale.Lang, group
 			lines := make([]string, 0, len(entries))
 			for i, e := range entries {
 				n := i + 1
-				lines = append(lines, locale.TSafeHTML(lang, "cmd.rq_entry_line", n, e.ViolationType, censorDetail(e.ViolationType, e.Detail), e.UserID))
+				lines = append(lines, locale.TSafeHTML(lang, "cmd.rq_entry_line", n, e.ViolationType, censorDetail(e.ViolationType, e.Detail), locale.Mention(e.UserID, "")))
 				rows = append(rows, []inlineButton{
 					{Text: locale.TPlain(lang, "cmd.rq_approve_btn"), CallbackData: fmt.Sprintf("%s%d", panelReviewApprovePrefix, e.ID)},
 					{Text: locale.TPlain(lang, "cmd.rq_dismiss_btn"), CallbackData: fmt.Sprintf("%s%d", panelReviewDismissPrefix, e.ID)},

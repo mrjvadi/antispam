@@ -1,0 +1,54 @@
+# Phase 4 migration — see newfed.yaml's own doc comment for the shared
+# federation_action design this file reuses.
+#
+# Fedinfo ("اطلاعات فدراسیون") is a read-only info card for the CURRENT
+# group's federation (name, id, owner mention, member-group count) — no
+# mutation at all, included in this migration batch anyway because it
+# shares the exact same TargetNone/no-arguments/single-reply shape as
+# newfed/renamefed/joinfed/leavefed and the same real cmdhandler function
+# (handleFedInfoCommand) needed wiring into FederationDeps regardless.
+id: federation.fedinfo
+legacy_id: fedinfo
+version: 1
+
+command:
+  name: fedinfo
+  aliases:
+    - fedinfo
+    - اطلاعات فدراسیون
+
+permission:
+  required:
+    - federation.fedinfo
+
+# TargetNone — cross-checked against shared/commands/commands.go's OLD
+# registry entry ({ID: FedInfo, Perm: PermConfig, Target: TargetNone}).
+target:
+  types:
+    - none
+
+execution:
+  # FEDERATION_INFO is documentation-only — see newfed.yaml's own note on
+  # CREATE_FEDERATION for why this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table (doubly so here: this
+  # command never mutates anything at all).
+  action: FEDERATION_INFO
+  kind: federation_action
+  federation_action:
+    operation: info
+
+# cmd.fedinfo_card is the REAL existing key handleFedInfoCommand already
+# produces (locale.TSafeHTML call, federation.go).
+messages:
+  success: cmd.fedinfo_card
+  target_not_found: cmd.fed_none
+
+# FEDERATION_INFO_VIEWED is documentation-only and, unlike this file's
+# siblings, never will be written for real — a read-only lookup has
+# nothing to audit (same reasoning as /info's own read-only commands,
+# which this migration leaves untouched).
+audit:
+  event: FEDERATION_INFO_VIEWED
+
+simulation:
+  enabled: false

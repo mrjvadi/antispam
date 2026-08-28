@@ -1,0 +1,74 @@
+# Phase 1 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and config/commands/moderation/ban.yaml's own doc comment for the shared
+# conventions this file follows). Kick is one of the "already generic"
+# family the Phase 0 research identified: services/command-handler/
+# cmdhandler/handler.go's generic tail already handles it with ZERO
+# dedicated handler function, via the exact same resolveTarget ->
+# isProtectedTarget -> build ActionRequest -> publish -> confirm -> audit
+# tail ban uses. Migrating it is reformatting, not new logic.
+#
+# legacy_id "kick" is the load-bearing field, same mechanism as ban.yaml.
+# aliases below are the REAL current words from settings/commands.json's
+# "kick.do" entry, copied for documentation/cross-check only.
+id: moderation.kick
+legacy_id: kick
+version: 1
+
+command:
+  name: kick
+  aliases:
+    - kick
+    - اخراج
+    - کیک
+
+# "moderation.kick" maps onto groupsettings.PermBan by registry/symbols.go
+# — the OLD registry entry ({ID: Kick, Perm: groupsettings.PermBan},
+# shared/commands/commands.go) already used the same bit as ban itself;
+# there is no separate "kick" capability.
+permission:
+  required:
+    - moderation.kick
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# Kick never took a duration in the old system (mapCommandToAction's Kick
+# case always returns 0, and no duration parsing was ever attempted for
+# it) — only ban.yaml's own "reason" pattern is additive here, capturing
+# free text for audit metadata that the old system discarded entirely.
+arguments:
+  - name: reason
+    type: text
+    required: false
+    consume_rest: true
+
+# Kick is in the OLD harmfulModerationActions map (permissions.go) —
+# owner/admin targets must be protected exactly like ban, and a kicked
+# target's recent messages are recorded as moderation evidence
+# (manualModerationActions has the identical {Ban, Kick, Mute, Warn}
+# membership) — both of those are already driven generically by this
+# field being non-empty, see executor.Execute's own doc comment.
+policy:
+  protected_targets:
+    - owner
+    - admin
+
+# "KICK_USER" maps onto models.ActionKick by registry/symbols.go.
+execution:
+  action: KICK_USER
+
+# cmd.mod_kick_done is the REAL existing key
+# (services/command-handler/cmdhandler/handler.go's modActionConfirmKey
+# map) already produced for models.ActionKick.
+messages:
+  success: cmd.mod_kick_done
+  permission_denied: cmd.panel_no_permission
+
+audit:
+  event: USER_KICKED
+
+simulation:
+  enabled: true

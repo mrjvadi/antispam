@@ -100,14 +100,28 @@ func FilterTriggerAllowsRelaxedMatch(trigger string) bool {
 // Settings.Filters), so this is a plain UpdateSettings call — the
 // Redis-cached snapshot refreshes automatically, no separate cache to
 // invalidate.
-func (s *Store) SaveFilter(ctx context.Context, groupID int64, trigger string, setBy int64) (*Snapshot, error) {
+//
+// alreadyExisted reports whether trigger was already a filter before this
+// call — found missing live 2026-08-28 ("فیلتر هم وقتی میزنیم اگه باز
+// همون کلمه رو فیلتر کنیم نمیگه که این بوده"): a plain map assignment
+// always "succeeds" with no way to tell an admin they just re-set an
+// existing filter rather than adding a new one, so the confirmation
+// message read identically either way. The entry itself is still
+// overwritten either way (refreshing SetBy/UpdatedAt to the latest caller
+// is the right behavior, not a bug) — only the caller-facing wording
+// changes based on this flag.
+func (s *Store) SaveFilter(ctx context.Context, groupID int64, trigger string, setBy int64) (snap *Snapshot, alreadyExisted bool, err error) {
 	trigger = NormalizeFilterText(trigger)
-	return s.UpdateSettings(ctx, groupID, func(set *Settings) {
+	snap, err = s.UpdateSettings(ctx, groupID, func(set *Settings) {
 		if set.Filters == nil {
 			set.Filters = map[string]FilterEntry{}
 		}
+		if _, ok := set.Filters[trigger]; ok {
+			alreadyExisted = true
+		}
 		set.Filters[trigger] = FilterEntry{SetBy: setBy, UpdatedAt: time.Now().UTC()}
 	})
+	return snap, alreadyExisted, err
 }
 
 // DeleteFilter removes a trigger. No error when it didn't exist — same

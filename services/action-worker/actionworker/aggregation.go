@@ -340,6 +340,17 @@ func (w *Worker) executeAggregated(ctx context.Context, req models.ActionRequest
 
 		if execErr == nil {
 			actionsExecuted.WithLabelValues(string(req.Action), "ok").Inc()
+			// Confirmation strictly after execution, same as the
+			// non-aggregated success path (worker.go's own handle()) —
+			// missing here meant every action routed through aggregation
+			// (the default: ACTION_AGGREGATION_WINDOW > 0 for every
+			// non-independent-send action, i.e. every mute/ban/kick/
+			// promote/demote/unban/unmute/lock/unlock) executed correctly
+			// but silently dropped its req.ConfirmText, with no error
+			// logged anywhere (found live 2026-08-28: audit_log showed
+			// "aggregated": true on 100% of recent moderation actions,
+			// each missing its confirmation message).
+			w.sendConfirmText(ctx, client, req)
 			_ = w.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
 				GroupID:           req.GroupID,
 				TargetID:          req.UserID,

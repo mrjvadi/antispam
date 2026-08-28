@@ -177,8 +177,12 @@ func (h *Handler) handleUnwarnCommand(ctx context.Context, event models.CommandE
 	}
 
 	lang := locale.DefaultLang
+	warnLimit := 3
 	if snap, err := h.settings.Get(ctx, event.ChatID); err == nil {
 		lang = locale.Lang(snap.Settings.Language)
+		if snap.Settings.WarnLimit > 0 {
+			warnLimit = snap.Settings.WarnLimit
+		}
 	}
 
 	newCount, removed, err := h.pg.RemoveLatestWarn(ctx, event.ChatID, targetID)
@@ -188,7 +192,10 @@ func (h *Handler) handleUnwarnCommand(ctx context.Context, event models.CommandE
 
 	text := locale.T(lang, "cmd.unwarn_none")
 	if removed {
-		text = locale.T(lang, "cmd.unwarn_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), newCount)
+		// warnLimit added 2026-08-28 alongside newCount to match warn_notice's
+		// own "[ X/Y ]" shape (a user-supplied reference style) — cmd.unwarn_done
+		// used to show only the remaining count with no limit for context.
+		text = locale.T(lang, "cmd.unwarn_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), newCount, warnLimit)
 	}
 	reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text}
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)

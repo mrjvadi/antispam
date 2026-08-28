@@ -132,6 +132,28 @@ func addPVBackToListButton(markup string, lang locale.Lang) string {
 	return marshalKeyboard(kb.InlineKeyboard)
 }
 
+// addSuperAdminSettingsButton appends a row linking to this group's
+// super-admin-only settings (cross_group/dry_run — see superToggles) onto
+// an already-rendered PV home screen — only when the viewer is a super
+// admin. 2026-08-25 fix ("تمام تنظیمات هر گروه باید وقتی روش زدم بیاد نه
+// این که بغلش بنویس تنظیمات ویژه"): the group picker used to show two
+// buttons per group (open full panel / open special settings); the user
+// wanted one button that leads to everything, so the special-settings
+// entry point moved from the picker row into the opened panel's own home
+// screen instead of disappearing — a super admin still reaches
+// cross_group/dry_run, just one tap further in rather than duplicated at
+// the picker.
+func addSuperAdminSettingsButton(markup string, lang locale.Lang, groupID int64) string {
+	var kb inlineKeyboard
+	if err := json.Unmarshal([]byte(markup), &kb); err != nil {
+		return markup
+	}
+	kb.InlineKeyboard = append(kb.InlineKeyboard, []inlineButton{
+		{Text: locale.TPlain(lang, "cmd.superpanel_group_settings_btn"), CallbackData: fmt.Sprintf("%s%d:home", superPanelCallbackPrefix, groupID)},
+	})
+	return marshalKeyboard(kb.InlineKeyboard)
+}
+
 // preferAdminLanguage implements the additive half of Plan 013 §8.1's
 // UserUILocale/GroupOutputLocale split for this file's private/DM panel
 // surfaces: languageCode (CommandEvent/PanelCallbackEvent.LanguageCode,
@@ -345,10 +367,10 @@ func (h *Handler) handlePanelCallbackPV(ctx context.Context, event models.PanelC
 		h.answerPanelCallback(ctx, event, "")
 		return
 	}
-	if !allowed {
-		if sa, saErr := h.isSuperAdmin(ctx, event.UserID); saErr == nil && sa {
-			allowed = true
-		}
+	viewerIsSuperAdmin := false
+	if sa, saErr := h.isSuperAdmin(ctx, event.UserID); saErr == nil && sa {
+		viewerIsSuperAdmin = true
+		allowed = true
 	}
 	if !allowed {
 		h.answerPanelCallback(ctx, event, locale.TPlain(locale.DefaultLang, "cmd.panel_no_permission"))
@@ -381,6 +403,9 @@ func (h *Handler) handlePanelCallbackPV(ctx context.Context, event models.PanelC
 
 	markup = rewriteMarkupForPV(markup, groupID)
 	if route == panelRouteHome {
+		if viewerIsSuperAdmin {
+			markup = addSuperAdminSettingsButton(markup, lang, groupID)
+		}
 		markup = addPVBackToListButton(markup, lang)
 	}
 

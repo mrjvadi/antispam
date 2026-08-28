@@ -1,0 +1,73 @@
+# Phase 1 migration — see ban.yaml's own doc comment for shared
+# conventions. An unspecified duration means permanent (0), exactly like
+# ban — a bare "سکوت"/"mute" with no duration argument is an indefinite
+# mute. (An earlier revision of this migration copied
+# services/command-handler/cmdhandler/permissions.go's old
+# mapCommandToAction, which forced an unspecified mute duration to 3600
+# seconds; that default was a bug — reported live as "mute never lasts
+# more than an hour" — and was removed from
+# shared/commandengine/executor/executor.go's Execute.)
+#
+# legacy_id "mute" is the load-bearing field, same mechanism as ban.yaml.
+# aliases below are the REAL current words from settings/commands.json's
+# "mute.set" entry.
+id: moderation.mute
+legacy_id: mute
+version: 1
+
+command:
+  name: mute
+  aliases:
+    - mute
+    - سکوت
+    - میوت
+    - بی صدا
+
+# "moderation.mute" maps onto groupsettings.PermMute by registry/
+# symbols.go, matching the OLD registry entry
+# ({ID: Mute, Perm: groupsettings.PermMute}).
+permission:
+  required:
+    - moderation.mute
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# Both optional, order-independent, exactly like ban's own arguments —
+# mute is the other command (besides ban) that genuinely supported a
+# duration in the old system. "reason" is the same additive, audit-only
+# capability ban.yaml introduced.
+arguments:
+  - name: duration
+    type: duration
+    required: false
+  - name: reason
+    type: text
+    required: false
+    consume_rest: true
+
+# Mute is in the OLD harmfulModerationActions map, same as ban/kick —
+# owner/admin protection and moderation-evidence recording both apply.
+policy:
+  protected_targets:
+    - owner
+    - admin
+
+# "MUTE_USER" maps onto models.ActionMute by registry/symbols.go.
+execution:
+  action: MUTE_USER
+
+# cmd.mod_mute_done is the REAL existing key already produced for
+# models.ActionMute by modActionConfirmKey.
+messages:
+  success: cmd.mod_mute_done
+  permission_denied: cmd.panel_no_permission
+
+audit:
+  event: USER_MUTED
+
+simulation:
+  enabled: true

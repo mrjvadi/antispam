@@ -65,6 +65,22 @@ const (
 	Info       ID = "info"
 	Id         ID = "id"
 	Setup      ID = "setup"
+	// Setup<Category> are /setup's ready-made group-type presets (2026-08-28
+	// user request: "نصب گروه چت"/"نصب گروه برنامه‌نویسی"/"نصب گروه هوش
+	// مصنوعی" — a few more added on top). Each is its own ID (not a
+	// free-text argument on Setup) matching every other multi-trigger
+	// command family in this registry (e.g. Ban/Unban are separate IDs,
+	// not "ban" + a parsed direction) — resolveTarget/mapCommandToAction
+	// and every other generic mechanism this project has never needed to
+	// parse a category out of free text, so this doesn't start now.
+	// Bare "نصب"/Setup itself is completely unchanged — these are
+	// additional, alternative entry points into the exact same
+	// handleSetupCommand, just pre-selecting a different settings profile.
+	SetupChat        ID = "setup_chat"
+	SetupProgramming ID = "setup_programming"
+	SetupAI          ID = "setup_ai"
+	SetupEducation   ID = "setup_education"
+	SetupGaming      ID = "setup_gaming"
 	// ChatStatus is plan 050's read-only display of getChat's ChatFullInfo
 	// group-status fields (join_by_request/has_visible_history/
 	// slow_mode_delay/has_aggressive_anti_spam_enabled/
@@ -140,16 +156,33 @@ const (
 	// manages (groupsettings.ListAllGroupIDs) instead of the one group a
 	// command is typed in — also DM-only/superpanel-gated, see
 	// services/command-handler/cmdhandler/globaladmin.go.
-	GlobalBan    ID = "globalban"
-	GlobalUnban  ID = "globalunban"
-	GlobalMute   ID = "globalmute"
-	GlobalUnmute ID = "globalunmute"
-	GlobalExempt ID = "globalexempt"
-	GlobalTitle  ID = "globaltitle"
+	GlobalBan      ID = "globalban"
+	GlobalUnban    ID = "globalunban"
+	GlobalMute     ID = "globalmute"
+	GlobalUnmute   ID = "globalunmute"
+	GlobalExempt   ID = "globalexempt"
+	GlobalUnexempt ID = "globalunexempt"
+	GlobalTitle    ID = "globaltitle"
+	// GlobalBroadcast posts a message to every group the bot manages — same
+	// fan-out shape as the above, but models.ActionSendMessage instead of a
+	// moderation action. Any super admin (root or DB-granted), same gate as
+	// the rest of this group.
+	GlobalBroadcast ID = "globalbroadcast"
+	// GlobalPause/GlobalResume toggle the fleet-wide automation pause (see
+	// shared/pgstore/systemflags.go, actionworker/worker.go's handle()) —
+	// root tier ONLY (isRootSuperAdmin, not isSuperAdmin): stricter than the
+	// rest of this file because it silences every automated Rule Engine
+	// action fleet-wide, not just one user/group.
+	GlobalPause  ID = "globalpause"
+	GlobalResume ID = "globalresume"
 	// FindUser answers "which groups is this user relevant to" — a
 	// support lookup, see
 	// services/command-handler/cmdhandler/finduser.go.
 	FindUser ID = "finduser"
+	// FindGroup answers "which known group's title matches this text" — the
+	// group-search counterpart of FindUser, see
+	// services/command-handler/cmdhandler/findgroup.go.
+	FindGroup ID = "findgroup"
 	// Ping (2026-08-16, direct user request) — DM-only, super-admin-gated
 	// latency diagnostic: receive/processing/send, each in seconds. See
 	// services/command-handler/cmdhandler/ping.go.
@@ -166,6 +199,11 @@ const (
 	// to be confused with SetGroupTitle below, which changes the GROUP's
 	// own Telegram title. Two different, deliberately distinct commands.
 	SetTitle ID = "settitle"
+	// ClearTitle is SetTitle's exact inverse (2026-08-26, "Titleuser {
+	// Set/Del/Call }") — removes a target user's group title. Same
+	// TargetUser default as SetTitle (reply or @username/id resolves the
+	// target the same way); no free-text argument needed.
+	ClearTitle ID = "cleartitle"
 	// SetGroupTitle (plan 083) calls Telegram's setChatTitle to rename the
 	// group itself — the underlying client method existed since plan
 	// 017/030's API-coverage pass but had no command/ActionType wiring it
@@ -232,6 +270,14 @@ const (
 	DisableCommand ID = "disable"
 	EnableCommand  ID = "enable"
 	ListDisabled   ID = "disabled"
+
+	// AllowMention/AllowLink (2026-08-25, "این ها رو میتونی وایت لیست
+	// کنی؟"): whitelist a single username/domain against the mention/link
+	// locks without turning the lock itself off.
+	AllowMention   ID = "allowmention"
+	UnallowMention ID = "unallowmention"
+	AllowLink      ID = "allowlink"
+	UnallowLink    ID = "unallowlink"
 	// Backup/Restore settings (plan 008 §8.9).
 	Backup  ID = "backup"
 	Restore ID = "restore"
@@ -431,6 +477,15 @@ var registry = []Spec{
 	// read-only lookup, not a settings mutation.
 	{ID: Help, Route: RouteCommand, Perm: groupsettings.PermBan},
 	{ID: Setup, Route: RouteCommand, Perm: permNone}, // handled specially, bypasses the generic gate
+	// The preset variants bypass the generic gate for the exact same
+	// reason Setup itself does — handleSetupCommand does its own
+	// CanManageSettings/creator-fallback check, same function, same
+	// permission logic, just pre-selecting a different starting profile.
+	{ID: SetupChat, Route: RouteCommand, Perm: permNone},
+	{ID: SetupProgramming, Route: RouteCommand, Perm: permNone},
+	{ID: SetupAI, Route: RouteCommand, Perm: permNone},
+	{ID: SetupEducation, Route: RouteCommand, Perm: permNone},
+	{ID: SetupGaming, Route: RouteCommand, Perm: permNone},
 	// /panel's toggles are all group locks/on-off switches, so
 	// PermManageLocks (not the more general PermConfig) is the closest fit
 	// now that it exists.
@@ -448,8 +503,13 @@ var registry = []Spec{
 	{ID: GlobalMute, Route: RouteCommand, Perm: permNone},
 	{ID: GlobalUnmute, Route: RouteCommand, Perm: permNone},
 	{ID: GlobalExempt, Route: RouteCommand, Perm: permNone},
+	{ID: GlobalUnexempt, Route: RouteCommand, Perm: permNone},
 	{ID: GlobalTitle, Route: RouteCommand, Perm: permNone},
+	{ID: GlobalBroadcast, Route: RouteCommand, Perm: permNone},
+	{ID: GlobalPause, Route: RouteCommand, Perm: permNone},
+	{ID: GlobalResume, Route: RouteCommand, Perm: permNone},
 	{ID: FindUser, Route: RouteCommand, Perm: permNone},
+	{ID: FindGroup, Route: RouteCommand, Perm: permNone},
 	{ID: Ping, Route: RouteCommand, Perm: permNone},
 	{ID: Bot, Route: RouteCommand, Perm: permNone, Target: TargetNone},
 	{ID: BotStatus, Route: RouteCommand, Perm: permNone, Target: TargetNone},
@@ -460,6 +520,7 @@ var registry = []Spec{
 	// /settitle sets a per-user custom nickname — not really a "lock" or
 	// "welcome" concern, so it stays on the general PermConfig capability.
 	{ID: SetTitle, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	{ID: ClearTitle, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	// SetGroupTitle: same PermConfig tier as SetTitle above — TargetNone
 	// since its argument is free-text (the new group title), not a
 	// user reference.
@@ -561,6 +622,10 @@ var registry = []Spec{
 	{ID: DisableCommand, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
 	{ID: EnableCommand, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
 	{ID: ListDisabled, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
+	{ID: AllowMention, Route: RouteCommand, Perm: groupsettings.PermManageLocks, Target: TargetNone},
+	{ID: UnallowMention, Route: RouteCommand, Perm: groupsettings.PermManageLocks, Target: TargetNone},
+	{ID: AllowLink, Route: RouteCommand, Perm: groupsettings.PermManageLocks, Target: TargetNone},
+	{ID: UnallowLink, Route: RouteCommand, Perm: groupsettings.PermManageLocks, Target: TargetNone},
 	{ID: Backup, Route: RouteCommand, Perm: groupsettings.PermRestoreConfig, Target: TargetNone},
 	{ID: Restore, Route: RouteCommand, Perm: groupsettings.PermRestoreConfig, Target: TargetMessage},
 	{ID: SetCommandWord, Route: RouteCommand, Perm: groupsettings.PermConfig},
@@ -848,12 +913,49 @@ func ResolveTextForLanguages(text string, languages ...string) (id ID, args stri
 	return "", "", false
 }
 
-// Get returns a command's full spec.
+// engineLookup, when set, lets shared/commandengine's declarative YAML
+// registry answer Get for a command it has migrated, before this
+// package's own hardcoded registry gets a chance to. nil until (and
+// unless) something actually calls RegisterEngineLookup — a process that
+// never imports shared/commandengine behaves exactly as before this
+// existed.
+var engineLookup atomic.Pointer[func(id ID, legacy Spec, legacyOK bool) (Spec, bool)]
+
+// RegisterEngineLookup is shared/commandengine's own seam into this
+// package's Get, added for the Phase 0 migration described in
+// shared/commandengine's package doc. shared/commands cannot import
+// shared/commandengine directly — commandengine needs the ID/Spec types
+// defined in THIS file, so the dependency can only point one direction,
+// and a plain function-pointer hook (populated by commandengine's own
+// Init, called from a service's startup) is how the reverse direction
+// still gets to participate in Get without an import cycle.
+//
+// fn receives this package's own answer for id (legacy/legacyOK) as a
+// hint, computed unconditionally before fn is ever consulted — so an
+// override can reuse Triggers/Route/etc. it has no reason to redefine
+// (see shared/commandengine/registry.Definition.ToLegacySpec, the only
+// current caller). Call exactly once per process, typically from a
+// service's New()/main(); calling it again simply replaces the hook.
+func RegisterEngineLookup(fn func(id ID, legacy Spec, legacyOK bool) (Spec, bool)) {
+	engineLookup.Store(&fn)
+}
+
+// Get returns a command's full spec — shared/commandengine's registered
+// hook (if any) is consulted first for a command it has migrated off this
+// package's own hardcoded registry; every other command falls straight
+// through to that registry exactly as before RegisterEngineLookup
+// existed.
 func Get(id ID) (Spec, bool) {
 	idx := liveIndex.Load()
-	if idx == nil {
-		return Spec{}, false
+	var legacy Spec
+	var legacyOK bool
+	if idx != nil {
+		legacy, legacyOK = idx.bySpec[id]
 	}
-	spec, ok := idx.bySpec[id]
-	return spec, ok
+	if fn := engineLookup.Load(); fn != nil {
+		if spec, ok := (*fn)(id, legacy, legacyOK); ok {
+			return spec, ok
+		}
+	}
+	return legacy, legacyOK
 }

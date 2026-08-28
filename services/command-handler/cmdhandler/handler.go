@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mrjvadi/antispamV2/shared/botregistry"
+	"github.com/mrjvadi/antispamV2/shared/commandengine"
 	"github.com/mrjvadi/antispamV2/shared/commands"
 	sharedcfg "github.com/mrjvadi/antispamV2/shared/config"
 	"github.com/mrjvadi/antispamV2/shared/deadletter"
@@ -24,6 +25,7 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/models"
 	"github.com/mrjvadi/antispamV2/shared/mongostore"
 	"github.com/mrjvadi/antispamV2/shared/pgstore"
+	"github.com/mrjvadi/antispamV2/shared/promclient"
 	"github.com/mrjvadi/antispamV2/shared/publisher"
 	"github.com/mrjvadi/antispamV2/shared/redisstore"
 	"github.com/mrjvadi/antispamV2/shared/safeobs"
@@ -70,12 +72,32 @@ type Handler struct {
 	// every new-behavior change. When false, the pilot's home-menu button
 	// is not rendered at all (not just non-functional if pressed).
 	settingsUIPilotEnabled bool
-	log                    *logger.Logger
+	// prom queries the Prometheus that already scrapes every service (see
+	// infra/prometheus/prometheus.yml) — backs superpanel's dashboard
+	// screen (dashboard.go). Never nil: promclient.New tolerates an
+	// unreachable server and every call site treats a failed Query as
+	// "unknown", not fatal.
+	prom *promclient.Client
+	log  *logger.Logger
 }
 
 func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Store, pg *pgstore.Store, mongo *mongostore.Store, settings *groupsettings.Store, feats *features.Store, bots *botregistry.Store, dl *deadletter.Store, sched *scheduler.Store, cfg sharedcfg.NATSConfig, log *logger.Logger) *Handler {
 	rawTokens := sharedcfg.Env("BOT_TOKENS", sharedcfg.Env("BOT_TOKEN", ""))
 	firstToken, _, _ := strings.Cut(rawTokens, ",")
+
+	// Declarative command engine (Phase 0, shared/commandengine): loads
+	// and validates config/commands/**/*.yaml, wiring shared/commands.Get
+	// to consult it before falling back to that package's own hardcoded
+	// registry. configRoot defaults to "config" (this project's repo-root
+	// layout, see config/'s own directory structure) — override with
+	// COMMAND_ENGINE_CONFIG_DIR for a deployment that ships it elsewhere.
+	// Fail-closed by construction: a missing/unreadable directory just
+	// means the new registry never matches anything, so every command
+	// (including ban) keeps running through the old system unchanged —
+	// this is never fatal to startup.
+	if err := commandengine.Init(sharedcfg.Env("COMMAND_ENGINE_CONFIG_DIR", "config"), log); err != nil {
+		log.Warn("commandengine: init did not find a usable config directory — every command falls back to the old registry", logger.Error(err))
+	}
 
 	return &Handler{
 		js:                     js,
@@ -94,6 +116,7 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Sto
 		httpClient:             &http.Client{Timeout: 10 * time.Second},
 		rootSuperAdminIDs:      parseSuperAdminIDs(sharedcfg.Env("SUPER_ADMIN_IDS", "")),
 		settingsUIPilotEnabled: sharedcfg.Bool("SETTINGSUI_PILOT_ENABLED", false),
+		prom:                   promclient.New(sharedcfg.Env("PROMETHEUS_URL", "http://prometheus:9090")),
 		log:                    log,
 	}
 }
@@ -307,8 +330,8 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	if event.Command == string(commands.Setup) {
-		h.handleSetupCommand(ctx, event)
+	if category, ok := setupPresetCommands[commands.ID(event.Command)]; ok {
+		h.handleSetupCommand(ctx, event, category)
 		_ = msg.Ack()
 		return
 	}
@@ -373,12 +396,32 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		h.handleGlobalExemptCommand(ctx, event)
 		_ = msg.Ack()
 		return
+	case string(commands.GlobalUnexempt):
+		h.handleGlobalUnexemptCommand(ctx, event)
+		_ = msg.Ack()
+		return
 	case string(commands.GlobalTitle):
 		h.handleGlobalTitleCommand(ctx, event)
 		_ = msg.Ack()
 		return
+	case string(commands.GlobalBroadcast):
+		h.handleGlobalBroadcastCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.GlobalPause):
+		h.handleGlobalPauseCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.GlobalResume):
+		h.handleGlobalResumeCommand(ctx, event)
+		_ = msg.Ack()
+		return
 	case string(commands.FindUser):
 		h.handleFindUserCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.FindGroup):
+		h.handleFindGroupCommand(ctx, event)
 		_ = msg.Ack()
 		return
 	case string(commands.Ping):
@@ -472,36 +515,33 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	// ── Set custom title/nickname ───────────────────────────────────────────────
-	if event.Command == string(commands.SetTitle) {
-		h.handleSetTitleCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	}
+	// ── Set/clear custom title/nickname — MIGRATED (Phase 4, "custom_title"
+	// kind, config/commands/users/{settitle,cleartitle}.yaml). Used to be
+	// dispatched right here, ahead of the declarative engine's own hand-off
+	// point (the `commandengine.LookupDefinition` check further down this
+	// function) — same "needed its early intercept actually removed"
+	// situation as exempt/unexempt/addvip/removevip below, or the new
+	// engine path would have been unreachable dead code. The two blocks
+	// that used to be here were a straight `h.handleSetTitleCommand(ctx,
+	// event)` / `h.handleClearTitleCommand(ctx, event)` call each — still
+	// the same real functions the new engine calls via TitleDeps — see
+	// commandengine.go's own engineTitleDeps.
 
-	// ── Exempt / unexempt (معاف — no Telegram action, just a DB write) ────────
-	if event.Command == string(commands.Exempt) {
-		h.handleExemptCommand(ctx, event, true)
-		_ = msg.Ack()
-		return
-	}
-	if event.Command == string(commands.Unexempt) {
-		h.handleExemptCommand(ctx, event, false)
-		_ = msg.Ack()
-		return
-	}
-
-	// ── VIP / un-VIP (اعضای ویژه — no Telegram action, just a DB write) ───────
-	if event.Command == string(commands.AddVIP) {
-		h.handleVIPCommand(ctx, event, true)
-		_ = msg.Ack()
-		return
-	}
-	if event.Command == string(commands.RemoveVIP) {
-		h.handleVIPCommand(ctx, event, false)
-		_ = msg.Ack()
-		return
-	}
+	// ── Exempt/unexempt/addvip/removevip (معاف، اعضای ویژه — no Telegram
+	// action, just a DB write) — MIGRATED (Phase 3, "list_membership" kind,
+	// config/commands/users/{exempt,unexempt,addvip,removevip}.yaml). These
+	// four used to be dispatched right here, ahead of the declarative
+	// engine's own hand-off point (the `commandengine.LookupDefinition`
+	// check further down this function) — unlike ban/mute/kick/.../
+	// lock/unlock, whose only old dispatch lived INSIDE the generic tail
+	// AFTER that hand-off point, so migrating them needed no deletion here
+	// at all. These four needed their early intercept actually removed, or
+	// the new engine path would have been unreachable dead code: this
+	// comment marks exactly the four `if` blocks that used to be here
+	// (each a straight `h.handleExemptCommand(ctx, event, <bool>)` /
+	// `h.handleVIPCommand(ctx, event, <bool>)` call, still the same real
+	// functions the new engine calls via ListDeps — see
+	// commandengine.go's own engineListDeps).
 
 	// ── Global verified-user revoke (plan 008 §9.2) — Postgres-only
 	// mutation, never a Telegram action, so it's dispatched here rather
@@ -512,26 +552,25 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	// ── Federation admin/ban management (plan 008 §10) — each resolves
-	// its own target via resolveTarget internally, same pattern as
-	// Exempt/Unexempt/Unverify above. ───────────────────────────────────
+	// ── Federation admin management (plan 008 §10) — each resolves its
+	// own target via resolveTarget internally, same pattern as
+	// Exempt/Unexempt/Unverify above. fban/unfban — MIGRATED (earlier this
+	// task, "federation_ban_action" kind, config/commands/federation/
+	// {fban,unfban}.yaml). addfedadmin/removefedadmin — also MIGRATED
+	// (this task, "list_membership" kind reused across a federation scope
+	// instead of a group scope, config/commands/federation/
+	// {addfedadmin,removefedadmin}.yaml). Used to be dispatched right
+	// here, ahead of the declarative engine's own hand-off point (the
+	// `commandengine.LookupDefinition` check further down this function)
+	// — same "needed its early intercept actually removed" situation as
+	// exempt/unexempt/addvip/removevip above, or the new engine path
+	// would have been unreachable dead code. The two blocks that used to
+	// be here were a straight `h.handleAddFedAdminCommand(ctx, event)` /
+	// `h.handleRemoveFedAdminCommand(ctx, event)` call each — still the
+	// same real functions the new engine calls via ListDeps.HandleFedAdmin
+	// (a thin wrapper picking one or the other by direction — see
+	// commandengine.go's own engineHandleFedAdminCommand). ──────────────
 	switch event.Command {
-	case string(commands.AddFedAdmin):
-		h.handleAddFedAdminCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.RemoveFedAdmin):
-		h.handleRemoveFedAdminCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.FBan):
-		h.handleFBanCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.UnFBan):
-		h.handleUnFBanCommand(ctx, event)
-		_ = msg.Ack()
-		return
 	case string(commands.AddPoints):
 		h.handleAddPointsCommand(ctx, event)
 		_ = msg.Ack()
@@ -545,30 +584,32 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	// ── Notes & Filters (phase 3I) — no target user, just trigger/content ─────
+	// ── Notes & Filters (phase 3I) — no target user, just trigger/content.
+	// savenote/clearnote/savefilter/stopfilter — MIGRATED (Phase 4,
+	// "named_entry" kind, config/commands/{notes,filters}/*.yaml). Used to
+	// be dispatched right here, ahead of the declarative engine's own
+	// hand-off point (the `commandengine.LookupDefinition` check further
+	// down this function) — same "needed its early intercept actually
+	// removed" situation as exempt/unexempt/addvip/removevip above, or the
+	// new engine path would have been unreachable dead code. The four
+	// blocks that used to be here were a straight
+	// `h.handleSaveNoteCommand(ctx, event)` /
+	// `h.handleClearNoteCommand(ctx, event)` /
+	// `h.handleSaveFilterCommand(ctx, event)` /
+	// `h.handleStopFilterCommand(ctx, event)` call each — still the same
+	// real functions the new engine calls via NamedEntryDeps — see
+	// commandengine.go's own engineNamedEntryDeps. getnote/listnotes/
+	// listfilters/clearfilters/clearvips below are deliberately NOT
+	// migrated this pass (read-only lookups or a bulk "no name given at
+	// all" clear — see executor/namedentry.go's own doc comment) and keep
+	// their real dispatch exactly as it was. ─────────────────────────────
 	switch event.Command {
-	case string(commands.SaveNote):
-		h.handleSaveNoteCommand(ctx, event)
-		_ = msg.Ack()
-		return
 	case string(commands.GetNote):
 		h.handleGetNoteCommand(ctx, event)
 		_ = msg.Ack()
 		return
 	case string(commands.ListNotes):
 		h.handleListNotesCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.ClearNote):
-		h.handleClearNoteCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.SaveFilter):
-		h.handleSaveFilterCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.StopFilter):
-		h.handleStopFilterCommand(ctx, event)
 		_ = msg.Ack()
 		return
 	case string(commands.ListFilters):
@@ -743,26 +784,24 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		h.handleVerifyStatsCommand(ctx, event)
 		_ = msg.Ack()
 		return
-	case string(commands.NewFed):
-		h.handleNewFedCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.RenameFed):
-		h.handleRenameFedCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.JoinFed):
-		h.handleJoinFedCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.LeaveFed):
-		h.handleLeaveFedCommand(ctx, event)
-		_ = msg.Ack()
-		return
-	case string(commands.FedInfo):
-		h.handleFedInfoCommand(ctx, event)
-		_ = msg.Ack()
-		return
+	// newfed/renamefed/joinfed/leavefed/fedinfo — MIGRATED (Phase 4,
+	// "federation_action" kind, config/commands/federation/*.yaml).
+	// fban/unfban — also MIGRATED (earlier this task, "federation_ban_action"
+	// kind, config/commands/federation/{fban,unfban}.yaml) and
+	// addfedadmin/removefedadmin — also MIGRATED (this task,
+	// "list_membership" kind, config/commands/federation/
+	// {addfedadmin,removefedadmin}.yaml) — all had their own early-intercept
+	// switch further up this function removed, see that switch's own
+	// comment. Used to be dispatched right here, ahead of the declarative
+	// engine's own hand-off point, same situation as settitle/cleartitle
+	// and exempt/unexempt/addvip/removevip above — their early intercepts
+	// had to be removed too, or the new engine path would have been
+	// unreachable dead code. fedadmins/fedbans below are deliberately NOT
+	// migrated (read-only listings, same class as /warns — verified:
+	// handleFedAdminsCommand/handleFedBansCommand only call
+	// GetFederationForGroup/ListFederationAdmins/ListFederationBans and
+	// reply, no mutation, no natural single-action shape) and keep their
+	// real dispatch exactly as it was.
 	case string(commands.FedAdmins):
 		h.handleFedAdminsCommand(ctx, event)
 		_ = msg.Ack()
@@ -864,10 +903,20 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		}
 		_ = msg.Ack()
 		return
-	case string(commands.SchedulePost):
-		h.handleSchedulePostCommand(ctx, event)
-		_ = msg.Ack()
-		return
+	// schedulepost — MIGRATED (Phase 4, "scheduled_post_action" kind,
+	// config/commands/scheduling/schedulepost.yaml). Used to be dispatched
+	// right here, ahead of the declarative engine's own hand-off point,
+	// same situation as settitle/cleartitle and newfed/renamefed/joinfed/
+	// leavefed/fedinfo above — its early intercept had to be removed too,
+	// or the new engine path would have been unreachable dead code. The
+	// block that used to be here was a straight
+	// `h.handleSchedulePostCommand(ctx, event)` call — still the same real
+	// function the new engine calls via ScheduledPostDeps — see
+	// commandengine.go's own engineScheduledPostDeps. listposts/pausepost/
+	// resumepost/cancelpost (handled in the switch above, "Warn/ban/
+	// violation management") are deliberately NOT migrated this pass (each
+	// an id-keyed lookup/status mutation — see executor/scheduledpost.go's
+	// own doc comment) and keep their real dispatch exactly as it was.
 	case string(commands.SetRules):
 		if err := h.handleSetRulesCommand(ctx, event); err != nil {
 			h.log.Error("setrules command failed", logger.Error(err))
@@ -936,6 +985,24 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		h.handleListDisabledCommand(ctx, event)
 		_ = msg.Ack()
 		return
+	// AllowMention/UnallowMention/AllowLink/UnallowLink — MIGRATED (this
+	// task, "named_entry" kind, config/commands/moderation/{allowmention,
+	// unallowmention,allowlink,unallowlink}.yaml). Used to be dispatched
+	// right here, ahead of the declarative engine's own hand-off point
+	// (the `commandengine.LookupDefinition` check further down this
+	// function) — same "needed its early intercept actually removed"
+	// situation as exempt/unexempt/addvip/removevip and savenote/
+	// clearnote/savefilter/stopfilter above. The four blocks that used to
+	// be here were each a straight `h.handleAllowMentionCommand(ctx,
+	// event)` / `h.handleUnallowMentionCommand(ctx, event)` /
+	// `h.handleAllowLinkCommand(ctx, event)` /
+	// `h.handleUnallowLinkCommand(ctx, event)` call (logging and NAKing on
+	// error) — still the same real functions the new engine calls via
+	// NamedEntryDeps' HandleAllowMention/HandleUnallowMention/
+	// HandleAllowLink/HandleUnallowLink (through the small
+	// engineHandleAllowMention-family wrappers in commandengine.go, which
+	// only adapt the error-returning signature — see
+	// executor/namedentry.go's own doc comment).
 	case string(commands.Backup):
 		h.handleBackupCommand(ctx, event)
 		_ = msg.Ack()
@@ -958,6 +1025,51 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	var targetID int64
 	id, _ := commands.Resolve(event.Command)
 	spec, _ := commands.Get(id)
+
+	// ── Declarative command engine hand-off (Phase 0-4 + allow-lists) ───────────
+	// The ONLY integration point with shared/commandengine in this whole
+	// file. As of this task (allow-lists), thirty command ids resolve to a
+	// loaded YAML definition — ban/unban/mute/unmute/kick/promote/demote
+	// (config/commands/moderation/*.yaml, plain ActionType shape) plus
+	// lock/unlock (settings_toggle shape, executor.ExecuteLock) plus warn
+	// (warn_escalation shape, executor.ExecuteWarn) plus exempt/unexempt/
+	// addvip/removevip/settitle/cleartitle (config/commands/users/*.yaml —
+	// exempt/unexempt/addvip/removevip use list_membership,
+	// executor.ExecuteListMembership; settitle/cleartitle use
+	// custom_title, executor.ExecuteCustomTitle) plus newfed/renamefed/
+	// joinfed/leavefed/fedinfo (config/commands/federation/*.yaml,
+	// federation_action shape, executor.ExecuteFederation) plus
+	// schedulepost (config/commands/scheduling/schedulepost.yaml,
+	// scheduled_post_action shape, executor.ExecuteScheduledPost) plus
+	// savenote/clearnote/savefilter/stopfilter/allowmention/
+	// unallowmention/allowlink/unallowlink
+	// (config/commands/{notes,filters,moderation}/*.yaml, named_entry
+	// shape, executor.ExecuteNamedEntry) plus fban/unfban
+	// (config/commands/federation/{fban,unfban}.yaml, federation_ban_action
+	// shape, executor.ExecuteFederationBan) — every other command id still
+	// gets ok == false here and falls straight through to the rest of this
+	// function exactly as before this branch existed.
+	//
+	// Placed here (not earlier, e.g. right after the permission gate) so
+	// the dedup/feature-kill-switch/disabled-command/permission checks
+	// above — all genuinely command-agnostic — still apply identically to
+	// every migrated command. This DOES mean a migrated command's own
+	// pre-existing early dispatch block (if any) had to be deleted from
+	// above this point for the hand-off to actually take effect — see the
+	// comments left where exempt/unexempt/addvip/removevip's four blocks,
+	// settitle/cleartitle's two blocks, newfed/renamefed/joinfed/
+	// leavefed/fedinfo's five case arms, schedulepost's one case arm,
+	// savenote/clearnote/savefilter/stopfilter's four blocks, and
+	// allowmention/unallowmention/allowlink/unallowlink's four case arms
+	// used to sit — while ban/mute/kick/.../lock/unlock needed no such
+	// deletion, since their only old dispatch already lived inside the
+	// generic tail BELOW this point (mapCommandToAction's own switch),
+	// never above it.
+	if def, ok := commandengine.LookupDefinition(id); ok {
+		h.handleEngineCommand(ctx, msg, event, def)
+		return
+	}
+
 	if spec.Target != commands.TargetNone {
 		resolved, err := h.resolveTarget(ctx, event)
 		if err != nil {

@@ -50,6 +50,13 @@ func TestSurfaceForAction(t *testing.T) {
 	}
 }
 
+// TestResolveMessageLifetimePolicy_NilSettingsUsesDatabaseDefault pins
+// DefaultAutoDeleteSecs' own live value (changed 180 -> 0, i.e. "keep
+// forever", on 2026-08-29 — see that constant's doc comment for the real
+// user report this fixed) — asserting whatever it resolves to, in a
+// contract-preserving way, rather than hardcoding "must have a positive
+// DeleteAfterSeconds" the way this test used to (that assumption was only
+// ever true because the old default happened to be positive).
 func TestResolveMessageLifetimePolicy_NilSettingsUsesDatabaseDefault(t *testing.T) {
 	w := &Worker{log: logger.Nop()} // settings is nil
 	got := w.resolveMessageLifetimePolicy(context.Background(), -100123)
@@ -58,7 +65,12 @@ func TestResolveMessageLifetimePolicy_NilSettingsUsesDatabaseDefault(t *testing.
 	if got.Mode != want.Mode {
 		t.Errorf("Mode = %q, want %q", got.Mode, want.Mode)
 	}
-	if got.DeleteAfterSeconds == nil || want.DeleteAfterSeconds == nil || *got.DeleteAfterSeconds != *want.DeleteAfterSeconds {
+	switch {
+	case want.DeleteAfterSeconds == nil:
+		if got.DeleteAfterSeconds != nil {
+			t.Errorf("DeleteAfterSeconds = %v, want nil (keep)", *got.DeleteAfterSeconds)
+		}
+	case got.DeleteAfterSeconds == nil || *got.DeleteAfterSeconds != *want.DeleteAfterSeconds:
 		t.Errorf("DeleteAfterSeconds = %v, want %v", got.DeleteAfterSeconds, want.DeleteAfterSeconds)
 	}
 }

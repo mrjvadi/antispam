@@ -407,6 +407,16 @@
       "ماه"
     ]
   },
+  "duration_unit.year": {
+    "en": [
+      "y",
+      "year",
+      "years"
+    ],
+    "fa": [
+      "سال"
+    ]
+  },
   "lock_mode.warn": {
     "en": [
       "warn"
@@ -723,6 +733,23 @@
     ],
     "fa": [
       "منشن"
+    ]
+  },
+  "lock_name.phone": {
+    "en": [
+      "phone"
+    ],
+    "fa": [
+      "تلفن",
+      "شماره"
+    ]
+  },
+  "lock_name.email": {
+    "en": [
+      "email"
+    ],
+    "fa": [
+      "ایمیل"
     ]
   },
   "lock_name.tabchi": {

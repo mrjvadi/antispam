@@ -1,0 +1,48 @@
+# Phase 4 migration — see newfed.yaml's own doc comment for the shared
+# federation_action design this file reuses.
+#
+# Renamefed ("تغییر نام فدراسیون") renames the caller's federation — gated
+# by requireFederationAdmin (federation admin or owner of the group's
+# current federation), then a plain pgstore.RenameFederation write.
+id: federation.renamefed
+legacy_id: renamefed
+version: 1
+
+command:
+  name: renamefed
+  aliases:
+    - renamefed
+    - تغییر نام فدراسیون
+
+permission:
+  required:
+    - federation.renamefed
+
+# TargetNone — cross-checked against shared/commands/commands.go's OLD
+# registry entry ({ID: RenameFed, Perm: PermConfig, Target: TargetNone}).
+target:
+  types:
+    - none
+
+execution:
+  # RENAME_FEDERATION is documentation-only — see newfed.yaml's own note on
+  # CREATE_FEDERATION for why this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: RENAME_FEDERATION
+  kind: federation_action
+  federation_action:
+    operation: rename
+
+# cmd.renamefed_done is the REAL existing key handleRenameFedCommand
+# already produces (locale.T call, federation.go).
+messages:
+  success: cmd.renamefed_done
+  permission_denied: cmd.fed_admin_required
+
+# FEDERATION_RENAMED is documentation-only — same "not actually written"
+# status as newfed.yaml's own FEDERATION_CREATED note.
+audit:
+  event: FEDERATION_RENAMED
+
+simulation:
+  enabled: false

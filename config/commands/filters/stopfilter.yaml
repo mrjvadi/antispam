@@ -1,0 +1,65 @@
+# Phase 4 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and filters/savefilter.yaml's own doc comment for the shared conventions
+# this file follows).
+#
+# Stopfilter ("توقف") removes a previously saved filter (text trigger, or
+# a replied-to media item) — the "remove" counterpart of savefilter.yaml,
+# same named_entry kind, a genuinely SEPARATE real Go function
+# (handleStopFilterCommand) rather than the same function with an `add`
+# flag — see shared/commandengine/executor/namedentry.go's own doc comment
+# for why NamedEntryDeps has four distinct HandleXxx fields instead of
+# two.
+#
+# Deliberately declares NO `arguments:` list, same reasoning as
+# savefilter.yaml: the real handleStopFilterCommand reads event.Args (or
+# event.ReplyMediaUniqueID) itself.
+id: filters.stopfilter
+legacy_id: stop
+version: 1
+
+command:
+  name: stopfilter
+  aliases:
+    - stop
+    - "توقف"
+    - "حذف فیلتر"
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: StopFilter, Perm: PermConfig}).
+permission:
+  required:
+    - filters.stopfilter
+
+# TargetNone — matches savefilter.yaml's own reasoning exactly.
+target:
+  types:
+    - none
+
+# No policy section: same reasoning as savefilter.yaml.
+execution:
+  # STOP_FILTER is documentation-only — see command.schema.json's own doc
+  # comment on execution.action: there is no models.ActionType for a
+  # groupsettings filter-list mutation, so this symbol is deliberately
+  # absent from registry/symbols.go's actionSymbols table.
+  action: STOP_FILTER
+  kind: named_entry
+  named_entry:
+    entry: filter
+    direction: remove
+
+# cmd.filter_stopped is the REAL existing key handleStopFilterCommand
+# already produces (locale.T call, notesfilters.go) for a successful text
+# filter removal — cmd.media_filter_stopped is its own separate key for
+# the replied-to-media branch, not represented here, same reasoning as
+# savefilter.yaml's own messages.success doc comment.
+messages:
+  success: cmd.filter_stopped
+  permission_denied: cmd.panel_no_permission
+
+# FILTER_STOPPED is the standardized name — NOT actually written anywhere
+# today, same pre-existing-gap status as savefilter.yaml's own audit note.
+audit:
+  event: FILTER_STOPPED
+
+simulation:
+  enabled: false

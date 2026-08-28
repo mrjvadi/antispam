@@ -1,0 +1,79 @@
+# Phase 4 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and users/exempt.yaml's own doc comment for the shared conventions this
+# file follows: legacy_id wiring, aliases documentation-only, no
+# `arguments:` list when the real handler computes its own text).
+#
+# Savenote ("ذخیره") saves a note under a trigger word (Rose §6.2 / plan
+# 3I), retrievable later by /get — a Mongo-backed, group-scoped,
+# STRING-keyed mutation (splitTriggerContent's own "<trigger>
+# <content...>" split, mongostore.SaveNote), never a resolved user id —
+# hence its own execution.kind: named_entry, DIFFERENT from list_membership
+# (which is always a resolved USER added to/removed from a settings list)
+# — see shared/commandengine/executor/namedentry.go's own doc comment for
+# the full design, and why getnote/listnotes/clearfilters are deliberately
+# NOT part of this kind.
+#
+# Deliberately declares NO `arguments:` list: the real handleSaveNoteCommand
+# computes its own trigger+content split from event.Args (splitTriggerContent,
+# notesfilters.go), so this file's executor passes event through untouched
+# rather than running the generic parser over it first.
+id: notes.savenote
+legacy_id: save
+version: 1
+
+command:
+  name: savenote
+  aliases:
+    - save
+    - "ذخیره"
+    - "ثبت"
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: SaveNote, Perm: PermConfig}):
+# saving a note is a config-tier action, not a moderation action against a
+# person (matches exempt/addvip's own reasoning).
+permission:
+  required:
+    - notes.savenote
+
+# TargetNone — a note is keyed by an arbitrary trigger word, not a
+# resolved user; matches the OLD registry entry exactly (SaveNote never
+# overrides Target beyond its zero-value default in a way resolveTarget
+# would ever be called for — the real handler never calls resolveTarget at
+# all).
+target:
+  types:
+    - none
+
+# No policy section: no protected-target concept applies to a group-scoped
+# string-keyed note (same reasoning as exempt.yaml's own "no policy
+# section" case).
+execution:
+  # SAVE_NOTE is documentation-only — see command.schema.json's own doc
+  # comment on execution.action: there is no models.ActionType for a
+  # Mongo note-document write, so this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: SAVE_NOTE
+  kind: named_entry
+  named_entry:
+    entry: note
+    direction: add
+
+# cmd.note_saved is the REAL existing key handleSaveNoteCommand already
+# produces (locale.T call, notesfilters.go) for a successful save.
+messages:
+  success: cmd.note_saved
+  permission_denied: cmd.panel_no_permission
+
+# NOTE_SAVED is the standardized name — NOT actually written anywhere
+# today: handleSaveNoteCommand writes no audit row for savenote (a real
+# pre-existing gap, same status as exempt.yaml's own documented "writes no
+# audit row" note — not fixed here, since this task's scope is preserving
+# existing behavior exactly, not a general audit-standardization pass).
+audit:
+  event: NOTE_SAVED
+
+# Not a Rule Engine action and not a structural lock — simulation/dry-run
+# has no meaning for a note-document write.
+simulation:
+  enabled: false

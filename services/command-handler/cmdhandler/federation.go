@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
@@ -36,12 +35,12 @@ func (h *Handler) handleNewFedCommand(ctx context.Context, event models.CommandE
 	if h.pg == nil {
 		return
 	}
-	fedID, err := h.pg.CreateFederation(ctx, name, event.UserID)
+	_, publicID, err := h.pg.CreateFederation(ctx, name, event.UserID)
 	if err != nil {
 		h.log.Error("newfed: create failed", logger.Error(err))
 		return
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.newfed_done", name, fedID))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.newfed_done", name, publicID))
 }
 
 // requireFederationAdmin resolves the current group's federation and
@@ -88,22 +87,37 @@ func (h *Handler) handleRenameFedCommand(ctx context.Context, event models.Comma
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.renamefed_done", name))
 }
 
+// parseJoinFedCode extracts the federation public_id code a /joinfed
+// caller typed — a plain trimmed string, ok=false when nothing (or only
+// whitespace) was given. Replaces the old commands.ParseInt(..., 10, 64)
+// numeric parse: direct user feedback ("شناسه از ۱ نباشه بیاد یه UUID ۱۰
+// کاراکتری") moved federation ids from a bare sequential integer to a
+// random public_id code, so there is no numeric format left to validate
+// here — GetFederationByPublicID's lookup itself is what rejects an
+// unknown/malformed code (cmd.joinfed_not_found). Factored out as its own
+// function purely so this parsing step has a test that doesn't need a
+// live Handler/pgstore at all.
+func parseJoinFedCode(args string) (string, bool) {
+	code := strings.TrimSpace(args)
+	return code, code != ""
+}
+
 func (h *Handler) handleJoinFedCommand(ctx context.Context, event models.CommandEvent) {
 	lang := h.langFor(ctx, event.ChatID)
-	fedID, err := commands.ParseInt(strings.TrimSpace(event.Args), 10, 64)
-	if err != nil || fedID <= 0 {
+	code, ok := parseJoinFedCode(event.Args)
+	if !ok {
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.joinfed_usage"))
 		return
 	}
 	if h.pg == nil {
 		return
 	}
-	fed, err := h.pg.GetFederation(ctx, fedID)
+	fed, err := h.pg.GetFederationByPublicID(ctx, code)
 	if err != nil || fed == nil {
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.joinfed_not_found"))
 		return
 	}
-	if err := h.pg.JoinFederation(ctx, fedID, event.ChatID, event.UserID); err != nil {
+	if err := h.pg.JoinFederation(ctx, fed.ID, event.ChatID, event.UserID); err != nil {
 		h.log.Error("joinfed: failed", logger.Error(err))
 		return
 	}
@@ -138,7 +152,7 @@ func (h *Handler) handleFedInfoCommand(ctx context.Context, event models.Command
 		return
 	}
 	count, _ := h.pg.CountFederationGroups(ctx, fed.ID)
-	h.replyAndCleanup(ctx, event, locale.TSafeHTML(lang, "cmd.fedinfo_card", fed.Name, fed.ID, fed.OwnerID, count))
+	h.replyAndCleanup(ctx, event, locale.TSafeHTML(lang, "cmd.fedinfo_card", fed.Name, fed.PublicID, locale.Mention(fed.OwnerID, ""), count))
 }
 
 func (h *Handler) handleFedAdminsCommand(ctx context.Context, event models.CommandEvent) {
@@ -300,7 +314,7 @@ func (h *Handler) handleFedBansCommand(ctx context.Context, event models.Command
 	}
 	lines := make([]string, 0, len(bans))
 	for _, b := range bans {
-		lines = append(lines, locale.TSafeHTML(lang, "cmd.fedbans_line", b.UserID, b.Reason))
+		lines = append(lines, locale.TSafeHTML(lang, "cmd.fedbans_line", locale.Mention(b.UserID, ""), b.Reason))
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedbans_header", fed.Name, strings.Join(lines, "\n")))
 }

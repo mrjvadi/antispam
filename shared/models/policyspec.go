@@ -25,7 +25,16 @@ const (
 // needed for PolicySpec. Off and Notify report ok=false: Off is no
 // moderation action at all, and Notify is an ephemeral notice (plan 018
 // Phase D's capability), not a punitive action with an ActionType of its
-// own.
+// own. DeleteOnly deliberately still maps to (ActionDelete, true) — a
+// PolicySpec carrying Action=DeleteOnly with Delete left unset (as a caller
+// might construct standalone, e.g. policyOrDeleteActions's own unit tests)
+// must still delete the message on its own; see actionsFromPolicy for how
+// this is reconciled with PolicySpec.Delete without double-publishing an
+// identical ActionDelete when both are set (lockmode.go's real production
+// shape always sets Delete=true alongside Action, for every mode — found
+// 2026-08-28 while investigating a forward-lock report that turned out to
+// be an unrelated VIP-exemption test artifact, but this duplicate publish
+// was real and present on every hit of any lock in "delete" mode).
 func (a PolicyAction) ToActionType() (ActionType, bool) {
 	switch a {
 	case PolicyActionDeleteOnly:

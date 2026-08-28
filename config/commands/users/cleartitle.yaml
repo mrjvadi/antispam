@@ -1,0 +1,69 @@
+# Phase 4 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and settitle.yaml's own doc comment for the shared design this file
+# reuses in full — same execution.kind: custom_title, same TitleDeps,
+# opposite direction).
+#
+# Cleartitle ("حذف لقب") is settitle's exact inverse (2026-08-26,
+# handleClearTitleCommand's own doc comment: "Titleuser { Set / Del /
+# Call }" — Set and Call already existed, Del never did, so a title once
+# given could never be taken back). Same mayTitleTarget authority gate as
+# settitle (removing a title is the same authority question as granting
+# one), migrated alongside it rather than left half-migrated: both
+# commands mutate the exact same groupsettings title field and shared the
+# exact same pre-existing "writes no audit row" gap (see settitle.yaml's
+# own doc comment for the full bug description) — migrating only one
+# would have left that gap fixed for set but not clear, a real,
+# avoidable inconsistency.
+#
+# Deliberately declares NO `arguments:` list: cleartitle takes no title
+# text at all, only a target.
+id: users.cleartitle
+legacy_id: cleartitle
+version: 1
+
+command:
+  name: cleartitle
+  aliases:
+    - cleartitle
+    - حذف لقب
+    - پاک کردن لقب
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: ClearTitle, Perm: PermConfig}).
+permission:
+  required:
+    - users.cleartitle
+
+# TargetUser — matches the OLD registry entry's zero-value Target exactly.
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# No policy section — same reasoning as settitle.yaml's own (mayTitleTarget
+# is the real authority gate here, not isProtectedTarget).
+execution:
+  # CLEAR_USER_TITLE is documentation-only — see command.schema.json's own
+  # doc comment on execution.action and settitle.yaml's own note on
+  # SET_USER_TITLE for why this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: CLEAR_USER_TITLE
+  kind: custom_title
+  custom_title:
+    direction: clear
+
+# cmd.cleartitle_confirm is the REAL existing key handleClearTitleCommand
+# already produces (locale.T call, settitle.go) for a successful clear.
+messages:
+  success: cmd.cleartitle_confirm
+  permission_denied: cmd.settitle_denied_admin
+
+# TITLE_CLEARED is the standardized name for this task's own new audit row
+# (see settitle.yaml's own bug-fix #2 note) — same "documentation +
+# Metadata, OLD lowercase Action string in the real row" convention.
+audit:
+  event: TITLE_CLEARED
+
+simulation:
+  enabled: false

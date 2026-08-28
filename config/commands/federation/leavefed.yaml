@@ -1,0 +1,51 @@
+# Phase 4 migration — see newfed.yaml's own doc comment for the shared
+# federation_action design this file reuses.
+#
+# Leavefed ("ترک فدراسیون") removes the CURRENT group from its federation
+# — no admin/owner gate beyond the outer permission check (unlike
+# renamefed, handleLeaveFedCommand never calls requireFederationAdmin;
+# preserved exactly as-is, not "fixed" to add one, per this migration's
+# own byte-identical-behavior discipline).
+id: federation.leavefed
+legacy_id: leavefed
+version: 1
+
+command:
+  name: leavefed
+  aliases:
+    - leavefed
+    - ترک فدراسیون
+    - جداسازی فدراسیون
+
+permission:
+  required:
+    - federation.leavefed
+
+# TargetNone — cross-checked against shared/commands/commands.go's OLD
+# registry entry ({ID: LeaveFed, Perm: PermConfig, Target: TargetNone}).
+target:
+  types:
+    - none
+
+execution:
+  # LEAVE_FEDERATION is documentation-only — see newfed.yaml's own note on
+  # CREATE_FEDERATION for why this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: LEAVE_FEDERATION
+  kind: federation_action
+  federation_action:
+    operation: leave
+
+# cmd.leavefed_done is the REAL existing key handleLeaveFedCommand already
+# produces (locale.TSafeHTML call, federation.go) for a successful leave.
+messages:
+  success: cmd.leavefed_done
+  target_not_found: cmd.fed_none
+
+# FEDERATION_LEFT is documentation-only — same "not actually written"
+# status as newfed.yaml's own FEDERATION_CREATED note.
+audit:
+  event: FEDERATION_LEFT
+
+simulation:
+  enabled: false

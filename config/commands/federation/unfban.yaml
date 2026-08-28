@@ -1,0 +1,65 @@
+# Phase 4 migration — see fban.yaml's own doc comment for the shared
+# federation_ban_action design this file reuses.
+#
+# Unfban ("رفع بن فدراسیون") revokes a resolved user target's active ban
+# across every group in the caller's federation — same requireFederationAdmin
+# gate as fban, but no fbanFanoutWarnThreshold size refusal (unfban always
+# proceeds regardless of federation size, preserved exactly as-is, not
+# "fixed" to add one — see federationban.go's own doc comment on this
+# asymmetry) and no audit write (handleUnFBanCommand writes none today, a
+# real pre-existing gap left unchanged, same status as newfed.yaml's own
+# documented "writes no audit row" note).
+id: federation.unfban
+legacy_id: unfban
+version: 1
+
+command:
+  name: unfban
+  aliases:
+    - unfban
+    - رفع بن فدراسیون
+    - آنبن فدراسیون
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: UnFBan, Perm: PermConfig}), same
+# reasoning as fban.yaml's own doc comment.
+permission:
+  required:
+    - federation.unfban
+
+# "user"/"reply"/"id" — matches the OLD registry entry's zero-value
+# Target exactly (shared/commands/commands.go never overrides Target for
+# UnFBan). Resolution itself happens INSIDE the real handleUnFBanCommand,
+# same convention as fban.yaml.
+target:
+  required: true
+  types:
+    - user
+    - reply
+    - id
+
+# No policy section: handleUnFBanCommand never calls isProtectedTarget,
+# same reasoning as fban.yaml's own doc comment.
+execution:
+  # UNFBAN_USER is documentation-only — see fban.yaml's own note on
+  # FBAN_USER for why this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: UNFBAN_USER
+  kind: federation_ban_action
+  federation_ban_action:
+    operation: unban
+
+# cmd.unfban_done is the REAL existing key handleUnFBanCommand already
+# produces (locale.T call, federation.go) for a successful fan-out unban.
+messages:
+  success: cmd.unfban_done
+  permission_denied: cmd.fed_admin_required
+
+# FEDERATION_UNBAN is documentation-only and, unlike fban.yaml's own
+# FEDERATION_BAN, never will be written for real — handleUnFBanCommand
+# writes no audit row at all (see this file's own header note above).
+audit:
+  event: FEDERATION_UNBAN
+
+simulation:
+  enabled: false

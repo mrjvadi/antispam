@@ -1,0 +1,56 @@
+# Phase 4 migration — see newfed.yaml's own doc comment for the shared
+# federation_action design this file reuses.
+#
+# Joinfed ("عضویت فدراسیون") joins the CURRENT group to an existing
+# federation, identified by its random ~10-character public_id code in
+# event.Args (not a resolved user target — a plain trimmed-string lookup
+# via pgstore.GetFederationByPublicID, handled entirely inside
+# handleJoinFedCommand). Was a bare sequential integer parsed with
+# commands.ParseInt until direct user feedback ("شناسه از ۱ نباشه بیاد یه
+# UUID ۱۰ کاراکتری") replaced it with federations.public_id — the internal
+# federations.id primary key is unchanged and never parsed from user
+# input here. No target-resolution shape fits here at all, hence no
+# `target.types` entry beyond "none" and no `arguments:` list (the code
+# lookup is bespoke, not a declared argument type).
+id: federation.joinfed
+legacy_id: joinfed
+version: 1
+
+command:
+  name: joinfed
+  aliases:
+    - joinfed
+    - عضویت فدراسیون
+    - اتصال فدراسیون
+
+permission:
+  required:
+    - federation.joinfed
+
+# TargetNone — cross-checked against shared/commands/commands.go's OLD
+# registry entry ({ID: JoinFed, Perm: PermConfig, Target: TargetNone}).
+target:
+  types:
+    - none
+
+execution:
+  # JOIN_FEDERATION is documentation-only — see newfed.yaml's own note on
+  # CREATE_FEDERATION for why this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: JOIN_FEDERATION
+  kind: federation_action
+  federation_action:
+    operation: join
+
+# cmd.joinfed_done is the REAL existing key handleJoinFedCommand already
+# produces (locale.TSafeHTML call, federation.go) for a successful join.
+messages:
+  success: cmd.joinfed_done
+
+# FEDERATION_JOINED is documentation-only — same "not actually written"
+# status as newfed.yaml's own FEDERATION_CREATED note.
+audit:
+  event: FEDERATION_JOINED
+
+simulation:
+  enabled: false

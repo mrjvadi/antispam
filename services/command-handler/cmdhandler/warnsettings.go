@@ -26,6 +26,45 @@ import (
 // Ban is reachable here, but only here: it is never a default and never an
 // automatic escalation a group did not ask for (2026-08-22 user request).
 
+// parseWarnSettingsArgs reads «تنظیم اخطار …»'s own grammar: an optional
+// leading limit number, then an optional mode word, then — only when a
+// mode was actually given — whatever remains is a duration.
+//
+// Found 2026-08-28 live: this used to delegate to splitLockMode
+// (lockmode.go), which only recognizes a mode word as the very LAST
+// field — correct for "قفل لینک سکوت" (feature, then mode, nothing
+// after), but wrong here, where a duration can follow the mode:
+// "تنظیم اخطار ۵ سکوت ۲ ساعت" has "ساعت" as its last field, which is
+// never a valid lock_mode word, so splitLockMode always returned
+// mode="" whenever a duration was given — silently discarding both the
+// mode and the duration and falling back to whatever the group's
+// settings already had (usually the 1-hour default), while the command
+// still reported the limit change as if it had fully succeeded. Parsed
+// positionally instead, and factored out to its own pure function so
+// this exact grammar is unit-testable without a live Handler/settings
+// store.
+func parseWarnSettingsArgs(args string) (limit int, mode string, durationSecs int) {
+	fields := strings.Fields(commands.NormalizeDecimalDigits(args))
+	if len(fields) > 0 {
+		if n, err := commands.Atoi(fields[0]); err == nil && n > 0 {
+			limit = n
+			fields = fields[1:]
+		}
+	}
+	if len(fields) > 0 {
+		if value, ok := enumwords.Resolve("lock_mode", fields[0]); ok {
+			mode = value
+			fields = fields[1:]
+		}
+	}
+	if mode != "" && len(fields) > 0 {
+		if d := parseDuration(strings.Join(fields, " ")); d > 0 {
+			durationSecs = d
+		}
+	}
+	return limit, mode, durationSecs
+}
+
 // handleWarnSettingsCommand parses and applies «تنظیم اخطار …».
 func (h *Handler) handleWarnSettingsCommand(ctx context.Context, event models.CommandEvent) {
 	args := strings.TrimSpace(event.Args)
@@ -34,20 +73,7 @@ func (h *Handler) handleWarnSettingsCommand(ctx context.Context, event models.Co
 		return
 	}
 
-	rest, mode := splitLockMode(args)
-	limit := 0
-	if n, err := commands.Atoi(strings.TrimSpace(commands.NormalizeDecimalDigits(strings.Fields(rest + " ")[0]))); err == nil && n > 0 {
-		limit = n
-	}
-	// A trailing duration only makes sense for a timed escalation; the mode
-	// word has already been peeled off, so whatever remains after the limit
-	// is the duration.
-	durationSecs := 0
-	if mode != "" {
-		if d := parseDuration(strings.TrimSpace(strings.TrimPrefix(rest, strings.Fields(rest + " ")[0]))); d > 0 {
-			durationSecs = d
-		}
-	}
+	limit, mode, durationSecs := parseWarnSettingsArgs(args)
 
 	if limit == 0 && mode == "" {
 		h.replyAndCleanup(ctx, event, locale.T(h.langFor(ctx, event.ChatID), "cmd.warnset_usage"))

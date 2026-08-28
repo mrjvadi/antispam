@@ -49,7 +49,14 @@ const (
 	// toggle past that was unreachable from the panel, silently, because
 	// panelPageRoute fell back to page 0 rather than erroring.
 	// The old constants are still routed so that a stale button in an
-	// already-posted panel message keeps working.
+	// already-posted panel message keeps working — but note they now
+	// over-promise: lockToggles/advToggles have shrunk since 2026-07-28's
+	// locks split (30/8 entries, 2/1 pages), so a press on the stale
+	// "page 3"/"page 4"/"adv page 2" button clamps to the real last page
+	// via renderLocksPage/renderToggleSectionPage's own bounds check
+	// rather than erroring — cosmetic only (the re-rendered "page X of Y"
+	// label matches what's actually shown), and only reachable from a
+	// panel message posted before that restructuring.
 	// Sub-sections of the locks page. «قفل متن» and «سرویس تلگرام» are
 	// categories, not switches: pressing them opens their own list rather
 	// than toggling anything (2026-08-22 user request).
@@ -63,8 +70,6 @@ const (
 	panelRouteAdv             = "pnl:adv"
 	panelRouteAdvPage2        = "pnl:adv:2"
 	panelRouteLists           = "pnl:lists"
-	panelRouteListsAdmins     = "pnl:lists:admins"
-	panelRouteListsExempt     = "pnl:lists:exempt"
 	panelRouteHelp            = "pnl:help"
 	panelRouteHelpLocks       = "pnl:help:locks"
 	panelRouteHelpLocksPage2  = "pnl:help:locks:2"
@@ -410,7 +415,15 @@ var textLockToggles = []panelToggle{{"hashtag", "cmd.panel_toggle_hashtag",
 		func(s *groupsettings.Settings, v bool) { s.BlockBold = v }},
 	{"italic", "cmd.panel_toggle_italic",
 		func(s groupsettings.Settings) bool { return s.BlockItalic },
-		func(s *groupsettings.Settings, v bool) { s.BlockItalic = v }}}
+		func(s *groupsettings.Settings, v bool) { s.BlockItalic = v }},
+
+	// spec/44-CURRENT-STATE-MAPPING.md item #2 (2026-08-25).
+	{"phone", "cmd.panel_toggle_phone",
+		func(s groupsettings.Settings) bool { return s.BlockPhone },
+		func(s *groupsettings.Settings, v bool) { s.BlockPhone = v }},
+	{"email", "cmd.panel_toggle_email",
+		func(s groupsettings.Settings) bool { return s.BlockEmail },
+		func(s *groupsettings.Settings, v bool) { s.BlockEmail = v }}}
 
 // serviceLockToggles are Telegram's own service notifications — "X joined",
 // "Y pinned a message", video-chat and community events. They live behind
@@ -918,14 +931,6 @@ func renderHelpHome(lang locale.Lang) (text, replyMarkup string) {
 	return locale.T(lang, "cmd.help_header"), marshalKeyboard(rows)
 }
 
-// renderHelpPage builds one help sub-page: static body text plus a Back
-// button that returns to راهنما's own home (not /panel's home), matching
-// the drill-down depth DigiAnti's help tree has.
-func renderHelpPage(lang locale.Lang, bodyKey string) (text, replyMarkup string) {
-	rows := [][]inlineButton{{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHelp, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}}}
-	return locale.T(lang, bodyKey), marshalKeyboard(rows)
-}
-
 func panelHelpCategoryRoute(category string) string {
 	switch category {
 	case "adv":
@@ -981,12 +986,29 @@ func renderHelpTopicDetail(lang locale.Lang, route string) (text, replyMarkup st
 	return "", "", false
 }
 
+// allHelpableLocks is every lock with a help entry — lockToggles plus the
+// text-lock and service-lock categories split out of it on 2026-08-22.
+// renderLockHelpIndex/findLockToggle iterate this instead of lockToggles
+// alone (2026-08-25 fix): the help index was never updated when those two
+// categories moved to their own submenus, so their 22 locks — each with a
+// real cmd.help_lock_<key> body already written in settings/fa.json — were
+// unreachable from راهنما even though the settings pages themselves show
+// them fine.
+func allHelpableLocks() []panelToggle {
+	out := make([]panelToggle, 0, len(lockToggles)+len(textLockToggles)+len(serviceLockToggles))
+	out = append(out, lockToggles...)
+	out = append(out, textLockToggles...)
+	out = append(out, serviceLockToggles...)
+	return out
+}
+
 // renderLockHelpIndex presents every real lock as an inline ("glass")
 // button. Unlike the Locks settings page these buttons never mutate state;
 // they drill into a precise explanation, so an accidental help tap cannot
 // change moderation policy.
 func renderLockHelpIndex(lang locale.Lang, page int) (text, replyMarkup string) {
-	pageCount := (len(lockToggles) + panelTogglePageSize - 1) / panelTogglePageSize
+	locks := allHelpableLocks()
+	pageCount := (len(locks) + panelTogglePageSize - 1) / panelTogglePageSize
 	if page < 0 {
 		page = 0
 	}
@@ -995,14 +1017,14 @@ func renderLockHelpIndex(lang locale.Lang, page int) (text, replyMarkup string) 
 	}
 	start := page * panelTogglePageSize
 	end := start + panelTogglePageSize
-	if end > len(lockToggles) {
-		end = len(lockToggles)
+	if end > len(locks) {
+		end = len(locks)
 	}
 	rows := make([][]inlineButton, 0, (end-start+1)/2+2)
 	for i := start; i < end; i += 2 {
 		row := make([]inlineButton, 0, 2)
 		for j := i; j < i+2 && j < end; j++ {
-			t := lockToggles[j]
+			t := locks[j]
 			row = append(row, inlineButton{Text: t.Label(lang), CallbackData: panelHelpLockPrefix + t.Key})
 		}
 		rows = append(rows, row)
@@ -1023,9 +1045,10 @@ func renderLockHelpIndex(lang locale.Lang, page int) (text, replyMarkup string) 
 }
 
 func findLockToggle(key string) *panelToggle {
-	for i := range lockToggles {
-		if lockToggles[i].Key == key {
-			return &lockToggles[i]
+	locks := allHelpableLocks()
+	for i := range locks {
+		if locks[i].Key == key {
+			return &locks[i]
 		}
 	}
 	return nil
@@ -1066,88 +1089,6 @@ func adminStatusLabel(lang locale.Lang, status string) string {
 // so an unbounded list on a large/very-active group could turn one button
 // press into dozens of calls.
 const listedUsersLimit = 30
-
-// renderListsHome builds لیست‌ها's own home page (DigiAnti's stats+sublists
-// shape, phase 3G) — a live count line plus drill-down buttons, instead of
-// dumping the admin list directly. Best-effort: a lookup failure counts as
-// zero rather than blocking navigation.
-func (h *Handler) renderListsHome(ctx context.Context, lang locale.Lang, groupID int64) (text, replyMarkup string) {
-	var adminCount int
-	if admins, err := h.getChatAdministrators(ctx, groupID); err == nil {
-		for _, a := range admins {
-			if !a.IsBot {
-				adminCount++
-			}
-		}
-	}
-	exemptCount, _ := h.settings.CountExemptions(ctx, groupID)
-
-	text = locale.T(lang, "cmd.panel_lists_stats", adminCount, exemptCount)
-	rows := [][]inlineButton{
-		{{Text: locale.TPlain(lang, "cmd.panel_lists_btn_admins"), CallbackData: panelRouteListsAdmins}},
-		{{Text: locale.TPlain(lang, "cmd.panel_lists_btn_exempt"), CallbackData: panelRouteListsExempt}},
-		{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHome, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}},
-	}
-	return text, marshalKeyboard(rows)
-}
-
-// renderListsAdmins is لیست‌ها's admin sub-list: a live lookup of the
-// group's human admins (creator + delegated), skipping bots.
-func (h *Handler) renderListsAdmins(ctx context.Context, lang locale.Lang, groupID int64) (text, replyMarkup string) {
-	admins, err := h.getChatAdministrators(ctx, groupID)
-	var lines []string
-	if err == nil {
-		for _, a := range admins {
-			if a.IsBot {
-				continue
-			}
-			name := strings.TrimSpace(a.Name)
-			if name == "" {
-				continue
-			}
-			lines = append(lines, locale.TSafeHTML(lang, "cmd.panel_admin_line", name, adminStatusLabel(lang, a.Status)))
-		}
-	}
-	body := locale.T(lang, "cmd.panel_lists_empty")
-	if len(lines) > 0 {
-		body = strings.Join(lines, "\n")
-	}
-	rows := [][]inlineButton{{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteLists, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}}}
-	return locale.T(lang, "cmd.panel_lists_header", body), marshalKeyboard(rows)
-}
-
-// renderListsExempt is لیست‌ها's exempted-users sub-list (Rose's Approvals /
-// DigiAnti's معاف — phase 3G). Names are resolved live via getChatMemberInfo
-// per entry (bounded by listedUsersLimit) since ExemptionEntry only stores
-// the numeric user id (as its map key in Settings.Exemptions).
-func (h *Handler) renderListsExempt(ctx context.Context, lang locale.Lang, groupID int64) (text, replyMarkup string) {
-	var lines []string
-	if docs, err := h.settings.ListExemptions(ctx, groupID); err == nil {
-		for i, d := range docs {
-			if i >= listedUsersLimit {
-				lines = append(lines, fmt.Sprintf(locale.T(lang, "cmd.panel_lists_truncated"), len(docs)-listedUsersLimit))
-				break
-			}
-			name := fmt.Sprintf("%d", d.UserID)
-			if info, err := h.getChatMemberInfo(ctx, groupID, d.UserID); err == nil {
-				if full := strings.TrimSpace(info.FirstName + " " + info.LastName); full != "" {
-					name = full
-				}
-			}
-			reason := d.Reason
-			if reason == "" {
-				reason = locale.T(lang, "cmd.no_title")
-			}
-			lines = append(lines, locale.TSafeHTML(lang, "cmd.panel_admin_line", name, reason))
-		}
-	}
-	body := locale.T(lang, "cmd.panel_lists_empty")
-	if len(lines) > 0 {
-		body = strings.Join(lines, "\n")
-	}
-	rows := [][]inlineButton{{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteLists, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}}}
-	return locale.T(lang, "cmd.panel_lists_header_exempt", body), marshalKeyboard(rows)
-}
 
 // handlePanelCommand sends /panel's initial home-menu message.
 func (h *Handler) handlePanelCommand(ctx context.Context, event models.CommandEvent) {
@@ -1208,6 +1149,10 @@ func (h *Handler) handlePanelMsg(ctx context.Context, msg jetstream.Msg) {
 		h.handleHelpCallback(ctx, event)
 	case strings.HasPrefix(event.Data, langCallbackPrefix):
 		h.handleLanguageCallback(ctx, event)
+	case strings.HasPrefix(event.Data, revealCallbackPrefix):
+		h.handleRevealCallback(ctx, event)
+	case strings.HasPrefix(event.Data, forwardLockCallbackPrefix):
+		h.handleForwardLockModeCallback(ctx, event)
 	default:
 		h.handlePanelCallback(ctx, event)
 	}
@@ -1231,7 +1176,15 @@ func (h *Handler) handlePanelCallback(ctx context.Context, event models.PanelCal
 	}
 	lang := locale.Lang(before.Settings.Language)
 
-	allowed, err := h.settings.CanManageSettings(ctx, event.ChatID, event.UserID)
+	// Routed through checkCapability rather than a bare CanManageSettings
+	// call, so the bot's root admin and the group's own creator get the
+	// same bypass here that every other admin command already gets (see
+	// checkCapability's doc comment) — before this fix, /panel itself
+	// (handler.go's generic gate) recognized the root admin fine, but every
+	// button press inside the opened panel silently denied them, since this
+	// was the one remaining call site still asking CanManageSettings
+	// directly instead of going through checkCapability.
+	allowed, err := h.checkCapability(ctx, event.ChatID, event.UserID, groupsettings.PermConfig)
 	if err != nil || !allowed {
 		h.answerPanelCallback(ctx, event, locale.TPlain(lang, "cmd.panel_no_permission"))
 		return
@@ -1429,12 +1382,6 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 	case data == panelRouteLists:
 		text, markup = renderListsMenu(lang)
 
-	case data == panelRouteListsAdmins:
-		text, markup = h.renderListsAdmins(ctx, lang, targetGroupID)
-
-	case data == panelRouteListsExempt:
-		text, markup = h.renderListsExempt(ctx, lang, targetGroupID)
-
 	case strings.HasPrefix(data, panelLockModePrefix):
 		return h.handleLockModeRoute(ctx, lang, targetGroupID, actorID, data)
 
@@ -1492,7 +1439,16 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 		ordered := h.sectionToggles(ctx, targetGroupID, section)
 		text, markup = h.renderSectionAfterChange(ctx, lang, targetGroupID, after.Settings,
 			headerKey, ordered, sectionName, backRoute, toggleSectionPageOf(ordered, toggle.Key), expanded)
-		toast = locale.TPlain(lang, "cmd.panel_updated")
+		// Named toast, not a bare "settings saved" — mirrors
+		// cmd.panel_lock_mode_set's "<label>: <state>" shape below so a
+		// plain on/off toggle and a mode change read the same way. An admin
+		// pressing several toggles in a row otherwise can't tell from the
+		// toast alone which one just changed or which way it went.
+		stateKey := "cmd.panel_toggle_state_off"
+		if newVal {
+			stateKey = "cmd.panel_toggle_state_on"
+		}
+		toast = locale.TPlain(lang, "cmd.panel_toggle_set", toggle.Label(lang), locale.TPlain(lang, stateKey))
 
 		// Recorded last, on purpose — see recordTogglePress. The page above
 		// was built from the ordering as it stood before this press, so

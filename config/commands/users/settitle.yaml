@@ -1,0 +1,102 @@
+# Phase 4 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and ban.yaml's own doc comment for the shared conventions this file
+# follows: legacy_id wiring, aliases documentation-only).
+#
+# Settitle ("لقب") sets a target user's custom title/nickname shown in
+# /info — a per-user LABEL, not a moderation action or a capability grant
+# (see services/command-handler/cmdhandler/titles.go's own doc comment:
+# "a title is a label; the capability system is groupsettings' permission
+# bits, and the two are deliberately separate"). Genuinely bespoke logic
+# that a YAML file can describe as metadata but cannot replace: its own
+# authority tiering (mayTitleTarget — root admin names anyone, a group's
+# owner names that group's admins, an admin names an ordinary member,
+# nobody rewrites the root admin) is a materially different shape from
+# isProtectedTarget's owner/admin gate every moderation command uses, and
+# with no title text given it reads back the target's CURRENT title
+# instead of erroring — hence its own execution.kind: custom_title (see
+# shared/commandengine/executor/customtitle.go's own doc comment for the
+# full design).
+#
+# Two real, pre-existing bugs fixed alongside this migration (found while
+# verifying the plan's own flagged Phase 4 gaps against current code — see
+# services/command-handler/cmdhandler/settitle.go's own doc comments for
+# the full explanation of each):
+#   1. Title-text extraction used to be its own ad hoc "first token is the
+#      target" split, independent of resolveTarget's actual (order-
+#      independent) target-finding logic — "/settitle عالی @username"
+#      (title before target) silently produced the WRONG title. Now reuses
+#      the same splitCommandArgs (commandargs.go) resolveTarget itself is
+#      built on, exactly like promoteTitleFromArgs already does for
+#      promote's own custom-title argument.
+#   2. settitle wrote NO audit row at all for a successful title change.
+#      Now writes one (Action: "settitle"), same pattern
+#      allowlists.go's own handleAllowMentionCommand already established
+#      for a config-only mutation.
+#
+# Deliberately declares NO `arguments:` list, same reasoning as warn.yaml/
+# exempt.yaml: the real handleSetTitleCommand computes its own title text
+# (see its own doc comment above), so this file's executor passes event
+# through untouched rather than running the generic parser over it first.
+id: users.settitle
+legacy_id: settitle
+version: 1
+
+command:
+  name: settitle
+  aliases:
+    - settitle
+    - لقب
+    - تنظیم عنوان
+    - تنظیم لقب
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: SetTitle, Perm: PermConfig}):
+# naming someone is a config-tier action, not a moderation action against
+# them (matches exempt/addvip's own reasoning).
+permission:
+  required:
+    - users.settitle
+
+# TargetUser — matches the OLD registry entry's zero-value Target exactly
+# (shared/commands/commands.go never overrides Target for SetTitle).
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# No policy section: mayTitleTarget (inside handleSetTitleCommand) is
+# settitle's own, differently-shaped authority check — not
+# isProtectedTarget — so there has never been an owner/admin
+# protected_targets gate here (same "omitted entirely" convention
+# exempt.yaml uses for its own no-isProtectedTarget case).
+execution:
+  # SET_USER_TITLE is documentation-only — see command.schema.json's own
+  # doc comment on execution.action: there is no models.ActionType for a
+  # per-user title-field mutation, so this symbol is deliberately absent
+  # from registry/symbols.go's actionSymbols table.
+  action: SET_USER_TITLE
+  kind: custom_title
+  custom_title:
+    direction: set
+
+# cmd.settitle_confirm is the REAL existing key handleSetTitleCommand
+# already produces (locale.T call, settitle.go) for a successful title
+# change.
+messages:
+  success: cmd.settitle_confirm
+  permission_denied: cmd.settitle_denied_admin
+
+# TITLE_SET is the standardized name for this task's own new audit row
+# (see settitle.go's own bug-fix #2 above) — Action itself stays the OLD
+# lowercase "settitle" string in the actual row (no existing SQL filter
+# needs this name; recorded here for schema compliance and documentation,
+# same convention every other migrated command's audit.event follows).
+audit:
+  event: TITLE_SET
+
+# Not a Rule Engine action and not a structural lock — simulation/dry-run
+# has no meaning for a per-user label mutation, same reasoning as
+# exempt.yaml's own simulation.enabled: false.
+simulation:
+  enabled: false

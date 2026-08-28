@@ -1,1267 +1,1675 @@
 {
-  "ban": {
-    "en": [
-      "ban"
-    ],
-    "fa": [
-      "بن",
-      "مسدود"
-    ]
-  },
-  "kick": {
-    "en": [
-      "kick"
-    ],
-    "fa": [
-      "اخراج",
-      "کیک"
-    ]
-  },
-  "unban": {
-    "en": [
-      "unban"
-    ],
-    "fa": [
-      "رفع بن",
-      "حذف بن",
-      "انبن"
-    ]
-  },
-  "mute": {
-    "en": [
-      "mute"
-    ],
-    "fa": [
-      "سکوت",
-      "میوت",
-      "بی صدا"
-    ]
-  },
-  "unmute": {
-    "en": [
-      "unmute"
-    ],
-    "fa": [
-      "رفع سکوت",
-      "حذف سکوت",
-      "ان میوت"
-    ]
-  },
-  "warn": {
-    "en": [
-      "warn"
-    ],
-    "fa": [
-      "اخطار",
-      "وارن"
-    ]
-  },
-  "unwarn": {
-    "en": [
-      "unwarn"
-    ],
-    "fa": [
-      "رفع اخطار",
-      "حذف اخطار"
-    ]
-  },
-  "warns": {
-    "en": [
-      "warns"
-    ],
-    "fa": [
-      "اخطارها",
-      "لیست اخطار"
-    ]
-  },
-  "clearwarns": {
-    "en": [
-      "clearwarns"
-    ],
-    "fa": [
-      "پاک کردن اخطارها",
-      "حذف اخطارها",
-      "پاک اخطار"
-    ]
-  },
-  "clearfilters": {
-    "en": [
-      "clearfilters"
-    ],
-    "fa": [
-      "پاکسازی فیلترها",
-      "پاکسازی فیلتری ها"
-    ]
-  },
-  "clearvips": {
-    "en": [
-      "clearvips"
-    ],
-    "fa": [
-      "پاکسازی ویژه ها",
-      "حذف همه ویژه ها"
-    ]
-  },
-  "banlist": {
-    "en": [
-      "banlist"
-    ],
-    "fa": [
-      "لیست بن",
-      "مسدودین"
-    ]
-  },
-  "mutelist": {
-    "en": [
-      "mutelist"
-    ],
-    "fa": [
-      "لیست سکوت",
-      "میوتین"
-    ]
-  },
-  "violations": {
-    "en": [
-      "violations"
-    ],
-    "fa": [
-      "تخلفات",
-      "گزارش تخلف"
-    ]
-  },
-  "resolveviolation": {
-    "en": [
-      "resolveviolation"
-    ],
-    "fa": [
-      "تایید تخلف",
-      "حل تخلف"
-    ]
-  },
-  "ignoreviolation": {
-    "en": [
-      "ignoreviolation"
-    ],
-    "fa": [
-      "رد تخلف",
-      "نادیده گرفتن تخلف"
-    ]
-  },
-  "invitelinks": {
-    "en": [
-      "invitelinks"
-    ],
-    "fa": [
-      "لینک ها",
-      "لینک های دعوت"
-    ]
-  },
-  "newlink": {
-    "en": [
-      "newlink"
-    ],
-    "fa": [
-      "لینک جدید",
-      "ساخت لینک"
-    ]
-  },
-  "revokelink": {
-    "en": [
-      "revokelink"
-    ],
-    "fa": [
-      "ابطال لینک",
-      "حذف لینک"
-    ]
-  },
-  "linkstats": {
-    "en": [
-      "linkstats"
-    ],
-    "fa": [
-      "آمار لینک",
-      "امار لینک"
-    ]
-  },
-  "underattack": {
-    "en": [
-      "underattack"
-    ],
-    "fa": [
-      "حالت اضطراری",
-      "حالت اضطرار",
-      "حمله"
-    ]
-  },
-  "noattack": {
-    "en": [
-      "noattack"
-    ],
-    "fa": [
-      "پایان اضطراری",
-      "پایان اضطرار",
-      "خروج از حمله"
-    ]
-  },
-  "verifystats": {
-    "en": [
-      "verifystats"
-    ],
-    "fa": [
-      "آمار تایید شده ها",
-      "امار تایید شده ها",
-      "آمار تایید",
-      "امار تایید"
-    ]
-  },
-  "unverify": {
-    "en": [
-      "unverify"
-    ],
-    "fa": [
-      "لغو تایید",
-      "حذف تایید"
-    ]
-  },
-  "newfed": {
-    "en": [
-      "newfed"
-    ],
-    "fa": [
-      "فدراسیون جدید",
-      "ساخت فدراسیون"
-    ]
-  },
-  "renamefed": {
-    "en": [
-      "renamefed"
-    ],
-    "fa": [
-      "تغییر نام فدراسیون"
-    ]
-  },
-  "joinfed": {
-    "en": [
-      "joinfed"
-    ],
-    "fa": [
-      "عضویت فدراسیون",
-      "اتصال فدراسیون"
-    ]
-  },
-  "leavefed": {
-    "en": [
-      "leavefed"
-    ],
-    "fa": [
-      "ترک فدراسیون",
-      "جداسازی فدراسیون"
-    ]
-  },
-  "fedinfo": {
-    "en": [
-      "fedinfo"
-    ],
-    "fa": [
-      "اطلاعات فدراسیون"
-    ]
-  },
-  "fedadmins": {
-    "en": [
-      "fedadmins"
-    ],
-    "fa": [
-      "مدیران فدراسیون",
-      "ادمین های فدراسیون"
-    ]
-  },
-  "addfedadmin": {
-    "en": [
-      "addfedadmin"
-    ],
-    "fa": [
-      "افزودن مدیر فدراسیون",
-      "ارتقا فدراسیون"
-    ]
-  },
-  "removefedadmin": {
-    "en": [
-      "removefedadmin"
-    ],
-    "fa": [
-      "حذف مدیر فدراسیون",
-      "عزل فدراسیون"
-    ]
-  },
-  "fban": {
-    "en": [
-      "fban"
-    ],
-    "fa": [
-      "بن فدراسیون",
-      "اف بن"
-    ]
-  },
-  "unfban": {
-    "en": [
-      "unfban"
-    ],
-    "fa": [
-      "آنبن فدراسیون",
-      "انبن فدراسیون",
-      "رفع بن فدراسیون",
-      "حذف بن فدراسیون"
-    ]
-  },
-  "fedbans": {
-    "en": [
-      "fedbans"
-    ],
-    "fa": [
-      "لیست بن فدراسیون",
-      "لیست اف بن"
-    ]
-  },
-  "schedulepost": {
-    "en": [
-      "schedulepost"
-    ],
-    "fa": [
-      "پست زمان بندی",
-      "زمانبندی پست"
-    ]
-  },
-  "listposts": {
-    "en": [
-      "listposts"
-    ],
-    "fa": [
-      "لیست پست ها"
-    ]
-  },
-  "pausepost": {
-    "en": [
-      "pausepost"
-    ],
-    "fa": [
-      "توقف پست",
-      "استپ پست"
-    ]
-  },
-  "resumepost": {
-    "en": [
-      "resumepost"
-    ],
-    "fa": [
-      "از سرگیری پست",
-      "ادامه پست"
-    ]
-  },
-  "cancelpost": {
-    "en": [
-      "cancelpost"
-    ],
-    "fa": [
-      "لغو پست",
-      "حذف پست زمانبندی"
-    ]
-  },
-  "nightmode": {
-    "en": [
-      "setautolock",
-      "nightmode"
-    ],
-    "fa": [
-      "تنظیم قفل خودکار"
-    ]
-  },
-  "remautolock": {
-    "en": [
-      "remautolock"
-    ],
-    "fa": [
-      "حذف قفل خودکار"
-    ]
-  },
-  "autolockstatus": {
-    "en": [
-      "autolockstatus"
-    ],
-    "fa": [
-      "وضعیت قفل خودکار"
-    ]
-  },
-  "points": {
-    "en": [
-      "points"
-    ],
-    "fa": [
-      "امتیاز",
-      "امتیازات"
-    ]
-  },
-  "leaderboard": {
-    "en": [
-      "leaderboard"
-    ],
-    "fa": [
-      "برترین ها",
-      "جدول امتیازات",
-      "رتبه"
-    ]
-  },
-  "checkin": {
-    "en": [
-      "checkin"
-    ],
-    "fa": [
-      "حضور روزانه",
-      "حضور و غیاب",
-      "ثبت حضور"
-    ]
-  },
-  "addpoints": {
-    "en": [
-      "addpoints"
-    ],
-    "fa": [
-      "افزودن امتیاز",
-      "اعطای امتیاز"
-    ]
-  },
-  "lottery": {
-    "en": [
-      "lottery"
-    ],
-    "fa": [
-      "قرعه کشی"
-    ]
-  },
-  "joinlottery": {
-    "en": [
-      "joinlottery"
-    ],
-    "fa": [
-      "شرکت قرعه کشی",
-      "ورود به قرعه کشی"
-    ]
-  },
-  "endlottery": {
-    "en": [
-      "endlottery"
-    ],
-    "fa": [
-      "پایان قرعه کشی",
-      "قرعه کشی کن"
-    ]
-  },
-  "cancellottery": {
-    "en": [
-      "cancellottery"
-    ],
-    "fa": [
-      "لغو قرعه کشی",
-      "کنسل قرعه کشی"
-    ]
-  },
-  "del": {
-    "en": [
-      "del"
-    ],
-    "fa": [
-      "پاک",
-      "حذف"
-    ]
-  },
-  "purge": {
-    "en": [
-      "purge"
-    ],
-    "fa": [
-      "پاکسازی",
-      "حذف همگانی"
-    ]
-  },
-  "spurge": {
-    "en": [
-      "spurge"
-    ],
-    "fa": [
-      "پاکسازی ساکت",
-      "پاکسازی بی صدا"
-    ]
-  },
-  "lock": {
-    "en": [
-      "lock"
-    ],
-    "fa": [
-      "قفل"
-    ]
-  },
-  "unlock": {
-    "en": [
-      "unlock"
-    ],
-    "fa": [
-      "آزاد",
-      "باز",
-      "باز کردن"
-    ]
-  },
-  "pin": {
-    "en": [
-      "pin"
-    ],
-    "fa": [
-      "پین",
-      "سنجاق"
-    ]
-  },
-  "unpin": {
-    "en": [
-      "unpin"
-    ],
-    "fa": [
-      "حذف پین",
-      "برداشتن سنجاق"
-    ]
-  },
-  "promote": {
-    "en": [
-      "promote"
-    ],
-    "fa": [
-      "ارتقا",
-      "ادمین"
-    ]
-  },
-  "demote": {
-    "en": [
-      "demote"
-    ],
-    "fa": [
-      "تنزل",
-      "عزل"
-    ]
-  },
-  "botadmin": {
-    "en": [
-      "botadmin"
-    ],
-    "fa": [
-      "ادمین بات",
-      "ادمین ربات"
-    ]
-  },
-  "removebotadmin": {
-    "en": [
-      "unbotadmin",
-      "removebotadmin"
-    ],
-    "fa": [
-      "حذف ادمین بات",
-      "حذف ادمین ربات"
-    ]
-  },
-  "admins": {
-    "en": [
-      "admins"
-    ],
-    "fa": [
-      "مدیران",
-      "ادمین ها"
-    ]
-  },
-  "rules": {
-    "en": [
-      "rules"
-    ],
-    "fa": [
-      "قوانین",
-      "مقررات"
-    ]
-  },
-  "setrules": {
-    "en": [
-      "setrules"
-    ],
-    "fa": [
-      "تنظیم قوانین",
-      "ثبت قوانین"
-    ]
-  },
-  "clearrules": {
-    "en": [
-      "clearrules"
-    ],
-    "fa": [
-      "پاک قوانین",
-      "حذف قوانین"
-    ]
-  },
-  "report": {
-    "en": [
-      "report"
-    ],
-    "fa": [
-      "گزارش",
-      "ریپورت"
-    ]
-  },
-  "info": {
-    "en": [
-      "info"
-    ],
-    "fa": [
-      "اطلاعات",
-      "مشخصات"
-    ]
-  },
-  "id": {
-    "en": [
-      "id"
-    ],
-    "fa": [
-      "آیدی",
-      "ایدی",
-      "شناسه"
-    ]
-  },
-  "setup": {
-    "en": [
-      "setup"
-    ],
-    "fa": [
-      "راه اندازی",
-      "نصب"
-    ]
-  },
-  "chatstatus": {
-    "en": [
-      "chatstatus"
-    ],
-    "fa": [
-      "وضعیت گروه",
-      "وضعیت چت"
-    ]
-  },
-  "groupintel": {
-    "en": [
-      "groupintel"
-    ],
-    "fa": [
-      "آمار رفتار",
-      "امار رفتار",
-      "تحلیل گروه"
-    ]
-  },
-  "reloadadmins": {
-    "en": [
-      "reloadadmins"
-    ],
-    "fa": [
-      "بروزرسانی مدیران",
-      "آپدیت ادمین ها",
-      "اپدیت ادمین ها"
-    ]
-  },
-  "help": {
-    "en": [
-      "help"
-    ],
-    "fa": [
-      "راهنما",
-      "کمک"
-    ]
-  },
-  "panel": {
-    "en": [
-      "panel"
-    ],
-    "fa": [
-      "پنل",
-      "تنظیمات"
-    ]
-  },
-  "settitle": {
-    "en": [
-      "settitle"
-    ],
-    "fa": [
-      "لقب",
-      "تنظیم عنوان"
-    ]
-  },
-  "setgrouptitle": {
-    "en": [
-      "setgrouptitle"
-    ],
-    "fa": [
-      "نام گروه"
-    ]
-  },
-  "exempt": {
-    "en": [
-      "exempt",
-      "approve"
-    ],
-    "fa": [
-      "معاف",
-      "تایید شده"
-    ]
-  },
-  "unexempt": {
-    "en": [
-      "unexempt",
-      "unapprove"
-    ],
-    "fa": [
-      "لغو معاف",
-      "حذف معافیت"
-    ]
-  },
-  "addvip": {
-    "en": [
-      "addvip"
-    ],
-    "fa": [
-      "اد ویژه",
-      "تنظیم ویژه"
-    ]
-  },
-  "removevip": {
-    "en": [
-      "removevip"
-    ],
-    "fa": [
-      "حذف ویژه",
-      "لغو ویژه"
-    ]
-  },
-  "save": {
-    "en": [
-      "save"
-    ],
-    "fa": [
-      "ذخیره",
-      "ثبت"
-    ]
-  },
-  "get": {
-    "en": [
-      "get"
-    ],
-    "fa": [
-      "دریافت",
-      "نمایش"
-    ]
-  },
-  "notes": {
-    "en": [
-      "notes"
-    ],
-    "fa": [
-      "نوت ها",
-      "یادداشت ها"
-    ]
-  },
-  "clearnote": {
-    "en": [
-      "clear"
-    ],
-    "fa": [
-      "پاک کن",
-      "حذف نوت"
-    ]
-  },
-  "filter": {
-    "en": [
-      "filter"
-    ],
-    "fa": [
-      "فیلتر"
-    ]
-  },
-  "stop": {
-    "en": [
-      "stop"
-    ],
-    "fa": [
-      "توقف",
-      "حذف فیلتر"
-    ]
-  },
-  "filters": {
-    "en": [
-      "filters"
-    ],
-    "fa": [
-      "فیلترها",
-      "لیست فیلترها"
-    ]
-  },
-  "setforward": {
-    "en": [
-      "setforward"
-    ],
-    "fa": [
-      "فوروارد",
-      "قفل فوروارد"
-    ]
-  },
-  "sethashtag": {
-    "en": [
-      "sethashtag"
-    ],
-    "fa": [
-      "هشتگ"
-    ]
-  },
-  "setinline": {
-    "en": [
-      "setinline"
-    ]
-  },
-  "setautodelete": {
-    "en": [
-      "setautodelete"
-    ],
-    "fa": [
-      "پاک خودکار",
-      "حذف خودکار"
-    ]
-  },
-  "setbotmessagededup": {
-    "en": [
-      "setbotmessagededup"
-    ],
-    "fa": [
-      "فاصله پیام ربات",
-      "ضد تکرار ربات"
-    ]
-  },
-  "setcommandcleanup": {
-    "en": [
-      "setcommandcleanup"
-    ],
-    "fa": [
-      "حذف دستور",
-      "زمان حذف دستور"
-    ]
-  },
-  "setlogchannel": {
-    "en": [
-      "setlogchannel"
-    ],
-    "fa": [
-      "کانال گزارش",
-      "کانال لاگ"
-    ]
-  },
-  "setlanguage": {
-    "en": [
-      "setlanguage"
-    ],
-    "fa": [
-      "تنظیم زبان",
-      "تغییر زبان"
-    ]
-  },
-  "setforcedjoin": {
-    "en": [
-      "setforcedjoin"
-    ],
-    "fa": [
-      "عضویت اجباری",
-      "جوین اجباری"
-    ]
-  },
-  "setcaptchatype": {
-    "en": [
-      "setcaptchatype"
-    ],
-    "fa": [
-      "نوع کپچا",
-      "مدل کپچا"
-    ]
-  },
-  "setemergencypolicy": {
-    "en": [
-      "setemergencypolicy"
-    ],
-    "fa": [
-      "سیاست اضطراری",
-      "قانون حمله"
-    ]
-  },
-  "setmaxtextlength": {
-    "en": [
-      "setmaxtextlength",
-      "setmaxchar"
-    ],
-    "fa": [
-      "حداکثر طول متن",
-      "محدودیت کاراکتر",
-      "حداکثر کاراکتر"
-    ]
-  },
-  "setfloodmax": {
-    "en": [
-      "setfloodmax",
-      "floodcount"
-    ],
-    "fa": [
-      "حداکثر پیام سیل",
-      "سقف اسپم",
-      "تعداد رگبار"
-    ]
-  },
-  "setfloodwindow": {
-    "en": [
-      "setfloodwindow",
-      "floodwindow"
-    ],
-    "fa": [
-      "بازه سیل",
-      "زمان اسپم",
-      "زمان رگبار"
-    ]
-  },
-  "setcaptchamaxattempts": {
-    "en": [
-      "setcaptchamaxattempts"
-    ],
-    "fa": [
-      "حداکثر تلاش کپچا",
-      "تعداد تلاش کپچا"
-    ]
-  },
-  "setemergencyduration": {
-    "en": [
-      "setemergencyduration"
-    ],
-    "fa": [
-      "مدت اضطراری",
-      "زمان حالت اضطراری"
-    ]
-  },
-  "setcaptchakicksecs": {
-    "en": [
-      "setcaptchakicksecs"
-    ],
-    "fa": [
-      "مهلت کپچا",
-      "زمان کپچا"
-    ]
-  },
-  "setforcedaddcount": {
-    "en": [
-      "setforcedaddcount"
-    ],
-    "fa": [
-      "تعداد اد اجباری",
-      "تعداد افزودن اجباری"
-    ]
-  },
-  "setwarnlimit": {
-    "en": [
-      "setwarnlimit"
-    ],
-    "fa": [
-      "تنظیم سقف اخطار",
-      "سقف اخطار"
-    ]
-  },
-  "settempmedia": {
-    "en": [
-      "settempmedia"
-    ],
-    "fa": [
-      "رسانه موقت",
-      "تنظیم رسانه موقت"
-    ]
-  },
-  "setwelcome": {
-    "en": [
-      "setwelcome"
-    ],
-    "fa": [
-      "تنظیم خوشامد",
-      "تنظیم خوشامدگویی"
-    ]
-  },
-  "clearwelcome": {
-    "en": [
-      "clearwelcome"
-    ],
-    "fa": [
-      "پاک خوشامد",
-      "حذف خوشامد"
-    ]
-  },
-  "setgoodbye": {
-    "en": [
-      "setgoodbye"
-    ],
-    "fa": [
-      "تنظیم بدرود",
-      "تنظیم خداحافظی"
-    ]
-  },
-  "cleargoodbye": {
-    "en": [
-      "cleargoodbye"
-    ],
-    "fa": [
-      "پاک بدرود",
-      "حذف خداحافظی"
-    ]
-  },
-  "disable": {
-    "en": [
-      "disable"
-    ],
-    "fa": [
-      "غیرفعال کردن",
-      "غیرفعال",
-      "خاموش"
-    ]
-  },
-  "enable": {
-    "en": [
-      "enable"
-    ],
-    "fa": [
-      "فعال کردن",
-      "فعال",
-      "روشن"
-    ]
-  },
-  "disabled": {
-    "en": [
-      "disabled"
-    ],
-    "fa": [
-      "غیرفعال ها",
-      "لیست غیرفعال"
-    ]
+  "autodelete": {
+    "set": {
+      "en": [
+        "setautodelete"
+      ],
+      "fa": [
+        "پاک خودکار",
+        "حذف خودکار"
+      ],
+      "id": "setautodelete"
+    }
+  },
+  "autolock": {
+    "clear": {
+      "en": [
+        "remautolock"
+      ],
+      "fa": [
+        "حذف قفل خودکار"
+      ],
+      "id": "remautolock"
+    },
+    "get": {
+      "en": [
+        "autolockstatus"
+      ],
+      "fa": [
+        "وضعیت قفل خودکار"
+      ],
+      "id": "autolockstatus"
+    },
+    "set": {
+      "en": [
+        "setautolock",
+        "nightmode"
+      ],
+      "fa": [
+        "تنظیم قفل خودکار"
+      ],
+      "id": "nightmode"
+    }
   },
   "backup": {
-    "en": [
-      "backup"
-    ],
-    "fa": [
-      "پشتیبان",
-      "بکاپ"
-    ]
+    "get": {
+      "en": [
+        "backup"
+      ],
+      "fa": [
+        "پشتیبان",
+        "بکاپ"
+      ],
+      "id": "backup"
+    },
+    "set": {
+      "en": [
+        "restore"
+      ],
+      "fa": [
+        "بازیابی",
+        "ریستور"
+      ],
+      "id": "restore"
+    }
   },
-  "restore": {
-    "en": [
-      "restore"
-    ],
-    "fa": [
-      "بازیابی",
-      "ریستور"
-    ]
-  },
-  "setcommandword": {
-    "en": [
-      "setcommandword"
-    ],
-    "fa": [
-      "کلمه دستور",
-      "پیشوند"
-    ]
-  },
-  "price": {
-    "en": [
-      "price"
-    ],
-    "fa": [
-      "قیمت",
-      "ارز"
-    ]
-  },
-  "weather": {
-    "en": [
-      "weather"
-    ],
-    "fa": [
-      "هوا",
-      "آب و هوا",
-      "اب و هوا"
-    ]
-  },
-  "rate": {
-    "en": [
-      "rate"
-    ],
-    "fa": [
-      "نرخ",
-      "قیمت دلار"
-    ]
-  },
-  "gold": {
-    "en": [
-      "gold"
-    ],
-    "fa": [
-      "طلا",
-      "سکه"
-    ]
-  },
-  "superpanel": {
-    "en": [
-      "superpanel"
-    ],
-    "fa": [
-      "پنل ارشد",
-      "ادمین کل",
-      "سوپرپنل"
-    ]
-  },
-  "addsuperadmin": {
-    "en": [
-      "addsuperadmin"
-    ],
-    "fa": [
-      "افزودن ادمین اصلی",
-      "افزودن ادمین کل"
-    ]
-  },
-  "removesuperadmin": {
-    "en": [
-      "removesuperadmin"
-    ],
-    "fa": [
-      "حذف ادمین اصلی",
-      "عزل ادمین کل"
-    ]
-  },
-  "globalban": {
-    "en": [
-      "globalban"
-    ],
-    "fa": [
-      "بن سراسری",
-      "جی بن"
-    ]
-  },
-  "globalunban": {
-    "en": [
-      "globalunban"
-    ],
-    "fa": [
-      "رفع بن سراسری",
-      "حذف بن سراسری",
-      "آن جی بن",
-      "ان جی بن"
-    ]
-  },
-  "globalmute": {
-    "en": [
-      "globalmute"
-    ],
-    "fa": [
-      "میوت سراسری",
-      "جی میوت"
-    ]
-  },
-  "globalunmute": {
-    "en": [
-      "globalunmute"
-    ],
-    "fa": [
-      "رفع میوت سراسری",
-      "حذف میوت سراسری",
-      "آن جی میوت",
-      "ان جی میوت"
-    ]
-  },
-  "globalexempt": {
-    "en": [
-      "globalexempt"
-    ],
-    "fa": [
-      "معافیت سراسری",
-      "معاف کل"
-    ]
-  },
-  "globaltitle": {
-    "en": [
-      "globaltitle"
-    ],
-    "fa": [
-      "لقب سراسری",
-      "عنوان کل"
-    ]
-  },
-  "finduser": {
-    "en": [
-      "finduser"
-    ],
-    "fa": [
-      "جستجوی کاربر",
-      "پیدا کردن کاربر"
-    ]
-  },
-  "ping": {
-    "en": [
-      "ping"
-    ],
-    "fa": [
-      "پینگ",
-      "تست سرعت"
-    ]
-  },
-  "start": {
-    "en": [
-      "start"
-    ],
-    "fa": [
-      "شروع",
-      "استارت"
-    ]
-  },
-  "warnsettings": {
-    "en": [
-      "warnsettings",
-      "setwarn"
-    ],
-    "fa": [
-      "تنظیم اخطار",
-      "تنظیم اخطارها"
-    ]
+  "ban": {
+    "clear": {
+      "en": [
+        "unban"
+      ],
+      "fa": [
+        "رفع بن",
+        "حذف بن",
+        "انبن"
+      ],
+      "id": "unban"
+    },
+    "list": {
+      "en": [
+        "banlist"
+      ],
+      "fa": [
+        "لیست بن",
+        "مسدودین"
+      ],
+      "id": "banlist"
+    },
+    "set": {
+      "en": [
+        "ban"
+      ],
+      "fa": [
+        "بن",
+        "مسدود"
+      ],
+      "id": "ban"
+    }
   },
   "bot": {
-    "en": [
-      "bot",
-      "botinfo"
-    ],
-    "fa": [
-      "ربات",
-      "بات"
-    ]
+    "get": {
+      "en": [
+        "bot",
+        "botinfo"
+      ],
+      "fa": [
+        "ربات",
+        "بات"
+      ],
+      "id": "bot"
+    },
+    "getstatus": {
+      "en": [
+        "botstatus",
+        "status"
+      ],
+      "fa": [
+        "وضعیت ربات",
+        "وضعیت"
+      ],
+      "id": "botstatus"
+    }
+  },
+  "botadmin": {
+    "add": {
+      "en": [
+        "botadmin"
+      ],
+      "fa": [
+        "ادمین بات",
+        "ادمین ربات"
+      ],
+      "id": "botadmin"
+    },
+    "remove": {
+      "en": [
+        "unbotadmin",
+        "removebotadmin"
+      ],
+      "fa": [
+        "حذف ادمین بات",
+        "حذف ادمین ربات"
+      ],
+      "id": "removebotadmin"
+    }
+  },
+  "botmessagededup": {
+    "set": {
+      "en": [
+        "setbotmessagededup"
+      ],
+      "fa": [
+        "فاصله پیام ربات",
+        "ضد تکرار ربات"
+      ],
+      "id": "setbotmessagededup"
+    }
+  },
+  "captchakicksecs": {
+    "set": {
+      "en": [
+        "setcaptchakicksecs"
+      ],
+      "fa": [
+        "مهلت کپچا",
+        "زمان کپچا"
+      ],
+      "id": "setcaptchakicksecs"
+    }
+  },
+  "captchamaxattempts": {
+    "set": {
+      "en": [
+        "setcaptchamaxattempts"
+      ],
+      "fa": [
+        "حداکثر تلاش کپچا",
+        "تعداد تلاش کپچا"
+      ],
+      "id": "setcaptchamaxattempts"
+    }
+  },
+  "captchatype": {
+    "set": {
+      "en": [
+        "setcaptchatype"
+      ],
+      "fa": [
+        "نوع کپچا",
+        "مدل کپچا"
+      ],
+      "id": "setcaptchatype"
+    }
+  },
+  "commandcleanup": {
+    "set": {
+      "en": [
+        "setcommandcleanup"
+      ],
+      "fa": [
+        "حذف دستور",
+        "زمان حذف دستور"
+      ],
+      "id": "setcommandcleanup"
+    }
+  },
+  "commandtoggle": {
+    "clear": {
+      "en": [
+        "enable"
+      ],
+      "fa": [
+        "فعال کردن",
+        "فعال",
+        "روشن"
+      ],
+      "id": "enable"
+    },
+    "list": {
+      "en": [
+        "disabled"
+      ],
+      "fa": [
+        "غیرفعال ها",
+        "لیست غیرفعال"
+      ],
+      "id": "disabled"
+    },
+    "set": {
+      "en": [
+        "disable"
+      ],
+      "fa": [
+        "غیرفعال کردن",
+        "غیرفعال",
+        "خاموش"
+      ],
+      "id": "disable"
+    }
+  },
+  "commandword": {
+    "set": {
+      "en": [
+        "setcommandword"
+      ],
+      "fa": [
+        "کلمه دستور",
+        "پیشوند"
+      ],
+      "id": "setcommandword"
+    }
   },
   "echo": {
-    "en": [
-      "echo",
-      "say"
-    ],
-    "fa": [
-      "اکو",
-      "بگو"
-    ]
+    "do": {
+      "en": [
+        "echo",
+        "say"
+      ],
+      "fa": [
+        "اکو",
+        "بگو"
+      ],
+      "id": "echo"
+    }
   },
-  "botstatus": {
-    "en": [
-      "botstatus",
-      "status"
-    ],
-    "fa": [
-      "وضعیت ربات",
-      "وضعیت"
-    ]
+  "emergency": {
+    "clear": {
+      "en": [
+        "noattack"
+      ],
+      "fa": [
+        "پایان اضطراری",
+        "پایان اضطرار",
+        "خروج از حمله"
+      ],
+      "id": "noattack"
+    },
+    "set": {
+      "en": [
+        "underattack"
+      ],
+      "fa": [
+        "حالت اضطراری",
+        "حالت اضطرار",
+        "حمله"
+      ],
+      "id": "underattack"
+    },
+    "setduration": {
+      "en": [
+        "setemergencyduration"
+      ],
+      "fa": [
+        "مدت اضطراری",
+        "زمان حالت اضطراری"
+      ],
+      "id": "setemergencyduration"
+    },
+    "setpolicy": {
+      "en": [
+        "setemergencypolicy"
+      ],
+      "fa": [
+        "سیاست اضطراری",
+        "قانون حمله"
+      ],
+      "id": "setemergencypolicy"
+    }
+  },
+  "exempt": {
+    "add": {
+      "en": [
+        "exempt",
+        "approve"
+      ],
+      "fa": [
+        "معاف",
+        "تایید شده"
+      ],
+      "id": "exempt"
+    },
+    "remove": {
+      "en": [
+        "unexempt",
+        "unapprove"
+      ],
+      "fa": [
+        "لغو معاف",
+        "حذف معافیت"
+      ],
+      "id": "unexempt"
+    }
+  },
+  "federation": {
+    "addadmin": {
+      "en": [
+        "addfedadmin"
+      ],
+      "fa": [
+        "افزودن مدیر فدراسیون",
+        "ارتقا فدراسیون"
+      ],
+      "id": "addfedadmin"
+    },
+    "admins": {
+      "en": [
+        "fedadmins"
+      ],
+      "fa": [
+        "مدیران فدراسیون",
+        "ادمین های فدراسیون"
+      ],
+      "id": "fedadmins"
+    },
+    "ban": {
+      "en": [
+        "fban"
+      ],
+      "fa": [
+        "بن فدراسیون",
+        "اف بن"
+      ],
+      "id": "fban"
+    },
+    "banlist": {
+      "en": [
+        "fedbans"
+      ],
+      "fa": [
+        "لیست بن فدراسیون",
+        "لیست اف بن"
+      ],
+      "id": "fedbans"
+    },
+    "create": {
+      "en": [
+        "newfed"
+      ],
+      "fa": [
+        "فدراسیون جدید",
+        "ساخت فدراسیون"
+      ],
+      "id": "newfed"
+    },
+    "info": {
+      "en": [
+        "fedinfo"
+      ],
+      "fa": [
+        "اطلاعات فدراسیون"
+      ],
+      "id": "fedinfo"
+    },
+    "join": {
+      "en": [
+        "joinfed"
+      ],
+      "fa": [
+        "عضویت فدراسیون",
+        "اتصال فدراسیون"
+      ],
+      "id": "joinfed"
+    },
+    "leave": {
+      "en": [
+        "leavefed"
+      ],
+      "fa": [
+        "ترک فدراسیون",
+        "جداسازی فدراسیون"
+      ],
+      "id": "leavefed"
+    },
+    "removeadmin": {
+      "en": [
+        "removefedadmin"
+      ],
+      "fa": [
+        "حذف مدیر فدراسیون",
+        "عزل فدراسیون"
+      ],
+      "id": "removefedadmin"
+    },
+    "rename": {
+      "en": [
+        "renamefed"
+      ],
+      "fa": [
+        "تغییر نام فدراسیون"
+      ],
+      "id": "renamefed"
+    },
+    "unban": {
+      "en": [
+        "unfban"
+      ],
+      "fa": [
+        "آنبن فدراسیون",
+        "انبن فدراسیون",
+        "رفع بن فدراسیون",
+        "حذف بن فدراسیون"
+      ],
+      "id": "unfban"
+    }
+  },
+  "filter": {
+    "add": {
+      "en": [
+        "filter"
+      ],
+      "fa": [
+        "فیلتر"
+      ],
+      "id": "filter"
+    },
+    "clear": {
+      "en": [
+        "clearfilters"
+      ],
+      "fa": [
+        "پاکسازی فیلترها",
+        "پاکسازی فیلتری ها"
+      ],
+      "id": "clearfilters"
+    },
+    "list": {
+      "en": [
+        "filters"
+      ],
+      "fa": [
+        "فیلترها",
+        "لیست فیلترها"
+      ],
+      "id": "filters"
+    },
+    "remove": {
+      "en": [
+        "stop"
+      ],
+      "fa": [
+        "توقف",
+        "حذف فیلتر"
+      ],
+      "id": "stop"
+    }
+  },
+  "find": {
+    "group": {
+      "en": [
+        "findgroup"
+      ],
+      "fa": [
+        "جستجوی گروه",
+        "پیدا کردن گروه"
+      ],
+      "id": "findgroup"
+    },
+    "user": {
+      "en": [
+        "finduser"
+      ],
+      "fa": [
+        "جستجوی کاربر",
+        "پیدا کردن کاربر"
+      ],
+      "id": "finduser"
+    }
+  },
+  "floodmax": {
+    "set": {
+      "en": [
+        "setfloodmax",
+        "floodcount"
+      ],
+      "fa": [
+        "حداکثر پیام سیل",
+        "سقف اسپم",
+        "تعداد رگبار"
+      ],
+      "id": "setfloodmax"
+    }
+  },
+  "floodwindow": {
+    "set": {
+      "en": [
+        "setfloodwindow",
+        "floodwindow"
+      ],
+      "fa": [
+        "بازه سیل",
+        "زمان اسپم",
+        "زمان رگبار"
+      ],
+      "id": "setfloodwindow"
+    }
+  },
+  "forcedaddcount": {
+    "set": {
+      "en": [
+        "setforcedaddcount"
+      ],
+      "fa": [
+        "تعداد اد اجباری",
+        "تعداد افزودن اجباری"
+      ],
+      "id": "setforcedaddcount"
+    }
+  },
+  "forcedjoin": {
+    "set": {
+      "en": [
+        "setforcedjoin"
+      ],
+      "fa": [
+        "عضویت اجباری",
+        "جوین اجباری"
+      ],
+      "id": "setforcedjoin"
+    }
+  },
+  "forwardlock": {
+    "set": {
+      "en": [
+        "setforward"
+      ],
+      "id": "setforward"
+    }
+  },
+  "global": {
+    "ban": {
+      "en": [
+        "globalban"
+      ],
+      "fa": [
+        "بن سراسری",
+        "جی بن"
+      ],
+      "id": "globalban"
+    },
+    "broadcast": {
+      "en": [
+        "globalbroadcast"
+      ],
+      "fa": [
+        "پیام سراسری",
+        "پیام همگانی"
+      ],
+      "id": "globalbroadcast"
+    },
+    "exempt": {
+      "en": [
+        "globalexempt"
+      ],
+      "fa": [
+        "معافیت سراسری",
+        "معاف کل"
+      ],
+      "id": "globalexempt"
+    },
+    "mute": {
+      "en": [
+        "globalmute"
+      ],
+      "fa": [
+        "میوت سراسری",
+        "جی میوت"
+      ],
+      "id": "globalmute"
+    },
+    "pause": {
+      "en": [
+        "globalpause"
+      ],
+      "fa": [
+        "توقف سراسری",
+        "توقف خودکار"
+      ],
+      "id": "globalpause"
+    },
+    "resume": {
+      "en": [
+        "globalresume"
+      ],
+      "fa": [
+        "ازسرگیری سراسری",
+        "ازسرگیری خودکار"
+      ],
+      "id": "globalresume"
+    },
+    "unban": {
+      "en": [
+        "globalunban"
+      ],
+      "fa": [
+        "رفع بن سراسری",
+        "حذف بن سراسری",
+        "آن جی بن",
+        "ان جی بن"
+      ],
+      "id": "globalunban"
+    },
+    "unexempt": {
+      "en": [
+        "globalunexempt"
+      ],
+      "fa": [
+        "لغو معافیت سراسری",
+        "لغو معاف کل"
+      ],
+      "id": "globalunexempt"
+    },
+    "unmute": {
+      "en": [
+        "globalunmute"
+      ],
+      "fa": [
+        "رفع میوت سراسری",
+        "حذف میوت سراسری",
+        "آن جی میوت",
+        "ان جی میوت"
+      ],
+      "id": "globalunmute"
+    }
+  },
+  "globaltitle": {
+    "set": {
+      "en": [
+        "globaltitle"
+      ],
+      "fa": [
+        "لقب سراسری",
+        "عنوان کل"
+      ],
+      "id": "globaltitle"
+    }
+  },
+  "goodbye": {
+    "clear": {
+      "en": [
+        "cleargoodbye"
+      ],
+      "fa": [
+        "پاک بدرود",
+        "حذف خداحافظی"
+      ],
+      "id": "cleargoodbye"
+    },
+    "set": {
+      "en": [
+        "setgoodbye"
+      ],
+      "fa": [
+        "تنظیم بدرود",
+        "تنظیم خداحافظی"
+      ],
+      "id": "setgoodbye"
+    }
+  },
+  "grouptitle": {
+    "set": {
+      "en": [
+        "setgrouptitle"
+      ],
+      "fa": [
+        "نام گروه"
+      ],
+      "id": "setgrouptitle"
+    }
+  },
+  "hashtaglock": {
+    "set": {
+      "en": [
+        "sethashtag"
+      ],
+      "fa": [
+        "هشتگ"
+      ],
+      "id": "sethashtag"
+    }
+  },
+  "help": {
+    "get": {
+      "en": [
+        "help"
+      ],
+      "fa": [
+        "راهنما",
+        "کمک"
+      ],
+      "id": "help"
+    }
+  },
+  "inlinelock": {
+    "set": {
+      "en": [
+        "setinline"
+      ],
+      "id": "setinline"
+    }
+  },
+  "invitelink": {
+    "add": {
+      "en": [
+        "newlink"
+      ],
+      "fa": [
+        "لینک جدید",
+        "ساخت لینک"
+      ],
+      "id": "newlink"
+    },
+    "list": {
+      "en": [
+        "invitelinks"
+      ],
+      "fa": [
+        "لینک ها",
+        "لینک های دعوت"
+      ],
+      "id": "invitelinks"
+    },
+    "remove": {
+      "en": [
+        "revokelink"
+      ],
+      "fa": [
+        "ابطال لینک",
+        "حذف لینک"
+      ],
+      "id": "revokelink"
+    },
+    "stats": {
+      "en": [
+        "linkstats"
+      ],
+      "fa": [
+        "آمار لینک",
+        "امار لینک"
+      ],
+      "id": "linkstats"
+    }
+  },
+  "kick": {
+    "do": {
+      "en": [
+        "kick"
+      ],
+      "fa": [
+        "اخراج",
+        "کیک"
+      ],
+      "id": "kick"
+    }
+  },
+  "language": {
+    "set": {
+      "en": [
+        "setlanguage"
+      ],
+      "fa": [
+        "تنظیم زبان",
+        "تغییر زبان"
+      ],
+      "id": "setlanguage"
+    }
+  },
+  "linklock": {
+    "add": {
+      "en": [
+        "allowlink"
+      ],
+      "fa": [
+        "لینک مجاز"
+      ],
+      "id": "allowlink"
+    },
+    "remove": {
+      "en": [
+        "unallowlink"
+      ],
+      "fa": [
+        "لغو لینک مجاز"
+      ],
+      "id": "unallowlink"
+    }
+  },
+  "lock": {
+    "do": {
+      "en": [
+        "lock"
+      ],
+      "fa": [
+        "قفل"
+      ],
+      "id": "lock"
+    },
+    "undo": {
+      "en": [
+        "unlock"
+      ],
+      "fa": [
+        "آزاد",
+        "باز",
+        "باز کردن"
+      ],
+      "id": "unlock"
+    }
+  },
+  "logchannel": {
+    "set": {
+      "en": [
+        "setlogchannel"
+      ],
+      "fa": [
+        "کانال گزارش",
+        "کانال لاگ"
+      ],
+      "id": "setlogchannel"
+    }
+  },
+  "lookup": {
+    "chatstatus": {
+      "en": [
+        "chatstatus"
+      ],
+      "fa": [
+        "وضعیت گروه",
+        "وضعیت چت"
+      ],
+      "id": "chatstatus"
+    },
+    "groupintel": {
+      "en": [
+        "groupintel"
+      ],
+      "fa": [
+        "آمار رفتار",
+        "امار رفتار",
+        "تحلیل گروه"
+      ],
+      "id": "groupintel"
+    },
+    "id": {
+      "en": [
+        "id"
+      ],
+      "fa": [
+        "آیدی",
+        "ایدی",
+        "شناسه"
+      ],
+      "id": "id"
+    },
+    "info": {
+      "en": [
+        "info"
+      ],
+      "fa": [
+        "اطلاعات",
+        "مشخصات"
+      ],
+      "id": "info"
+    }
+  },
+  "lottery": {
+    "cancel": {
+      "en": [
+        "cancellottery"
+      ],
+      "fa": [
+        "لغو قرعه کشی",
+        "کنسل قرعه کشی"
+      ],
+      "id": "cancellottery"
+    },
+    "create": {
+      "en": [
+        "lottery"
+      ],
+      "fa": [
+        "قرعه کشی"
+      ],
+      "id": "lottery"
+    },
+    "end": {
+      "en": [
+        "endlottery"
+      ],
+      "fa": [
+        "پایان قرعه کشی",
+        "قرعه کشی کن"
+      ],
+      "id": "endlottery"
+    },
+    "join": {
+      "en": [
+        "joinlottery"
+      ],
+      "fa": [
+        "شرکت قرعه کشی",
+        "ورود به قرعه کشی"
+      ],
+      "id": "joinlottery"
+    }
+  },
+  "maxtextlength": {
+    "set": {
+      "en": [
+        "setmaxtextlength",
+        "setmaxchar"
+      ],
+      "fa": [
+        "حداکثر طول متن",
+        "محدودیت کاراکتر",
+        "حداکثر کاراکتر"
+      ],
+      "id": "setmaxtextlength"
+    }
+  },
+  "mentionlock": {
+    "add": {
+      "en": [
+        "allowmention"
+      ],
+      "fa": [
+        "منشن مجاز"
+      ],
+      "id": "allowmention"
+    },
+    "remove": {
+      "en": [
+        "unallowmention"
+      ],
+      "fa": [
+        "لغو منشن مجاز"
+      ],
+      "id": "unallowmention"
+    }
+  },
+  "message": {
+    "delete": {
+      "en": [
+        "del"
+      ],
+      "fa": [
+        "پاک",
+        "حذف"
+      ],
+      "id": "del"
+    },
+    "purge": {
+      "en": [
+        "purge"
+      ],
+      "fa": [
+        "پاکسازی",
+        "حذف همگانی"
+      ],
+      "id": "purge"
+    },
+    "spurge": {
+      "en": [
+        "spurge"
+      ],
+      "fa": [
+        "پاکسازی ساکت",
+        "پاکسازی بی صدا"
+      ],
+      "id": "spurge"
+    }
+  },
+  "mute": {
+    "clear": {
+      "en": [
+        "unmute"
+      ],
+      "fa": [
+        "رفع سکوت",
+        "حذف سکوت",
+        "ان میوت"
+      ],
+      "id": "unmute"
+    },
+    "list": {
+      "en": [
+        "mutelist"
+      ],
+      "fa": [
+        "لیست سکوت",
+        "میوتین"
+      ],
+      "id": "mutelist"
+    },
+    "set": {
+      "en": [
+        "mute"
+      ],
+      "fa": [
+        "سکوت",
+        "میوت",
+        "بی صدا"
+      ],
+      "id": "mute"
+    }
+  },
+  "note": {
+    "add": {
+      "en": [
+        "save"
+      ],
+      "fa": [
+        "ذخیره",
+        "ثبت"
+      ],
+      "id": "save"
+    },
+    "get": {
+      "en": [
+        "get"
+      ],
+      "fa": [
+        "دریافت",
+        "نمایش"
+      ],
+      "id": "get"
+    },
+    "list": {
+      "en": [
+        "notes"
+      ],
+      "fa": [
+        "نوت ها",
+        "یادداشت ها"
+      ],
+      "id": "notes"
+    },
+    "remove": {
+      "en": [
+        "clear"
+      ],
+      "fa": [
+        "پاک کن",
+        "حذف نوت"
+      ],
+      "id": "clearnote"
+    }
+  },
+  "panel": {
+    "get": {
+      "en": [
+        "panel"
+      ],
+      "fa": [
+        "پنل",
+        "تنظیمات"
+      ],
+      "id": "panel"
+    }
+  },
+  "pin": {
+    "do": {
+      "en": [
+        "pin"
+      ],
+      "fa": [
+        "پین",
+        "سنجاق"
+      ],
+      "id": "pin"
+    },
+    "undo": {
+      "en": [
+        "unpin"
+      ],
+      "fa": [
+        "حذف پین",
+        "برداشتن سنجاق"
+      ],
+      "id": "unpin"
+    }
+  },
+  "ping": {
+    "do": {
+      "en": [
+        "ping"
+      ],
+      "fa": [
+        "پینگ",
+        "تست سرعت"
+      ],
+      "id": "ping"
+    }
+  },
+  "points": {
+    "add": {
+      "en": [
+        "addpoints"
+      ],
+      "fa": [
+        "افزودن امتیاز",
+        "اعطای امتیاز"
+      ],
+      "id": "addpoints"
+    },
+    "checkin": {
+      "en": [
+        "checkin"
+      ],
+      "fa": [
+        "حضور روزانه",
+        "حضور و غیاب",
+        "ثبت حضور"
+      ],
+      "id": "checkin"
+    },
+    "get": {
+      "en": [
+        "points"
+      ],
+      "fa": [
+        "امتیاز",
+        "امتیازات"
+      ],
+      "id": "points"
+    },
+    "list": {
+      "en": [
+        "leaderboard"
+      ],
+      "fa": [
+        "برترین ها",
+        "جدول امتیازات",
+        "رتبه"
+      ],
+      "id": "leaderboard"
+    }
+  },
+  "report": {
+    "do": {
+      "en": [
+        "report"
+      ],
+      "fa": [
+        "گزارش",
+        "ریپورت"
+      ],
+      "id": "report"
+    }
+  },
+  "rules": {
+    "clear": {
+      "en": [
+        "clearrules"
+      ],
+      "fa": [
+        "پاک قوانین",
+        "حذف قوانین"
+      ],
+      "id": "clearrules"
+    },
+    "get": {
+      "en": [
+        "rules"
+      ],
+      "fa": [
+        "قوانین",
+        "مقررات"
+      ],
+      "id": "rules"
+    },
+    "set": {
+      "en": [
+        "setrules"
+      ],
+      "fa": [
+        "تنظیم قوانین",
+        "ثبت قوانین"
+      ],
+      "id": "setrules"
+    }
+  },
+  "scheduledpost": {
+    "add": {
+      "en": [
+        "schedulepost"
+      ],
+      "fa": [
+        "پست زمان بندی",
+        "زمانبندی پست"
+      ],
+      "id": "schedulepost"
+    },
+    "cancel": {
+      "en": [
+        "cancelpost"
+      ],
+      "fa": [
+        "لغو پست",
+        "حذف پست زمانبندی"
+      ],
+      "id": "cancelpost"
+    },
+    "list": {
+      "en": [
+        "listposts"
+      ],
+      "fa": [
+        "لیست پست ها"
+      ],
+      "id": "listposts"
+    },
+    "pause": {
+      "en": [
+        "pausepost"
+      ],
+      "fa": [
+        "توقف پست",
+        "استپ پست"
+      ],
+      "id": "pausepost"
+    },
+    "resume": {
+      "en": [
+        "resumepost"
+      ],
+      "fa": [
+        "از سرگیری پست",
+        "ادامه پست"
+      ],
+      "id": "resumepost"
+    }
+  },
+  "setup": {
+    "do": {
+      "en": [
+        "setup"
+      ],
+      "fa": [
+        "راه اندازی",
+        "نصب"
+      ],
+      "id": "setup"
+    },
+    "chat": {
+      "en": [
+        "setup chat group",
+        "setup chat"
+      ],
+      "fa": [
+        "نصب گروه چت"
+      ],
+      "id": "setup_chat"
+    },
+    "programming": {
+      "en": [
+        "setup programming group",
+        "setup coding group"
+      ],
+      "fa": [
+        "نصب گروه برنامه نویسی",
+        "نصب گروه برنامه‌نویسی"
+      ],
+      "id": "setup_programming"
+    },
+    "ai": {
+      "en": [
+        "setup ai group"
+      ],
+      "fa": [
+        "نصب گروه هوش مصنوعی"
+      ],
+      "id": "setup_ai"
+    },
+    "education": {
+      "en": [
+        "setup education group",
+        "setup course group"
+      ],
+      "fa": [
+        "نصب گروه آموزشی",
+        "نصب گروه آموزش"
+      ],
+      "id": "setup_education"
+    },
+    "gaming": {
+      "en": [
+        "setup gaming group"
+      ],
+      "fa": [
+        "نصب گروه گیمینگ",
+        "نصب گروه بازی"
+      ],
+      "id": "setup_gaming"
+    }
+  },
+  "start": {
+    "do": {
+      "en": [
+        "start"
+      ],
+      "fa": [
+        "شروع",
+        "استارت"
+      ],
+      "id": "start"
+    }
+  },
+  "superadmin": {
+    "add": {
+      "en": [
+        "addsuperadmin"
+      ],
+      "fa": [
+        "افزودن ادمین اصلی",
+        "افزودن ادمین کل"
+      ],
+      "id": "addsuperadmin"
+    },
+    "get": {
+      "en": [
+        "superpanel"
+      ],
+      "fa": [
+        "پنل ارشد",
+        "ادمین کل",
+        "سوپرپنل"
+      ],
+      "id": "superpanel"
+    },
+    "remove": {
+      "en": [
+        "removesuperadmin"
+      ],
+      "fa": [
+        "حذف ادمین اصلی",
+        "عزل ادمین کل"
+      ],
+      "id": "removesuperadmin"
+    }
+  },
+  "telegramadmin": {
+    "add": {
+      "en": [
+        "promote"
+      ],
+      "fa": [
+        "ارتقا",
+        "ادمین"
+      ],
+      "id": "promote"
+    },
+    "list": {
+      "en": [
+        "admins"
+      ],
+      "fa": [
+        "مدیران",
+        "ادمین ها"
+      ],
+      "id": "admins"
+    },
+    "remove": {
+      "en": [
+        "demote"
+      ],
+      "fa": [
+        "تنزل",
+        "عزل"
+      ],
+      "id": "demote"
+    },
+    "resync": {
+      "en": [
+        "reloadadmins"
+      ],
+      "fa": [
+        "بروزرسانی مدیران",
+        "آپدیت ادمین ها",
+        "اپدیت ادمین ها"
+      ],
+      "id": "reloadadmins"
+    }
+  },
+  "tempmedia": {
+    "set": {
+      "en": [
+        "settempmedia"
+      ],
+      "fa": [
+        "رسانه موقت",
+        "تنظیم رسانه موقت"
+      ],
+      "id": "settempmedia"
+    }
+  },
+  "titleuser": {
+    "clear": {
+      "en": [
+        "cleartitle"
+      ],
+      "fa": [
+        "حذف لقب",
+        "پاک کردن لقب"
+      ],
+      "id": "cleartitle"
+    },
+    "set": {
+      "en": [
+        "settitle"
+      ],
+      "fa": [
+        "لقب",
+        "تنظیم عنوان",
+        "تنظیم لقب"
+      ],
+      "id": "settitle"
+    }
+  },
+  "utility": {
+    "gold": {
+      "en": [
+        "gold"
+      ],
+      "fa": [
+        "طلا",
+        "سکه"
+      ],
+      "id": "gold"
+    },
+    "price": {
+      "en": [
+        "price"
+      ],
+      "fa": [
+        "قیمت",
+        "ارز"
+      ],
+      "id": "price"
+    },
+    "rate": {
+      "en": [
+        "rate"
+      ],
+      "fa": [
+        "نرخ",
+        "قیمت دلار"
+      ],
+      "id": "rate"
+    },
+    "weather": {
+      "en": [
+        "weather"
+      ],
+      "fa": [
+        "هوا",
+        "آب و هوا",
+        "اب و هوا"
+      ],
+      "id": "weather"
+    }
+  },
+  "verify": {
+    "clear": {
+      "en": [
+        "unverify"
+      ],
+      "fa": [
+        "لغو تایید",
+        "حذف تایید"
+      ],
+      "id": "unverify"
+    },
+    "stats": {
+      "en": [
+        "verifystats"
+      ],
+      "fa": [
+        "آمار تایید شده ها",
+        "امار تایید شده ها",
+        "آمار تایید",
+        "امار تایید"
+      ],
+      "id": "verifystats"
+    }
+  },
+  "violation": {
+    "ignore": {
+      "en": [
+        "ignoreviolation"
+      ],
+      "fa": [
+        "رد تخلف",
+        "نادیده گرفتن تخلف"
+      ],
+      "id": "ignoreviolation"
+    },
+    "list": {
+      "en": [
+        "violations"
+      ],
+      "fa": [
+        "تخلفات",
+        "گزارش تخلف"
+      ],
+      "id": "violations"
+    },
+    "resolve": {
+      "en": [
+        "resolveviolation"
+      ],
+      "fa": [
+        "تایید تخلف",
+        "حل تخلف"
+      ],
+      "id": "resolveviolation"
+    }
+  },
+  "vip": {
+    "add": {
+      "en": [
+        "addvip"
+      ],
+      "fa": [
+        "اد ویژه",
+        "تنظیم ویژه"
+      ],
+      "id": "addvip"
+    },
+    "clear": {
+      "en": [
+        "clearvips"
+      ],
+      "fa": [
+        "پاکسازی ویژه ها",
+        "حذف همه ویژه ها"
+      ],
+      "id": "clearvips"
+    },
+    "remove": {
+      "en": [
+        "removevip"
+      ],
+      "fa": [
+        "حذف ویژه",
+        "لغو ویژه"
+      ],
+      "id": "removevip"
+    }
+  },
+  "warn": {
+    "add": {
+      "en": [
+        "warn"
+      ],
+      "fa": [
+        "اخطار",
+        "وارن"
+      ],
+      "id": "warn"
+    },
+    "clear": {
+      "en": [
+        "clearwarns"
+      ],
+      "fa": [
+        "پاک کردن اخطارها",
+        "حذف اخطارها",
+        "پاک اخطار"
+      ],
+      "id": "clearwarns"
+    },
+    "list": {
+      "en": [
+        "warns"
+      ],
+      "fa": [
+        "اخطارها",
+        "لیست اخطار"
+      ],
+      "id": "warns"
+    },
+    "remove": {
+      "en": [
+        "unwarn"
+      ],
+      "fa": [
+        "رفع اخطار",
+        "حذف اخطار"
+      ],
+      "id": "unwarn"
+    },
+    "setconfig": {
+      "en": [
+        "warnsettings",
+        "setwarn"
+      ],
+      "fa": [
+        "تنظیم اخطار",
+        "تنظیم اخطارها"
+      ],
+      "id": "warnsettings"
+    },
+    "setlimit": {
+      "en": [
+        "setwarnlimit"
+      ],
+      "fa": [
+        "تنظیم سقف اخطار",
+        "سقف اخطار"
+      ],
+      "id": "setwarnlimit"
+    }
+  },
+  "welcome": {
+    "clear": {
+      "en": [
+        "clearwelcome"
+      ],
+      "fa": [
+        "پاک خوشامد",
+        "حذف خوشامد"
+      ],
+      "id": "clearwelcome"
+    },
+    "set": {
+      "en": [
+        "setwelcome"
+      ],
+      "fa": [
+        "تنظیم خوشامد",
+        "تنظیم خوشامدگویی"
+      ],
+      "id": "setwelcome"
+    }
   }
 }

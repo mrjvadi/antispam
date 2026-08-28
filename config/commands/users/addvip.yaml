@@ -1,0 +1,64 @@
+# See exempt.yaml's own doc comment for shared conventions and the full
+# design rationale (execution.kind: list_membership,
+# shared/commandengine/executor/listmembership.go's ExecuteListMembership).
+# addvip/removevip (اعضای ویژه, plan 089 Phase 2, DigiAnti's own concept):
+# a deliberately SEPARATE immunity list from Exempt (see
+# groupsettings.VIPEntry's own doc comment for why), not an alias of it —
+# hence its own "vip" list_membership.list value rather than reusing
+# "exemptions".
+#
+# Deliberately declares NO `arguments:` list, same reasoning as
+# exempt.yaml: the real handleVIPCommand computes its own reason/duration
+# from event.Args directly (including its own "trailing text that parses
+# as a duration is a duration, not free-text" convention — see vips.go's
+# own doc comment), so this file's executor passes event through untouched.
+id: users.addvip
+legacy_id: addvip
+version: 1
+
+command:
+  name: addvip
+  aliases:
+    - addvip
+    - اد ویژه
+    - تنظیم ویژه
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: AddVIP, Perm: PermConfig}).
+permission:
+  required:
+    - users.addvip
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# No policy section — same reasoning as exempt.yaml: handleVIPCommand
+# never calls isProtectedTarget, granting VIP immunity to any target
+# (including the group's own creator or a fellow admin) is harmless.
+execution:
+  # ADD_VIP is documentation-only — see exempt.yaml's own doc comment on
+  # execution.action for why this symbol is deliberately absent from
+  # registry/symbols.go's actionSymbols table.
+  action: ADD_VIP
+  kind: list_membership
+  list_membership:
+    list: vip
+    direction: add
+
+# cmd.addvip_confirm is the REAL existing key handleVIPCommand already
+# produces for a successful addvip.
+messages:
+  success: cmd.addvip_confirm
+  permission_denied: cmd.panel_no_permission
+
+# VIP_ADDED is the standardized name — NOT actually written anywhere
+# today: handleVIPCommand writes NO audit row at all (same pre-existing
+# gap as exempt.yaml's own audit.event note, not fixed here).
+audit:
+  event: VIP_ADDED
+
+simulation:
+  enabled: false

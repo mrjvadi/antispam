@@ -541,11 +541,30 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 		if governed && !settings.WelcomeTemplate.IsEmpty() {
 			m.publishTemplate(ctx, event.ChatID, settings.WelcomeTemplate, vars, models.PriorityLow)
 		} else {
+			// Default (un-customized) welcome — redesigned 2026-08-27 at
+			// explicit user request to greet by name, name the actual
+			// group, and show the join moment's date/time, instead of the
+			// old one-size-fits-all "به جمع ما خوش آمدید" line with no
+			// variables at all. getChatTitle is best-effort: a lookup
+			// failure renders the same message minus the group-name
+			// clause rather than blocking the welcome entirely — see
+			// em.welcome_message_untitled below.
+			now := time.Now()
+			mention := locale.Mention(event.UserID, event.FirstName)
+			date := formatGroupWeekdayDate(lang, now)
+			clock := formatGroupTime(lang, now)
+			key := "em.welcome_message"
+			var text string
+			if title, err := m.getChatTitle(ctx, event.ChatID); err == nil && title != "" {
+				text = locale.TSafeHTML(lang, key, mention, title, clock, date)
+			} else {
+				text = locale.TSafeHTML(lang, key+"_untitled", mention, clock, date)
+			}
 			req := models.ActionRequest{
 				GroupID:  event.ChatID,
 				UserID:   event.UserID,
 				Action:   models.ActionSendMessage,
-				Reason:   locale.T(lang, "em.welcome_message"),
+				Reason:   text,
 				Priority: models.PriorityLow,
 			}
 			m.emit(ctx, req.ActionSubject(), req)

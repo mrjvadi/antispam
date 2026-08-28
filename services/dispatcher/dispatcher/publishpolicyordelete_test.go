@@ -74,6 +74,29 @@ func TestPolicyOrDeleteActions_EnabledPolicy_DeleteOnlyAction(t *testing.T) {
 	}
 }
 
+// TestPolicyOrDeleteActions_DeleteOnlyWithExplicitDeleteFlag_NoDuplicatePublish
+// pins the real live production shape found 2026-08-28: lockmode.go's
+// handleLockModeCommand always sets Delete=true alongside Action, for
+// every mode including delete_only ("قفل X حذف" style locks store
+// exactly {Enabled:true, Action:PolicyActionDeleteOnly, Delete:true}).
+// The pre-fix code appended one ActionDelete from the spec.Delete branch
+// and a second, identical ActionDelete from the spec.Action branch (since
+// DeleteOnly's own ToActionType() is also ActionDelete) — every single
+// hit of any lock in plain "delete" mode published two delete requests
+// for the same message instead of one.
+func TestPolicyOrDeleteActions_DeleteOnlyWithExplicitDeleteFlag_NoDuplicatePublish(t *testing.T) {
+	policies := map[models.PolicyKey]models.PolicySpec{
+		"forward.any": {Enabled: true, Action: models.PolicyActionDeleteOnly, Delete: true},
+	}
+	got := policyOrDeleteActions(-100123, 555, 42, "forward.any", policies, locale.DefaultLang)
+	if len(got) != 1 {
+		t.Fatalf("got %d actions, want exactly 1 (no duplicate delete): %+v", len(got), got)
+	}
+	if got[0].Action != models.ActionDelete {
+		t.Errorf("got[0].Action = %q, want delete", got[0].Action)
+	}
+}
+
 func TestMediaTypeToPolicyKey(t *testing.T) {
 	cases := map[string]models.PolicyKey{
 		"document": "media.file", "photo": "media.photo", "video": "media.video",

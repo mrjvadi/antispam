@@ -88,6 +88,29 @@ func (s *Store) AddToBlacklist(ctx context.Context, userID, bannedBy int64, reas
 	return err
 }
 
+// RemoveFromBlacklist reverses AddToBlacklist — /globalunban's write path
+// (found missing entirely 2026-08-28: this project had no unblacklist
+// mechanism at all, so a globally-unbanned user kept getting re-caught by
+// IsBlacklisted's join-time and message-time checks on their very next
+// join or message). Soft-delete (UPDATE ... SET is_active = false), not a
+// hard DELETE: blacklist.is_active/expires_at already exist specifically
+// to represent "was banned, no longer is" while preserving the audit trail
+// (reason, evidence, banned_by, created_at) — IsBlacklisted/ListBlacklist
+// already gate on is_active rather than row presence, and AddToBlacklist's
+// own ON CONFLICT DO UPDATE SET is_active = true expects to "revive" the
+// same row on a re-ban rather than fight a duplicate key on user_id's
+// UNIQUE constraint. A hard DELETE would throw away who banned this user,
+// why, and when, for no benefit — this project consistently prefers a
+// queryable history over destructive deletes for exactly this kind of
+// moderation record (see ListRecentGlobalBans' own comment on why bans are
+// modeled as an append-only log rather than mutated state). No-op, not an
+// error, when the user was never blacklisted to begin with — same
+// idempotent-removal convention as RemoveExemption/RemoveLatestWarn.
+func (s *Store) RemoveFromBlacklist(ctx context.Context, userID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE blacklist SET is_active = false WHERE user_id = $1`, userID)
+	return err
+}
+
 // BlacklistEntry is one active global-blacklist row — backs /banlist
 // (plan 008 §8.3).
 type BlacklistEntry struct {
@@ -354,6 +377,9 @@ type AuditEntry struct {
 	SelectedActionBot int64
 	TelegramAPIResult string
 	TraceID           string
+	// CreatedAt is only populated on read (ListRecentAuditLog) — WriteAuditLog
+	// never sets it, the DB's own DEFAULT NOW() does.
+	CreatedAt time.Time
 }
 
 func (s *Store) WriteAuditLog(ctx context.Context, e AuditEntry) error {
@@ -384,6 +410,129 @@ func nullString(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// ListRecentAuditLog returns the most recent audit_log rows across every
+// group, newest first — /superpanel's fleet-wide audit viewer (no per-group
+// view existed before this; only a single group's own history was ever
+// reachable). Same LIMIT/OFFSET pagination idiom as ListPendingReviewQueue
+// and the group picker, backed by idx_audit_log_time (created_at DESC,
+// already present since migration 001) so this needs no new index.
+func (s *Store) ListRecentAuditLog(ctx context.Context, limit, offset int) ([]AuditEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT group_id, target_id, actor_id, action, reason, rule_name, created_at
+		FROM audit_log
+		ORDER BY created_at DESC
+		LIMIT $1 OFFSET $2
+	`, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var entries []AuditEntry
+	for rows.Next() {
+		var e AuditEntry
+		var groupID, targetID, actorID *int64
+		var ruleName *string
+		if err := rows.Scan(&groupID, &targetID, &actorID, &e.Action, &e.Reason, &ruleName, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		if groupID != nil {
+			e.GroupID = *groupID
+		}
+		if targetID != nil {
+			e.TargetID = *targetID
+		}
+		if actorID != nil {
+			e.ActorID = *actorID
+		}
+		if ruleName != nil {
+			e.RuleName = *ruleName
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
+// CountAuditLog returns the total row count in audit_log — used by the
+// fleet-wide audit viewer to render "page X of Y" the same way
+// renderSuperAdminGroupPicker does from len(groupIDs).
+func (s *Store) CountAuditLog(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log`).Scan(&count)
+	return count, err
+}
+
+// GlobalBanEntry is one row of the fleet-wide "recent ban actions" viewer —
+// a chronological log entry, deliberately NOT deduplicated to "who is
+// CURRENTLY banned" (see ListRecentGlobalBans' own comment for why).
+type GlobalBanEntry struct {
+	GroupID   int64
+	UserID    int64
+	ActorID   int64
+	Reason    string
+	CreatedAt time.Time
+}
+
+// ListRecentGlobalBans returns the most recent ban/global_ban audit_log
+// rows across every group, newest first — v1 of a fleet-wide ban view.
+//
+// This is deliberately the chronological log, not deduplicated "currently
+// banned" state: computing net state from audit_log alone means, per
+// (group_id, target_id), finding the latest ban action and checking no
+// later unban followed it — a self-join or window-function query across
+// an append-only, unbounded table, for every row on every page. That's a
+// real query (a LATERAL join keyed on (group_id, target_id, created_at),
+// or a materialized view refreshed periodically) rather than a five-line
+// SELECT, and this codebase doesn't have an active_bans-style table to
+// borrow from instead (checked: no such table in shared/pgstore or
+// shared/mongostore — grepped for "active_ban", "current_ban",
+// "is_banned"; only per-group active_mutes exists, no ban equivalent).
+// Shipping this as "recent ban actions" now, with "who is CURRENTLY
+// banned fleet-wide" flagged as a follow-up needing that heavier query,
+// matches how ListActiveMutes exists for mutes but bans never got the
+// equivalent table.
+func (s *Store) ListRecentGlobalBans(ctx context.Context, limit, offset int) ([]GlobalBanEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT group_id, target_id, actor_id, reason, created_at
+		FROM audit_log
+		WHERE action IN ('ban', 'global_ban')
+		ORDER BY created_at DESC
+		LIMIT $1 OFFSET $2
+	`, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var entries []GlobalBanEntry
+	for rows.Next() {
+		var e GlobalBanEntry
+		var groupID, userID, actorID *int64
+		if err := rows.Scan(&groupID, &userID, &actorID, &e.Reason, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		if groupID != nil {
+			e.GroupID = *groupID
+		}
+		if userID != nil {
+			e.UserID = *userID
+		}
+		if actorID != nil {
+			e.ActorID = *actorID
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
+// CountRecentGlobalBans mirrors CountAuditLog for the ban-action-only
+// subset, so the ban viewer can page the same way the audit viewer does.
+func (s *Store) CountRecentGlobalBans(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log WHERE action IN ('ban', 'global_ban')`).Scan(&count)
+	return count, err
 }
 
 func nullInt64(n int64) *int64 {
@@ -499,6 +648,52 @@ func (s *Store) GetGroupMembers(ctx context.Context, groupID int64, limit int) (
 func (s *Store) CountGroupMembers(ctx context.Context, groupID int64) (int64, error) {
 	var count int64
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM group_members WHERE group_id = $1`, groupID).Scan(&count)
+	return count, err
+}
+
+// CountGroups returns the total number of groups this bot has ever known
+// about (rows in the "groups" table — same table groupsettings/handler
+// code already writes to on /setup). Backs superpanel's dashboard "تعداد
+// گروه‌ها" tile (spec/02-GLOBAL-ADMIN-PANEL.md) — a plain COUNT(*), same
+// convention as CountGroupMembers above.
+func (s *Store) CountGroups(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM groups`).Scan(&count)
+	return count, err
+}
+
+// CountUsers returns the total number of distinct Telegram users this bot
+// has ever recorded (rows in the "users" table). Backs superpanel's
+// dashboard "تعداد کاربران" tile.
+func (s *Store) CountUsers(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&count)
+	return count, err
+}
+
+// CountGroupMembersTotal returns the fleet-wide row count of group_members
+// — every (group, user) pair the bot has ever seen active, across every
+// group. Backs superpanel's dashboard "total members" health-snapshot line
+// (2026-08-25 task): reuses the existing group_members registry (see this
+// file's CountGroupMembers, the per-group version already used by لیست‌ها)
+// rather than inventing a new cross-table aggregate — plain COUNT(*), same
+// convention as CountGroups/CountUsers above. Note this counts distinct
+// (group, user) sightings, not a live Telegram member count, so it
+// undercounts members who were never active since this table started being
+// written (see db/migrations/010_group_members.sql's own doc comment).
+func (s *Store) CountGroupMembersTotal(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM group_members`).Scan(&count)
+	return count, err
+}
+
+// CountActiveBots returns how many rows in "bots" (see UpsertBotRegistry
+// below) are currently marked is_active — the closest real, already-stored
+// signal for superpanel's dashboard "bot health" tile, without inventing a
+// new Prometheus metric for it.
+func (s *Store) CountActiveBots(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM bots WHERE is_active`).Scan(&count)
 	return count, err
 }
 

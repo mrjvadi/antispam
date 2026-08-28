@@ -174,8 +174,13 @@ func (h *Handler) handleSaveFilterCommand(ctx context.Context, event models.Comm
 		h.reply(ctx, event.ChatID, locale.T(lang, "cmd.filter_usage"))
 		return
 	}
-	if _, err := h.settings.SaveFilter(ctx, event.ChatID, trigger, event.UserID); err != nil {
+	_, alreadyExisted, err := h.settings.SaveFilter(ctx, event.ChatID, trigger, event.UserID)
+	if err != nil {
 		h.log.Error("save filter failed", logger.Error(err))
+		return
+	}
+	if alreadyExisted {
+		h.reply(ctx, event.ChatID, locale.TSafeHTML(lang, "cmd.filter_already_exists", trigger))
 		return
 	}
 	h.reply(ctx, event.ChatID, locale.TSafeHTML(lang, "cmd.filter_saved", trigger))

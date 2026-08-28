@@ -42,6 +42,19 @@ func promoteTitleFromArgs(event models.CommandEvent) string {
 	return title
 }
 
+// PromoteTitleFromArgs is the exported test/external-use wrapper around
+// promoteTitleFromArgs — same shape as permissions.go's
+// SplitArgsRemainder/ParseDuration/RequiredPermission, named for
+// shared/commandengine/executor's own Deps.TitleFromArgs field, which
+// engineDeps() (commandengine.go) binds directly to the unexported
+// promoteTitleFromArgs in production (no need for this wrapper there,
+// same package); tests/unit/commandengine lives outside this package and
+// needs this to exercise the REAL, unmodified title-computation logic
+// rather than a fake standing in for it.
+func PromoteTitleFromArgs(event models.CommandEvent) string {
+	return promoteTitleFromArgs(event)
+}
+
 // modActionConfirmText renders the user-facing confirmation for a
 // moderation action, or "" when that action has none. Returned to the
 // caller to attach to the ActionRequest itself rather than published
@@ -62,6 +75,13 @@ func (h *Handler) modActionConfirmText(ctx context.Context, event models.Command
 		// confirmation unconditionally claimed "برای همیشه" (permanent)
 		// regardless of the actual duration.
 		return locale.T(lang, "cmd.mod_ban_done_temp", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), humanDuration(lang, duration))
+	case action == models.ActionMute && duration > 0:
+		// Same gap as ban's own temp case above, found 2026-08-28 while
+		// matching a user-supplied reference style that explicitly shows
+		// the mute duration ("به مدت [ 3 ساعت ] سکوت شد") — cmd.mod_mute_done
+		// never mentioned duration at all, even for an explicit "سکوت 2
+		// ساعت".
+		return locale.T(lang, "cmd.mod_mute_done_temp", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), humanDuration(lang, duration))
 	}
 	// Every per-user confirmation template takes (id, display name) — see
 	// userLabel for why the id is the fallback.

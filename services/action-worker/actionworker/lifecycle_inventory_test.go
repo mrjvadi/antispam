@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
@@ -122,10 +123,23 @@ func TestBotSendActionsScheduleAutoDelete(t *testing.T) {
 	})
 }
 
+// TestDeleteAfterSecondsUsesDatabaseDefaultPolicy pins
+// groupsettings.DefaultAutoDeleteSecs' own live value — changed 180 -> 0
+// ("keep forever") on 2026-08-29 after a real live user report that every
+// bot message, including /start's own reply, was vanishing after 3
+// minutes by a default nobody had opted into (see that constant's doc
+// comment). A group with no explicit AutoDeleteSecs of its own must now
+// resolve to "never auto-delete" (deleteAfterSeconds returns 0, the same
+// "0 or less = don't schedule anything" sentinel this function already
+// uses for an explicit keep), not a hardcoded historical constant.
 func TestDeleteAfterSecondsUsesDatabaseDefaultPolicy(t *testing.T) {
 	w := &Worker{log: logger.Nop()}
-	if got := w.deleteAfterSeconds(context.Background(), models.ActionRequest{GroupID: -100123}); got != 180 {
-		t.Fatalf("deleteAfterSeconds = %d, want database default 180", got)
+	want := 0
+	if groupsettings.DefaultAutoDeleteSecs > 0 {
+		want = groupsettings.DefaultAutoDeleteSecs
+	}
+	if got := w.deleteAfterSeconds(context.Background(), models.ActionRequest{GroupID: -100123}); got != want {
+		t.Fatalf("deleteAfterSeconds = %d, want database default %d", got, want)
 	}
 }
 

@@ -34,6 +34,36 @@ func TestForwardSourceIdentity(t *testing.T) {
 	}
 }
 
+// TestForwardOriginType covers forwardOriginType (2026-08-29, "قفل
+// فوروارد" mode picker) — the sibling to forwardSourceIdentity above that
+// exposes the real Bot API 7.0+ MessageOrigin "type" discriminator for
+// every one of Telegram's four real origin types (confirmed against
+// core.telegram.org/bots/api#messageorigin), not just "channel".
+func TestForwardOriginType(t *testing.T) {
+	tests := []struct {
+		name string
+		json string
+		want string
+	}{
+		{"channel origin", `{"type":"channel","chat":{"id":-100999,"type":"channel","username":"ournews"},"message_id":5}`, "channel"},
+		{"user origin", `{"type":"user","sender_user":{"id":1,"is_bot":false,"first_name":"A"}}`, "user"},
+		{"hidden_user origin", `{"type":"hidden_user","sender_user_name":"Someone"}`, "hidden_user"},
+		{"chat origin", `{"type":"chat","sender_chat":{"id":-100123,"type":"supergroup","title":"Group"}}`, "chat"},
+		{"malformed json", `not json`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := json.RawMessage(tt.json)
+			if got := forwardOriginType(&raw); got != tt.want {
+				t.Errorf("forwardOriginType(%s) = %q, want %q", tt.json, got, tt.want)
+			}
+		})
+	}
+	if got := forwardOriginType(nil); got != "" {
+		t.Errorf("forwardOriginType(nil) = %q, want \"\"", got)
+	}
+}
+
 func TestRawMessage_UnmarshalsCaptionEntitiesAndSenderChat(t *testing.T) {
 	fixture := `{
 		"message_id": 1,

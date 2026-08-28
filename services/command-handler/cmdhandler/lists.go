@@ -104,7 +104,7 @@ func (h *Handler) handleBanlistCommand(ctx context.Context, event models.Command
 	if len(entries) > 0 {
 		lines := make([]string, 0, len(entries))
 		for i, e := range entries {
-			lines = append(lines, locale.TSafeHTML(lang, "cmd.banlist_line", i+1, e.UserID, e.Reason))
+			lines = append(lines, locale.TSafeHTML(lang, "cmd.banlist_line", i+1, locale.Mention(e.UserID, ""), e.Reason))
 		}
 		body = strings.Join(lines, "\n")
 	}
@@ -156,7 +156,7 @@ func (h *Handler) handleAdminsCommand(ctx context.Context, event models.CommandE
 		if name == "" {
 			continue
 		}
-		lines = append(lines, locale.TSafeHTML(lang, "cmd.panel_admin_line", name, adminStatusLabel(lang, a.Status)))
+		lines = append(lines, locale.TSafeHTML(lang, "cmd.panel_admin_line", locale.Mention(a.UserID, name), adminStatusLabel(lang, a.Status)))
 	}
 
 	body := locale.T(lang, "cmd.admins_empty")

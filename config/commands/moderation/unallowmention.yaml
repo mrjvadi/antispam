@@ -1,0 +1,49 @@
+# Allow-lists migration (this task) — see allowmention.yaml's own doc
+# comment for the shared design rationale. This file is allowmention's
+# mirror: same list (groupsettings.Settings.AllowedUsernames), opposite
+# direction (handleUnallowMentionCommand, allowlists.go).
+id: moderation.unallowmention
+legacy_id: unallowmention
+version: 1
+
+command:
+  name: unallowmention
+  aliases:
+    - unallowmention
+    - "لغو منشن مجاز"
+
+# groupsettings.PermManageLocks — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: UnallowMention, Perm:
+# groupsettings.PermManageLocks}).
+permission:
+  required:
+    - moderation.unallowmention
+
+target:
+  types:
+    - none
+
+execution:
+  # UNALLOW_MENTION is documentation-only — see allowmention.yaml's own
+  # doc comment on execution.action.
+  action: UNALLOW_MENTION
+  kind: named_entry
+  named_entry:
+    entry: mention
+    direction: remove
+
+# cmd.unallowmention_done / cmd.allowmention_usage are the REAL existing
+# keys handleUnallowMentionCommand already produces (allowlists.go) — note
+# the usage key is shared with allowmention (the real function has no
+# separate "unallowmention_usage" key), matching the old code exactly.
+messages:
+  success: cmd.unallowmention_done
+  permission_denied: cmd.panel_no_permission
+
+# MENTION_UNALLOWED is the standardized name — see allowmention.yaml's own
+# doc comment on audit.event for why this stays documentation-only.
+audit:
+  event: MENTION_UNALLOWED
+
+simulation:
+  enabled: false

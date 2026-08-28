@@ -1,0 +1,46 @@
+# See exempt.yaml's own doc comment for shared conventions and the full
+# design rationale (execution.kind: list_membership,
+# shared/commandengine/executor/listmembership.go's ExecuteListMembership).
+# This file is exempt's mirror: same list, opposite direction.
+id: users.unexempt
+legacy_id: unexempt
+version: 1
+
+command:
+  name: unexempt
+  aliases:
+    - unexempt
+    - unapprove
+    - لغو معاف
+    - حذف معافیت
+
+permission:
+  required:
+    - users.unexempt
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+execution:
+  action: UNEXEMPT_USER
+  kind: list_membership
+  list_membership:
+    list: exemptions
+    direction: remove
+
+# cmd.unexempt_confirm is the REAL existing key handleExemptCommand
+# already produces for a successful unexempt.
+messages:
+  success: cmd.unexempt_confirm
+  permission_denied: cmd.panel_no_permission
+
+# See exempt.yaml's own doc comment on audit.event — same pre-existing gap
+# (no audit row written today), not fixed here.
+audit:
+  event: USER_UNEXEMPTED
+
+simulation:
+  enabled: false

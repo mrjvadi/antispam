@@ -1,0 +1,86 @@
+# Phase 4 migration (see /home/javad/.claude/plans/shimmying-rolling-pillow.md
+# and federation/newfed.yaml's own doc comment for the shared conventions
+# this file follows: legacy_id wiring, aliases documentation-only, no
+# `arguments:` list when the real handler computes its own text).
+#
+# Schedulepost ("پست زمان بندی") creates a one-shot or recurring scheduled
+# post (plan 008 §11.1) — a pgstore.CreateScheduledPost write plus a
+# shared/scheduler.Store.Schedule call, firing later via action-worker's
+# own models.TaskTypeScheduledPost handler (no new scheduling mechanism).
+# Genuinely bespoke: its own delay/interval + text/button-line parsing
+# (parseSchedulePostArgs/parseTemplateArgs, scheduledposts.go) is
+# materially different from the generic parser's declared-argument shape,
+# and it may pull its text/photo off the REPLIED-TO message instead of
+# Args at all — hence execution.kind: scheduled_post_action (see
+# shared/commandengine/executor/scheduledpost.go's own doc comment for the
+# full design, and why listposts/pausepost/resumepost/cancelpost are
+# deliberately NOT part of this kind).
+#
+# Deliberately declares NO `arguments:` list, same reasoning as warn.yaml/
+# newfed.yaml: the real handleSchedulePostCommand computes its own
+# delay/text/buttons from event.Args (or the replied-to message), so this
+# file's executor passes event through untouched rather than running the
+# generic parser over it first.
+id: scheduling.schedulepost
+legacy_id: schedulepost
+version: 1
+
+command:
+  name: schedulepost
+  aliases:
+    - schedulepost
+    - "پست زمان بندی"
+    - "زمانبندی پست"
+
+# groupsettings.PermConfig — cross-checked against shared/commands/
+# commands.go's OLD registry entry ({ID: SchedulePost, Perm: PermConfig,
+# Target: TargetMessage}): scheduling a post is a config-tier action, not
+# a moderation action against a person.
+permission:
+  required:
+    - scheduling.schedulepost
+
+# TargetMessage — matches the OLD registry entry exactly. Never resolved
+# via resolveTarget the way "user"/"reply"/"id" are: the real
+# handleSchedulePostCommand reads event.ReplyPhotoFileID/ReplyCaption
+# itself when present, exactly like the old dispatch always did.
+target:
+  types:
+    - message
+
+# No policy section: no protected-target concept applies to a group-scoped
+# scheduled-post creation (same reasoning as newfed.yaml's own "no policy
+# section" case).
+execution:
+  # SCHEDULE_POST is documentation-only — see command.schema.json's own
+  # doc comment on execution.action: there is no models.ActionType for a
+  # scheduled-post-table mutation, so this symbol is deliberately absent
+  # from registry/symbols.go's actionSymbols table.
+  action: SCHEDULE_POST
+  kind: scheduled_post_action
+  scheduled_post_action:
+    operation: create
+
+# cmd.schedulepost_done is the REAL existing key handleSchedulePostCommand
+# already produces (locale.T call, scheduledposts.go) for a successful
+# creation. cmd.schedulepost_usage is its own usage-error reply (bad/
+# missing delay, or neither text nor a replied-to photo) — not wired to a
+# schema field today, same Phase 0 status as every other command's
+# target_not_found/permission_denied reservation.
+messages:
+  success: cmd.schedulepost_done
+  permission_denied: cmd.panel_no_permission
+
+# SCHEDULED_POST_CREATED is the standardized name — NOT actually written
+# anywhere today: handleSchedulePostCommand writes no audit row for
+# schedulepost (a real pre-existing gap, same status as newfed.yaml's own
+# documented "writes no audit row" note — not fixed here, since this
+# task's scope is preserving existing behavior exactly, not a general
+# audit-standardization pass).
+audit:
+  event: SCHEDULED_POST_CREATED
+
+# Not a Rule Engine action and not a structural lock — simulation/dry-run
+# has no meaning for a scheduled-post-table mutation.
+simulation:
+  enabled: false

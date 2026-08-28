@@ -1,0 +1,67 @@
+# Phase 1 migration — see ban.yaml's own doc comment for shared
+# conventions. Unban has no bespoke behavior in the old system
+# (mapCommandToAction's Unban case always returns (models.ActionUnban,
+# 0)) — a pure "plain ActionType" command like ban, just reversing it,
+# with no protected-target policy (see below — a reversal can never be
+# the "harmful" action isProtectedTarget guards against).
+#
+# legacy_id "unban" is the load-bearing field, same mechanism as
+# ban.yaml. aliases below are the REAL current words from
+# settings/commands.json's "ban.clear" entry.
+id: moderation.unban
+legacy_id: unban
+version: 1
+
+command:
+  name: unban
+  aliases:
+    - unban
+    - رفع بن
+    - حذف بن
+    - انبن
+
+# "moderation.unban" maps onto groupsettings.PermBan by registry/
+# symbols.go, matching the OLD registry entry
+# ({ID: Unban, Perm: groupsettings.PermBan}) — unbanning requires the same
+# capability as banning, there is no separate bit.
+permission:
+  required:
+    - moderation.unban
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# "reason" is the same additive, audit-only capability ban.yaml
+# introduced.
+arguments:
+  - name: reason
+    type: text
+    required: false
+    consume_rest: true
+
+# Unban is explicitly EXCLUDED from moderation-evidence recording by
+# moderationevidence.go's own doc comment ("unban/unmute/unwarn: those are
+# the false-POSITIVE signal, mined separately ... treating a reversal as
+# evidence of bad content would invert its meaning entirely") and is not
+# in harmfulModerationActions either — no protected-target check applies,
+# matching the old generic tail exactly.
+policy: {}
+
+# "UNBAN_USER" maps onto models.ActionUnban by registry/symbols.go.
+execution:
+  action: UNBAN_USER
+
+# cmd.mod_unban_done is the REAL existing key already produced for
+# models.ActionUnban by modActionConfirmKey.
+messages:
+  success: cmd.mod_unban_done
+  permission_denied: cmd.panel_no_permission
+
+audit:
+  event: USER_UNBANNED
+
+simulation:
+  enabled: true

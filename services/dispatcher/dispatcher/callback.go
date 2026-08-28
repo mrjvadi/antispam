@@ -69,6 +69,90 @@ const helpCallbackPrefix = "hlp:"
 // callback id, so the spinner stops) and nothing else.
 const langCallbackPrefix = "lng:"
 
+// revealCallbackPrefix identifies a profanity-notice "see what they
+// actually said" button press (data format "rvl:<message_id>") — a
+// message deleted for matching ProfanityRule (message-analyzer's
+// ProfanityRule) posts a group-visible notice with this button; pressing
+// it answers with a toast only the presser sees, after re-checking they
+// are actually an admin (see command-handler/profanityreveal.go's
+// handleRevealCallback). Routed through the exact same
+// PanelCallbackEvent/SubjectPanelCallback plumbing as pnl:/pnv:/sap:/set:/
+// hlp:/lng: above, but via its own dedicated `if` below rather than
+// folded into that combined condition — this prefix previously matched
+// nothing at all, so recognizing it now cannot change behavior for any
+// existing button, and the existing combined check is left untouched.
+const revealCallbackPrefix = "rvl:"
+
+// forwardLockCallbackPrefix identifies a "قفل فوروارد" mode-picker button
+// press (data format "fwl:<mode>", mode one of "all"/"channel"/"user"/
+// "cancel") — command-handler's own new inline keyboard, posted in
+// response to a bare "قفل فوروارد" instead of toggling BlockForwarded
+// straight on (see command-handler/forwardlockmode.go). Routed through the
+// exact same PanelCallbackEvent/SubjectPanelCallback plumbing as
+// pnl:/pnv:/sap:/set:/hlp:/lng:/rvl: above, via its own dedicated `if`
+// below rather than folded into the combined condition — same "previously
+// matched nothing at all, so recognizing it now cannot change behavior for
+// any existing button" reasoning as revealCallbackPrefix's own addition.
+const forwardLockCallbackPrefix = "fwl:"
+
+// buildRevealCallbackEvent turns a raw "rvl:"-prefixed callback query into
+// the PanelCallbackEvent routeCallbackQuery publishes for it. Factored out
+// as a pure function (no Publish call) so this mapping is unit-testable
+// without a live NATS JetStream — routeCallbackQuery's own d.pub is a
+// concrete *publisher.Publisher with no test double in this codebase (see
+// joingate_test.go's noopDispatcher, which works around the same
+// constraint for the jg: branch by only exercising rejection paths that
+// never reach Publish).
+func buildRevealCallbackEvent(updateID int64, cq *rawCallbackQuery) models.PanelCallbackEvent {
+	var botID int64
+	if cq.Message.From != nil {
+		// cq.Message.From is the message's own sender — for a message
+		// with an inline keyboard, that's always the bot that sent it,
+		// which is also the only bot Telegram will let answer this
+		// callback.
+		botID = cq.Message.From.ID
+	}
+	return models.PanelCallbackEvent{
+		UpdateID:        updateID,
+		ChatID:          cq.Message.Chat.ID,
+		MessageID:       cq.Message.MessageID,
+		UserID:          cq.From.ID,
+		Username:        cq.From.Username,
+		FirstName:       cq.From.FirstName,
+		CallbackQueryID: cq.ID,
+		Data:            cq.Data,
+		Date:            time.Now().Unix(),
+		BotID:           botID,
+		LanguageCode:    cq.From.LanguageCode,
+	}
+}
+
+// buildForwardLockModeCallbackEvent mirrors buildRevealCallbackEvent
+// exactly, for the "fwl:"-prefixed callback query instead — the two
+// prefixes need identical PanelCallbackEvent shapes (an edit-capable
+// message needs the same BotID either way), but are kept as separate
+// small functions rather than one shared helper, matching this file's own
+// existing precedent of one dedicated builder per isolated prefix.
+func buildForwardLockModeCallbackEvent(updateID int64, cq *rawCallbackQuery) models.PanelCallbackEvent {
+	var botID int64
+	if cq.Message.From != nil {
+		botID = cq.Message.From.ID
+	}
+	return models.PanelCallbackEvent{
+		UpdateID:        updateID,
+		ChatID:          cq.Message.Chat.ID,
+		MessageID:       cq.Message.MessageID,
+		UserID:          cq.From.ID,
+		Username:        cq.From.Username,
+		FirstName:       cq.From.FirstName,
+		CallbackQueryID: cq.ID,
+		Data:            cq.Data,
+		Date:            time.Now().Unix(),
+		BotID:           botID,
+		LanguageCode:    cq.From.LanguageCode,
+	}
+}
+
 func (d *Dispatcher) routeCallbackQuery(ctx context.Context, updateID int64, cq *rawCallbackQuery) error {
 	if cq.Message == nil {
 		return nil
@@ -103,6 +187,14 @@ func (d *Dispatcher) routeCallbackQuery(ctx context.Context, updateID int64, cq 
 			LanguageCode:    cq.From.LanguageCode,
 		}
 		return d.pub.Publish(ctx, models.SubjectPanelCallback, evt)
+	}
+
+	if strings.HasPrefix(cq.Data, revealCallbackPrefix) {
+		return d.pub.Publish(ctx, models.SubjectPanelCallback, buildRevealCallbackEvent(updateID, cq))
+	}
+
+	if strings.HasPrefix(cq.Data, forwardLockCallbackPrefix) {
+		return d.pub.Publish(ctx, models.SubjectPanelCallback, buildForwardLockModeCallbackEvent(updateID, cq))
 	}
 
 	if rest, ok := strings.CutPrefix(cq.Data, joinGateCallbackPrefix); ok {

@@ -69,7 +69,9 @@ func TestHandleRateRespectsLang(t *testing.T) {
 	s := &Service{httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return response(http.StatusOK, `{"rates":{"EUR":0.92}}`), nil
 	})}}
-	if got := s.handleRate(context.Background(), locale.En, "XYZ"); got != "Currency XYZ not found." {
+	// Wording updated in the 2026-08-28 catalog restyle (util.rate_currency_not_found);
+	// pinned here on the current copy, not the exact phrasing, per this file's own rule above.
+	if got := s.handleRate(context.Background(), locale.En, "XYZ"); got != "Couldn't find currency XYZ." {
 		t.Fatalf("unexpected en unknown-currency response: %q", got)
 	}
 }

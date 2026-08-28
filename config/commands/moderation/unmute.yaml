@@ -1,0 +1,71 @@
+# Phase 1 migration — see ban.yaml's own doc comment for shared
+# conventions. Unmute has no bespoke behavior in the old system
+# (mapCommandToAction's Unmute case always returns (models.ActionUnlock,
+# 0) — see execution.action's own doc comment below for why ActionUnlock,
+# not some ActionUnmute, is the correct mapping) — a pure "plain
+# ActionType" command like ban, just reversing mute, with no
+# protected-target policy (see below).
+#
+# legacy_id "unmute" is the load-bearing field, same mechanism as
+# ban.yaml. aliases below are the REAL current words from
+# settings/commands.json's "mute.clear" entry.
+id: moderation.unmute
+legacy_id: unmute
+version: 1
+
+command:
+  name: unmute
+  aliases:
+    - unmute
+    - رفع سکوت
+    - حذف سکوت
+    - ان میوت
+
+# "moderation.unmute" maps onto groupsettings.PermMute by registry/
+# symbols.go, matching the OLD registry entry
+# ({ID: Unmute, Perm: groupsettings.PermMute}).
+permission:
+  required:
+    - moderation.unmute
+
+target:
+  required: true
+  types:
+    - user
+    - reply
+
+# "reason" is the same additive, audit-only capability ban.yaml
+# introduced.
+arguments:
+  - name: reason
+    type: text
+    required: false
+    consume_rest: true
+
+# Unmute is explicitly EXCLUDED from moderation-evidence recording (same
+# false-positive-signal reasoning as unban, moderationevidence.go's own
+# doc comment) and is not in harmfulModerationActions either — no
+# protected-target check applies, matching the old generic tail exactly.
+policy: {}
+
+# "UNMUTE_USER" maps onto models.ActionUnlock (NOT a separate
+# ActionUnmute, which doesn't exist) by registry/symbols.go — see that
+# table's own doc comment for the full explanation: the old
+# mapCommandToAction has always produced models.ActionUnlock for /unmute,
+# and models.ActionUnlock's own doc comment in shared/models.go confirms
+# this ("unlock_group" // unmute one user).
+execution:
+  action: UNMUTE_USER
+
+# cmd.mod_unmute_done is the REAL existing key already produced for
+# models.ActionUnlock by modActionConfirmKey (see that map's own comment:
+# "ActionUnlock = unmute one user").
+messages:
+  success: cmd.mod_unmute_done
+  permission_denied: cmd.panel_no_permission
+
+audit:
+  event: USER_UNMUTED
+
+simulation:
+  enabled: true

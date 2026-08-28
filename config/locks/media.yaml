@@ -1,0 +1,127 @@
+# config/locks/media.yaml — the media-type subset of services/command-
+# handler/cmdhandler/panel.go's lockToggles table: every lock gated purely
+# on Telegram's own message content type (photo/video/gif/.../game).
+#
+# Every entry here is enforcement: structural — services/dispatcher/
+# dispatcher/routemessage.go's detectMedia()/structuralMediaLocked() short-
+# circuit before message-analyzer ever sees the message, and
+# mediaTypeToPolicyKey (dispatcher/publish.go) or a literal string
+# (poll/contact/location/dice/venue/game) supplies the policy_key below —
+# the exact same string cmdhandler's toggleKeyToPolicyKey (lockmode.go)
+# maps the same id to. This catalog is DATA ONLY this phase: see
+# config/schemas/lock.schema.json's own doc comment.
+
+- id: photo
+  category: media
+  enforcement: structural
+  policy_key: media.photo
+  supports_mode: true
+  help_key: cmd.help_lock_photo
+
+- id: video
+  category: media
+  enforcement: structural
+  policy_key: media.video
+  supports_mode: true
+  help_key: cmd.help_lock_video
+
+- id: gif
+  category: media
+  enforcement: structural
+  policy_key: media.gif
+  supports_mode: true
+  help_key: cmd.help_lock_gif
+
+- id: sticker
+  category: media
+  enforcement: structural
+  policy_key: media.sticker
+  supports_mode: true
+  help_key: cmd.help_lock_sticker
+
+# animated_sticker (TGS/WEBM stickers, distinguished from a plain sticker
+# by isAnimatedOrVideoSticker in dispatcher's media.go) had a real
+# dispatcher-side policy key (media.animated_sticker, via
+# mediaTypeToPolicyKey) since it was added, but no toggleKeyToPolicyKey
+# entry until this pass — found while building this catalog, fixed
+# alongside spoiler/reply/external_reply/anonymous_admin/guest_bot below.
+- id: animated_sticker
+  category: media
+  enforcement: structural
+  policy_key: media.animated_sticker
+  supports_mode: true
+  help_key: cmd.help_lock_animated_sticker
+
+- id: voice
+  category: media
+  enforcement: structural
+  policy_key: media.voice
+  supports_mode: true
+  help_key: cmd.help_lock_voice
+
+- id: audio
+  category: media
+  enforcement: structural
+  policy_key: media.audio
+  supports_mode: true
+  help_key: cmd.help_lock_audio
+
+- id: video_note
+  category: media
+  enforcement: structural
+  policy_key: media.video_note
+  supports_mode: true
+  help_key: cmd.help_lock_video_note
+
+# files' toggle key is "files" but its policy key is "media.file"
+# (singular) — mediaTypeToPolicyKey's own case for Telegram's "document"
+# media type. Kept exactly as-is (not renamed) since both sides already
+# agree on this literal.
+- id: files
+  category: media
+  enforcement: structural
+  policy_key: media.file
+  supports_mode: true
+  help_key: cmd.help_lock_files
+
+- id: poll
+  category: media
+  enforcement: structural
+  policy_key: media.poll
+  supports_mode: true
+  help_key: cmd.help_lock_poll
+
+- id: contact
+  category: media
+  enforcement: structural
+  policy_key: media.contact
+  supports_mode: true
+  help_key: cmd.help_lock_contact
+
+- id: location
+  category: media
+  enforcement: structural
+  policy_key: media.location
+  supports_mode: true
+  help_key: cmd.help_lock_location
+
+- id: dice
+  category: media
+  enforcement: structural
+  policy_key: media.dice
+  supports_mode: true
+  help_key: cmd.help_lock_dice
+
+- id: venue
+  category: media
+  enforcement: structural
+  policy_key: media.venue
+  supports_mode: true
+  help_key: cmd.help_lock_venue
+
+- id: game
+  category: media
+  enforcement: structural
+  policy_key: media.game
+  supports_mode: true
+  help_key: cmd.help_lock_game

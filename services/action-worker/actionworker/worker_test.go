@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -192,6 +193,80 @@ func TestExecute_ActionSetGroupTitle(t *testing.T) {
 	}
 	if got := captured.Get("chat_id"); got != "-100123" {
 		t.Errorf("chat_id = %q, want %q", got, "-100123")
+	}
+}
+
+// TestExecute_ActionMute_ZeroDurationIsPermanent is the action-worker half
+// of the "سکوت never lasts more than an hour" bug fix: an ActionMute
+// request with Duration == 0 (the documented permanent sentinel, see
+// models.ValidateDuration) must reach Telegram's restrictChatMember with NO
+// until_date field at all — never a computed time.Now().Unix(), which
+// would send Telegram a real (non-zero) until_date instead of omitting the
+// field, relying on an incidental Telegram edge case instead of the
+// explicit sentinel every other permanent action in this file uses.
+func TestExecute_ActionMute_ZeroDurationIsPermanent(t *testing.T) {
+	w := &Worker{log: logger.Nop()}
+	c, captured := telegramClientTestServer(t)
+	req := models.ActionRequest{Action: models.ActionMute, GroupID: -100123, UserID: 4242, Duration: 0}
+	if err := w.execute(context.Background(), c, req, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if got := captured.Get("until_date"); got != "" {
+		t.Errorf("until_date = %q, want empty (omitted) for a permanent mute", got)
+	}
+}
+
+// TestExecute_ActionMute_ExplicitDurationSetsUntilDate confirms an explicit
+// duration still computes and sends a real until_date, unaffected by the
+// permanent-mute fix above.
+func TestExecute_ActionMute_ExplicitDurationSetsUntilDate(t *testing.T) {
+	w := &Worker{log: logger.Nop()}
+	c, captured := telegramClientTestServer(t)
+	before := time.Now().Unix()
+	req := models.ActionRequest{Action: models.ActionMute, GroupID: -100123, UserID: 4242, Duration: 3600}
+	if err := w.execute(context.Background(), c, req, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	got := captured.Get("until_date")
+	if got == "" {
+		t.Fatal("until_date = \"\", want a real timestamp for a 3600s mute")
+	}
+	until, err := strconv.ParseInt(got, 10, 64)
+	if err != nil {
+		t.Fatalf("until_date = %q not parseable: %v", got, err)
+	}
+	if until < before+3600 || until > before+3700 {
+		t.Errorf("until_date = %d, want approximately %d (+3600s)", until, before+3600)
+	}
+}
+
+// TestExecute_ActionMute_MarksSelfInflictedRestrict is the action-worker
+// half of the 2026-08-28 mute/join disambiguation fix (see
+// shared/redisstore.MarkSelfInflictedRestrict's doc comment and
+// dispatcher's TestClassifyMemberChange_MuteVsJoinDisambiguation): every
+// ActionMute execution must leave a short-lived marker for the target
+// (group, user) BEFORE returning, so dispatcher's routeChatMember can tell
+// Telegram's resulting left/kicked→restricted chat_member update apart
+// from a genuine new member landing directly in restricted status, and
+// never again fire the welcome message for a mute.
+func TestExecute_ActionMute_MarksSelfInflictedRestrict(t *testing.T) {
+	store := realPanelTimeoutTestRedis(t)
+	w := &Worker{log: logger.Nop(), store: store}
+	c, _ := telegramClientTestServer(t)
+
+	groupID := time.Now().UnixNano() * -1 // distinct per run, negative like a real group id
+	userID := time.Now().UnixNano()
+	req := models.ActionRequest{Action: models.ActionMute, GroupID: groupID, UserID: userID, Duration: 3600}
+	if err := w.execute(context.Background(), c, req, nil); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	found, err := store.ConsumeSelfInflictedRestrictMarker(context.Background(), groupID, userID)
+	if err != nil {
+		t.Fatalf("ConsumeSelfInflictedRestrictMarker: %v", err)
+	}
+	if !found {
+		t.Fatal("expected ActionMute to have left a self-inflicted restrict marker for (group, user)")
 	}
 }
 

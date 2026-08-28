@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antispamv2.internal/schemas/command.schema.json",
+  "title": "Command definition",
+  "description": "One declarative command for shared/commandengine (Phase 0). Every field here mirrors a real, already-existing piece of services/command-handler's generic execution tail — this schema does not invent new runtime concepts, it gives the existing ones a validated, versioned, on-disk shape. See shared/commandengine/registry's package doc for how each section maps onto Go code.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "command", "permission", "target", "execution", "messages", "audit"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Canonical, namespaced identifier for the new declarative catalog, e.g. \"moderation.ban\". Never reused as a Telegram trigger word directly — see command.aliases for that.",
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)+$"
+    },
+    "legacy_id": {
+      "type": "string",
+      "description": "The pre-existing shared/commands.ID string (e.g. \"ban\") this definition replaces the hardcoded registry entry for. When present, shared/commands.Get(legacy_id) is answered from this file instead of the old registry, and shared/commands' own trigger-word resolution (Resolve/ResolveText/ResolveForGroup — completely unchanged) is what still maps \"بن\"/\"ban\" to legacy_id in the first place. Omit only for a genuinely new command with no old-system equivalent (not used in Phase 0 — ban.yaml always sets this).",
+      "pattern": "^[a-z][a-z0-9]*$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "This command definition's own schema-shape version, checked against commandengine.CurrentCommandSchemaVersion at load time — a file declaring a newer version than the running binary understands is skipped (fail-closed), never crashes the process."
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Human-readable canonical name, for docs/help generation only — never consulted for routing."
+        },
+        "aliases": {
+          "type": "array",
+          "description": "Documentation/cross-check only: the real trigger words are (and remain) settings/commands.json + shared/commands/triggers.json, loaded by the completely unchanged shared/commands lexer. Listed here so a reviewer can see, at a glance, which words this definition is meant to answer for, and so a future validation pass can flag drift between the two catalogs.",
+          "items": { "type": "string" },
+          "minItems": 1
+        }
+      }
+    },
+    "permission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required"],
+      "properties": {
+        "required": {
+          "type": "array",
+          "description": "Symbolic capability names, e.g. \"moderation.ban\" — mapped onto a real groupsettings.PermXxx bitmask by shared/commandengine/registry's own symbol table (see registry/symbols.go), never a raw integer here.",
+          "items": { "type": "string" },
+          "minItems": 1
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["types"],
+      "properties": {
+        "required": {
+          "type": "boolean",
+          "description": "Whether this command fails (silently, matching the old generic tail's behavior) when no target can be resolved."
+        },
+        "types": {
+          "type": "array",
+          "description": "Accepted target shapes. \"user\"/\"reply\"/\"id\" all resolve through the single existing resolveTarget (reply > @username > numeric id) — shared/commands.TargetUser already covers all three as one shape, so any combination of them maps to TargetUser. \"none\" maps to TargetNone (group-scoped, e.g. /lock). \"message\" maps to TargetMessage (acts on ReplyToID, e.g. /pin, /schedulepost's own reply-to-photo source) — added in Phase 4 for scheduling.schedulepost, the first migrated command whose OLD shared/commands/commands.go registry entry set Target: TargetMessage; see registry/symbols.go's targetShape for the mapping. Never resolved via resolveTarget the way \"user\"/\"reply\"/\"id\" are — each TargetMessage command's own real handler decides for itself what to do with event.ReplyToID/ReplyPhotoFileID, exactly like the old system.",
+          "items": { "type": "string", "enum": ["user", "reply", "id", "none", "message"] },
+          "minItems": 1
+        }
+      }
+    },
+    "arguments": {
+      "type": "array",
+      "description": "Declarative argument list consumed by shared/commandengine/parser, in order. At most one argument may set consume_rest, and it must be last.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "type": { "type": "string", "enum": ["duration", "text", "integer"] },
+          "required": { "type": "boolean" },
+          "consume_rest": {
+            "type": "boolean",
+            "description": "Only valid on a \"text\" argument, and only as the final entry in the list — it takes whatever raw text remains after earlier arguments were parsed off the front."
+          }
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protected_targets": {
+          "type": "array",
+          "description": "Which target classes this action must never be allowed to reach — enforced by the existing isProtectedTarget (services/command-handler/cmdhandler/permissions.go), not reimplemented here.",
+          "items": { "type": "string", "enum": ["owner", "admin"] }
+        }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "Symbolic action name, e.g. \"BAN_USER\" — mapped onto a real models.ActionType (e.g. models.ActionBan) by registry/symbols.go's own table. Every command declares this, even a \"settings_toggle\" one (see `kind` below): lock/unlock's own \"whole group\" qualifier (\"قفل گروه\"/\"unlock group\") is genuinely a plain ActionType command (LOCK_GROUP/REOPEN_GROUP) and reuses the exact same executor.Execute path this field always drove. For \"warn_escalation\" (WARN_USER maps onto the real models.ActionWarn, used only for Result.Action reporting — the actual escalation action, e.g. a mute/kick/ban, is chosen at runtime by groupsettings.Settings.EffectiveWarnLimitAction, not by this field) and \"list_membership\" (EXEMPT_USER/UNEXEMPT_USER/ADD_VIP/REMOVE_VIP) this field is documentation-only: there is no models.ActionType for a pure settings-list mutation (nothing is ever published to action-worker for it), so these symbols are deliberately absent from registry/symbols.go's actionSymbols table and executor.ExecuteListMembership never calls Definition.Action() at all.",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["action", "settings_toggle", "warn_escalation", "list_membership", "custom_title", "federation_action", "scheduled_post_action", "named_entry", "federation_ban_action"],
+          "description": "Discriminates the Phase 0/1 \"plain ActionType\" shape (default when omitted, or explicitly \"action\": resolveTarget -> isProtectedTarget -> build models.ActionRequest -> publish -> confirm -> audit, executor.Execute) from eight genuinely different shapes: lock/unlock's \"settings_toggle\" (executor.ExecuteLock — a command that never resolves a user target and mutates groupsettings.Settings/Policies directly for a named lock); warn's \"warn_escalation\" (executor.ExecuteWarn — resolves a user target and applies the SAME protected-target policy as the plain shape, but then delegates entirely to the real, unmodified cmdhandler.handleWarn for the warn-count/escalation/confirmation/audit side effects instead of publishing one models.ActionRequest itself); exempt/unexempt/addvip/removevip's \"list_membership\" (executor.ExecuteListMembership — adds or removes a resolved user from a named settings list, e.g. groupsettings.Settings.Exemptions/VIPs, with zero protected-target policy and zero models.ActionRequest publish, delegating entirely to the real cmdhandler.handleExemptCommand/handleVIPCommand); settitle/cleartitle's \"custom_title\" (executor.ExecuteCustomTitle — delegates entirely to the real, unmodified cmdhandler.handleSetTitleCommand/handleClearTitleCommand, which resolve their own target internally); newfed/renamefed/joinfed/leavefed/fedinfo's \"federation_action\" (executor.ExecuteFederation — no user target at all, delegates entirely to one real, unmodified cmdhandler function selected by execution.federation_action.operation); scheduling.schedulepost's \"scheduled_post_action\" (executor.ExecuteScheduledPost — a TargetMessage command, no user target ever resolved, delegates entirely to the real, unmodified cmdhandler.handleSchedulePostCommand selected by execution.scheduled_post_action.operation; listposts/pausepost/resumepost/cancelpost are deliberately NOT part of this kind — see executor/scheduledpost.go's own doc comment); notes.savenote/notes.clearnote/filters.savefilter/filters.stopfilter's \"named_entry\" (executor.ExecuteNamedEntry — a group-scoped, string-keyed (not user-keyed) named-entry mutation, delegating entirely to one of four real, unmodified cmdhandler functions selected by execution.named_entry.entry + execution.named_entry.direction; getnote/listnotes/listfilters/clearfilters are deliberately NOT part of this kind — see executor/namedentry.go's own doc comment); and federation.fban/federation.unfban's \"federation_ban_action\" (executor.ExecuteFederationBan — resolves a real user target exactly like a plain-ActionType command, but delegates entirely to the real, unmodified cmdhandler.handleFBanCommand/handleUnFBanCommand for requireFederationAdmin gating, the fbanFanoutWarnThreshold size check, the pgstore.FBan/UnFBan record, and the per-group models.ActionBan/ActionUnban fan-out itself — a materially different shape from federation_action's TargetNone commands, since fban/unfban resolve a target AND fan out across every group in the federation; see executor/federationban.go's own doc comment). Omitted by every command migrated before this one (ban/mute/kick/promote/demote/unban/unmute) — a purely additive field, so those files need no change."
+        },
+        "settings_toggle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["direction"],
+          "description": "Required when kind is \"settings_toggle\" (see the if/then below); meaningless and never read otherwise.",
+          "properties": {
+            "direction": {
+              "type": "string",
+              "enum": ["lock", "unlock"],
+              "description": "Whether resolving a named lock under this command turns it ON (\"lock\", e.g. lock.yaml) or OFF (\"unlock\", unlock.yaml) — mirrors handler.go's own `action == models.ActionLockGroup` direction check."
+            },
+            "supports_mode": {
+              "type": "boolean",
+              "description": "Whether a trailing mode word (اخطار/سکوت/مسدود/...) may follow the lock name — true only for the \"lock\" direction (\"باز کردن لینک اخطار\" would be contradictory on unlock), matching handler.go's own `if action == models.ActionLockGroup` gate around splitLockMode."
+            }
+          }
+        },
+        "list_membership": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["list", "direction"],
+          "description": "Required when kind is \"list_membership\" (see the allOf below); meaningless and never read otherwise.",
+          "properties": {
+            "list": {
+              "type": "string",
+              "enum": ["exemptions", "vip", "fedadmins"],
+              "description": "Which named list this command's resolved target is added to or removed from — \"exemptions\" is groupsettings.Settings.Exemptions (exempt.yaml/unexempt.yaml), \"vip\" is groupsettings.Settings.VIPs (addvip.yaml/removevip.yaml), both GROUP-scoped. \"fedadmins\" (addfedadmin.yaml/removefedadmin.yaml) is the first FEDERATION-scoped list this kind describes — a pgstore roster (pgstore.AddFederationAdmin/RemoveFederationAdmin, the federation_admins table) gated by requireFederationAdmin instead of a groupsettings write, reusing this same add/remove-a-resolved-target shape across a different scope; see executor/listmembership.go's own doc comment. All three are deliberately separate lists, not aliases of one another — extend this enum, never repurpose an existing value, if a further list is migrated later."
+            },
+            "direction": {
+              "type": "string",
+              "enum": ["add", "remove"],
+              "description": "Whether resolving a target under this command adds it to the list (exempt.yaml/addvip.yaml) or removes it (unexempt.yaml/removevip.yaml)."
+            }
+          }
+        },
+        "custom_title": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["direction"],
+          "description": "Required when kind is \"custom_title\" (see the allOf below); meaningless and never read otherwise.",
+          "properties": {
+            "direction": {
+              "type": "string",
+              "enum": ["set", "clear"],
+              "description": "Whether this command sets a target's title (\"set\", settitle.yaml — may also read back the current title when no new text is given) or clears it (\"clear\", cleartitle.yaml)."
+            }
+          }
+        },
+        "federation_action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation"],
+          "description": "Required when kind is \"federation_action\" (see the allOf below); meaningless and never read otherwise.",
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": ["create", "rename", "join", "leave", "info"],
+              "description": "Which real cmdhandler function this command delegates to — \"create\" (newfed.yaml), \"rename\" (renamefed.yaml), \"join\" (joinfed.yaml), \"leave\" (leavefed.yaml), \"info\" (fedinfo.yaml). fedadmins/fedbans/addfedadmin/removefedadmin/fban/unfban are deliberately not represented here — left for a future pass, see federation.go's own doc comment."
+            }
+          }
+        },
+        "scheduled_post_action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation"],
+          "description": "Required when kind is \"scheduled_post_action\" (see the allOf below); meaningless and never read otherwise.",
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": ["create"],
+              "description": "Which real cmdhandler function this command delegates to — \"create\" (schedulepost.yaml, cmdhandler.handleSchedulePostCommand) is the only value implemented today. listposts/pausepost/resumepost/cancelpost are deliberately NOT represented here: each is an id-keyed lookup/status-mutation (parses a numeric post id out of Args, confirms group ownership) with no declarative-metadata benefit, the same reasoning that left /warns and allowlists.go's commands unmigrated in earlier phases — see executor/scheduledpost.go's own doc comment. Extend this enum, one value at a time, only if one of those four is ever genuinely migrated later."
+            }
+          }
+        },
+        "named_entry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["entry", "direction"],
+          "description": "Required when kind is \"named_entry\" (see the allOf below); meaningless and never read otherwise.",
+          "properties": {
+            "entry": {
+              "type": "string",
+              "enum": ["note", "filter", "mention", "domain"],
+              "description": "Which named-entry family this command mutates — \"note\" (Mongo-backed, mongostore.SaveNote/DeleteNote, savenote.yaml/clearnote.yaml), \"filter\" (groupsettings-backed text/media block-word list, settings.SaveFilter/DeleteFilter, savefilter.yaml/stopfilter.yaml), \"mention\" (groupsettings.Settings.AllowedUsernames, cmdhandler.handleAllowMentionCommand/handleUnallowMentionCommand, allowmention.yaml/unallowmention.yaml), or \"domain\" (groupsettings.Settings.AllowedDomains, cmdhandler.handleAllowLinkCommand/handleUnallowLinkCommand, allowlink.yaml/unallowlink.yaml). All four are string-keyed (an arbitrary trigger word, @username, or domain — never a resolved user id) — the reason this is its own kind rather than an extension of list_membership, whose \"list\" values (exemptions/vip) are always a resolved USER added to or removed from a settings list. mention/domain were added after note/filter: allowlists.go's commands were originally left unmigrated in Phase 3 (\"genuinely different shape\"), but re-investigation found they fit this exact kind — a single literal string argument, no second \"content\" piece, real handler does its own normalization/store/reply/audit. Extend this enum, never repurpose an existing value, if a further named-entry family is migrated later."
+            },
+            "direction": {
+              "type": "string",
+              "enum": ["add", "remove"],
+              "description": "Whether this command adds an entry (\"add\", savenote.yaml/savefilter.yaml) or removes one (\"remove\", clearnote.yaml/stopfilter.yaml). Mirrors list_membership.direction's own naming exactly, even though (unlike list_membership, where one real function handles both directions via its own bool parameter) each named_entry direction here is a genuinely separate real Go function — see executor/namedentry.go's own doc comment for why NamedEntryDeps has four distinct HandleXxx fields instead of two."
+            }
+          }
+        },
+        "federation_ban_action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation"],
+          "description": "Required when kind is \"federation_ban_action\" (see the allOf below); meaningless and never read otherwise.",
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": ["ban", "unban"],
+              "description": "Which real cmdhandler function this command delegates to — \"ban\" (fban.yaml, cmdhandler.handleFBanCommand) or \"unban\" (unfban.yaml, cmdhandler.handleUnFBanCommand). fedadmins/fedbans/addfedadmin/removefedadmin are deliberately not represented here — see executor/federationban.go's own doc comment for why those remain unmigrated."
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "kind": { "const": "settings_toggle" } },
+            "required": ["kind"]
+          },
+          "then": { "required": ["settings_toggle"] }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "list_membership" } },
+            "required": ["kind"]
+          },
+          "then": { "required": ["list_membership"] }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "custom_title" } },
+            "required": ["kind"]
+          },
+          "then": { "required": ["custom_title"] }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "federation_action" } },
+            "required": ["kind"]
+          },
+          "then": { "required": ["federation_action"] }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "scheduled_post_action" } },
+            "required": ["kind"]
+          },
+          "then": { "required": ["scheduled_post_action"] }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "named_entry" } },
+            "required": ["kind"]
+          },
+          "then": { "required": ["named_entry"] }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "federation_ban_action" } },
+            "required": ["kind"]
+          },
+          "then": { "required": ["federation_ban_action"] }
+        }
+      ]
+    },
+    "messages": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["success"],
+      "properties": {
+        "success": {
+          "type": "string",
+          "description": "An EXISTING locale.T key from settings/fa.json + settings/en.json — never a new key invented here. Phase 0's executor delegates the actual confirmation text to the existing per-action-type template (modActionConfirmText), which already produces this exact key, so this field documents/cross-checks the mapping rather than driving it directly."
+        },
+        "permission_denied": {
+          "type": "string",
+          "description": "Existing locale.T key. Not yet wired to a user-visible reply in Phase 0 — the old system denies permission silently (by design, see permissions.go's own doc comment) and Phase 0 preserves that exactly. Reserved for a later phase that intentionally changes this."
+        },
+        "target_not_found": {
+          "type": "string",
+          "description": "Existing locale.T key. Same Phase 0 status as permission_denied — reserved, not yet wired to a reply, to keep ban's failure behavior byte-identical to every other command's today."
+        }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event"],
+      "properties": {
+        "event": {
+          "type": "string",
+          "description": "The standardized UPPER_SNAKE audit event name this migration is converging on. IMPORTANT (see the Phase 0 report): pgstore.AuditEntry.Action is still written as the OLD lowercase action string (e.g. \"ban\") in Phase 0, because shared/pgstore/store.go and shared/pgstore/learning.go both filter audit_log with `action IN ('ban', ...)` today — writing this standardized name there instead would silently break /banlist, ban counts and learning-worker's mining for every ban that goes through the new path. This field is recorded in the audit row's Metadata (key \"engine_event\") instead, until every one of those SQL consumers is migrated too (a Phase 2+ concern).",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        }
+      }
+    },
+    "simulation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Reserved for Phase 5's dry-run/replay work. Not consulted by Phase 0's executor at all."
+        }
+      }
+    }
+  }
+}

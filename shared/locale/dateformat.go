@@ -9,8 +9,37 @@ package locale
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/mrjvadi/antispamV2/shared/enumwords"
 )
+
+// TimezoneForLanguage maps a group's configured language to a stable IANA
+// timezone name (never a numeric offset, so daylight-saving transitions
+// stay correct) — moved here 2026-08-27 from
+// services/command-handler/cmdhandler/nightmode.go's private
+// timezoneForGroupLanguage so a second service (events-manager, rendering
+// the welcome message's date/time) can share the exact same mapping
+// instead of forking its own copy; cmdhandler now just delegates to this.
+func TimezoneForLanguage(lang Lang) string {
+	base := strings.ToLower(string(lang))
+	if i := strings.IndexAny(base, "-_"); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "fa":
+		return "Asia/Tehran"
+	case "tr":
+		return "Europe/Istanbul"
+	case "ar":
+		return "Asia/Riyadh"
+	case "ru":
+		return "Europe/Moscow"
+	default:
+		return "UTC"
+	}
+}
 
 // FormatDate renders t in loc's wall-clock time using lang's calendar
 // (calendarFor), month names, digit set and field order. loc == nil is
@@ -35,6 +64,24 @@ func FormatDate(lang Lang, t time.Time, loc *time.Location) string {
 	default:
 		return month + " " + day + ", " + year
 	}
+}
+
+// FormatWeekday renders t's day-of-week name in lang, via the weekday enum
+// (settings/enums.json's "weekday.0".."weekday.6" — 0=Sunday, matching
+// Go's time.Weekday numbering directly, so no re-mapping is needed).
+// Calendar-independent: a Thursday is a Thursday in Gregorian and Jalali
+// alike, only the name differs by language. Built 2026-08-27 for the
+// welcome message's "پنجشنبه ۰۵ شهریور ۱۴۰۵" date shape — FormatDate alone
+// never included a weekday name because nothing had asked for one yet.
+func FormatWeekday(lang Lang, t time.Time, loc *time.Location) string {
+	if loc == nil {
+		loc = time.UTC
+	}
+	local := t.In(loc)
+	if word, ok := enumwords.DisplayWord("weekday", string(lang), strconv.Itoa(int(local.Weekday()))); ok {
+		return word
+	}
+	return local.Weekday().String()
 }
 
 // FormatTime renders t's wall-clock hour:minute in loc, using lang's digit

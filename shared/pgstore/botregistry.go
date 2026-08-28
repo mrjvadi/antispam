@@ -34,6 +34,35 @@ func (s *Store) RemoveBotGroupPermission(ctx context.Context, botID, groupID int
 	return err
 }
 
+// ListDistinctGroupIDs returns every group ID any bot has ever recorded a
+// membership/promotion event for — independent of whether /setup was ever
+// run there. 2026-08-25 fix ("من همه‌ی گروه‌ها رو نمی‌بینم"): /superpanel's
+// group picker previously sourced its list purely from
+// groupsettings.ListAllGroupIDs (Mongo group_settings docs, only created
+// by /setup), so a group the bot was added to but where an admin never
+// typed /setup — plausible fleet-wide after the earlier ransomware/DB-wipe
+// incident forced re-setup everywhere — was invisible to a root admin
+// even though the bot is actively a member. bot_group_permissions is
+// written the moment the bot's own membership/promotion event arrives,
+// making it the more complete "does the bot know this group exists" source.
+func (s *Store) ListDistinctGroupIDs(ctx context.Context) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT group_id FROM bot_group_permissions`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // GetBotGroupPermissions returns every bot's recorded permissions for a
 // group — the candidate list shared/botregistry caches in Redis.
 func (s *Store) GetBotGroupPermissions(ctx context.Context, groupID int64) ([]BotGroupPermission, error) {
