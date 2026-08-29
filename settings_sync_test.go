@@ -11,10 +11,11 @@ import (
 )
 
 // TestEmbeddedFilesMatchSettingsSource guards the rule settled 2026-08-12:
-// settings/*.json is the one place these 4 files get hand-edited (see
-// settings/README.md). shared/locale/lang/*.json and
-// shared/commands/triggers.json exist only because Go's //go:embed can't
-// reach outside its own package directory — they are a mechanical mirror,
+// settings/*.json is the one place these 2 files get hand-edited (see
+// settings/README.md — emoji.json/enums.json/commands.json all moved out
+// to config/locale/*.yaml on 2026-08-29, see the tests below).
+// shared/locale/lang/*.json exists only because Go's //go:embed can't
+// reach outside its own package directory — it is a mechanical mirror,
 // produced by scripts/sync-embedded-locale.sh, never a second source of
 // truth. If someone edits shared/ directly (or forgets to run the sync
 // script after editing settings/), this test fails immediately instead of
@@ -27,8 +28,6 @@ func TestEmbeddedFilesMatchSettingsSource(t *testing.T) {
 	}{
 		{"settings/fa.json", "shared/locale/lang/fa.json"},
 		{"settings/en.json", "shared/locale/lang/en.json"},
-		{"settings/emoji.json", "shared/locale/lang/emoji.json"},
-		{"settings/commands.json", "shared/commands/triggers.json"},
 	}
 
 	for _, p := range pairs {
@@ -46,8 +45,9 @@ func TestEmbeddedFilesMatchSettingsSource(t *testing.T) {
 	}
 }
 
-// TestEnumsEmbeddedMatchesConfigSource and TestEmojiEmbeddedMatchesConfigSource
-// are enums.json/emoji.json's own version of the check above — both moved
+// TestEnumsEmbeddedMatchesConfigSource, TestEmojiEmbeddedMatchesConfigSource,
+// and TestCommandsEmbeddedMatchesConfigSource are enums.json/emoji.json/
+// commands.json's own version of the check above — all three moved
 // 2026-08-29 from settings/*.json into config/locale/*.yaml (explicit
 // user request "قوانین داخل config"), so the mirror comparison is
 // semantic (decode both generically, deep-equal), not byte-exact: the
@@ -60,6 +60,10 @@ func TestEnumsEmbeddedMatchesConfigSource(t *testing.T) {
 
 func TestEmojiEmbeddedMatchesConfigSource(t *testing.T) {
 	assertYAMLSourceMatchesJSONEmbedded(t, "config/locale/emoji.yaml", "shared/locale/lang/emoji.json")
+}
+
+func TestCommandsEmbeddedMatchesConfigSource(t *testing.T) {
+	assertYAMLSourceMatchesJSONEmbedded(t, "config/locale/commands.yaml", "shared/commands/triggers.json")
 }
 
 func assertYAMLSourceMatchesJSONEmbedded(t *testing.T, sourcePath, embeddedPath string) {

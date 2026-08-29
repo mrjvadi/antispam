@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antispamv2.internal/schemas/locale-commands.schema.json",
+  "title": "Command trigger-word catalog",
+  "description": "config/locale/commands.yaml's own schema (2026-08-29, moved from settings/commands.json, 'قوانین داخل config'). Two-level grouping — {object: {action: entry}} — purely for readability; the real command identity is always entry.id, never a group/action key. shared/commands (nestedschema.go's flattenNestedTriggers) is the only reader.",
+  "type": "object",
+  "propertyNames": {
+    "pattern": "^[a-z][a-z0-9_]*$",
+    "description": "The object/concept a group of sibling commands acts on (e.g. \"ban\", \"autolock\") — for file readability only, never read by Go code."
+  },
+  "additionalProperties": {
+    "type": "object",
+    "minProperties": 1,
+    "propertyNames": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "The action performed within this group's concept (e.g. \"set\"/\"clear\"/\"get\"/\"list\", or a bespoke verb like \"resync\"/\"checkin\" where none of the common ones fit) — for file readability only, never read by Go code."
+    },
+    "additionalProperties": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "The real, canonical command id (shared/commands.ID string) this entry's trigger words resolve to — the only field Go code actually keys off."
+        },
+        "en": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "English trigger words/phrases for this command — always accepted regardless of a group's configured language."
+        },
+        "fa": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Persian trigger words/phrases for this command — accepted only in a group configured for Persian (alongside English)."
+        }
+      }
+    }
+  }
+}

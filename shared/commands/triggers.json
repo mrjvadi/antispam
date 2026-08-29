@@ -63,18 +63,6 @@
       "id": "restore"
     }
   },
-  "currentsettings": {
-    "get": {
-      "en": [
-        "settings",
-        "currentsettings"
-      ],
-      "fa": [
-        "تنظیمات"
-      ],
-      "id": "currentsettings"
-    }
-  },
   "ban": {
     "clear": {
       "en": [
@@ -259,6 +247,18 @@
         "پیشوند"
       ],
       "id": "setcommandword"
+    }
+  },
+  "currentsettings": {
+    "get": {
+      "en": [
+        "settings",
+        "currentsettings"
+      ],
+      "fa": [
+        "تنظیمات"
+      ],
+      "id": "currentsettings"
     }
   },
   "echo": {
@@ -1185,6 +1185,68 @@
       "id": "leaderboard"
     }
   },
+  "reinstall": {
+    "ai": {
+      "en": [
+        "reinstall ai group"
+      ],
+      "fa": [
+        "نصب مجدد گروه هوش مصنوعی"
+      ],
+      "id": "reinstall_ai"
+    },
+    "chat": {
+      "en": [
+        "reinstall chat group",
+        "reinstall chat"
+      ],
+      "fa": [
+        "نصب مجدد گروه چت"
+      ],
+      "id": "reinstall_chat"
+    },
+    "do": {
+      "en": [
+        "reinstall"
+      ],
+      "fa": [
+        "نصب مجدد"
+      ],
+      "id": "reinstall"
+    },
+    "education": {
+      "en": [
+        "reinstall education group",
+        "reinstall course group"
+      ],
+      "fa": [
+        "نصب مجدد گروه آموزشی",
+        "نصب مجدد گروه آموزش"
+      ],
+      "id": "reinstall_education"
+    },
+    "gaming": {
+      "en": [
+        "reinstall gaming group"
+      ],
+      "fa": [
+        "نصب مجدد گروه گیمینگ",
+        "نصب مجدد گروه بازی"
+      ],
+      "id": "reinstall_gaming"
+    },
+    "programming": {
+      "en": [
+        "reinstall programming group",
+        "reinstall coding group"
+      ],
+      "fa": [
+        "نصب مجدد گروه برنامه نویسی",
+        "نصب مجدد گروه برنامه‌نویسی"
+      ],
+      "id": "reinstall_programming"
+    }
+  },
   "report": {
     "do": {
       "en": [
@@ -1281,15 +1343,14 @@
     }
   },
   "setup": {
-    "do": {
+    "ai": {
       "en": [
-        "setup"
+        "setup ai group"
       ],
       "fa": [
-        "راه اندازی",
-        "نصب"
+        "نصب گروه هوش مصنوعی"
       ],
-      "id": "setup"
+      "id": "setup_ai"
     },
     "chat": {
       "en": [
@@ -1301,25 +1362,15 @@
       ],
       "id": "setup_chat"
     },
-    "programming": {
+    "do": {
       "en": [
-        "setup programming group",
-        "setup coding group"
+        "setup"
       ],
       "fa": [
-        "نصب گروه برنامه نویسی",
-        "نصب گروه برنامه‌نویسی"
+        "راه اندازی",
+        "نصب"
       ],
-      "id": "setup_programming"
-    },
-    "ai": {
-      "en": [
-        "setup ai group"
-      ],
-      "fa": [
-        "نصب گروه هوش مصنوعی"
-      ],
-      "id": "setup_ai"
+      "id": "setup"
     },
     "education": {
       "en": [
@@ -1341,68 +1392,17 @@
         "نصب گروه بازی"
       ],
       "id": "setup_gaming"
-    }
-  },
-  "reinstall": {
-    "do": {
-      "en": [
-        "reinstall"
-      ],
-      "fa": [
-        "نصب مجدد"
-      ],
-      "id": "reinstall"
-    },
-    "chat": {
-      "en": [
-        "reinstall chat group",
-        "reinstall chat"
-      ],
-      "fa": [
-        "نصب مجدد گروه چت"
-      ],
-      "id": "reinstall_chat"
     },
     "programming": {
       "en": [
-        "reinstall programming group",
-        "reinstall coding group"
+        "setup programming group",
+        "setup coding group"
       ],
       "fa": [
-        "نصب مجدد گروه برنامه نویسی",
-        "نصب مجدد گروه برنامه‌نویسی"
+        "نصب گروه برنامه نویسی",
+        "نصب گروه برنامه‌نویسی"
       ],
-      "id": "reinstall_programming"
-    },
-    "ai": {
-      "en": [
-        "reinstall ai group"
-      ],
-      "fa": [
-        "نصب مجدد گروه هوش مصنوعی"
-      ],
-      "id": "reinstall_ai"
-    },
-    "education": {
-      "en": [
-        "reinstall education group",
-        "reinstall course group"
-      ],
-      "fa": [
-        "نصب مجدد گروه آموزشی",
-        "نصب مجدد گروه آموزش"
-      ],
-      "id": "reinstall_education"
-    },
-    "gaming": {
-      "en": [
-        "reinstall gaming group"
-      ],
-      "fa": [
-        "نصب مجدد گروه گیمینگ",
-        "نصب مجدد گروه بازی"
-      ],
-      "id": "reinstall_gaming"
+      "id": "setup_programming"
     }
   },
   "start": {

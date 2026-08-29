@@ -163,7 +163,7 @@ func (s *Service) publishEmojiIfChanged(lastHash string) string {
 // its own KV bucket (shared/commands.TriggersKVBucket) so a trigger-word
 // edit doesn't nudge every service's text-catalog watcher for no reason.
 func (s *Service) publishTriggersIfChanged(lastHash string) string {
-	triggers := commands.BuildTriggersFromDir(s.dir, s.log)
+	triggers := commands.BuildTriggersFromDir(s.configLocaleDir, s.log)
 
 	raw, err := json.Marshal(triggers)
 	if err != nil {

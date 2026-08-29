@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -11,25 +12,26 @@ import (
 	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
+	"gopkg.in/yaml.v3"
 )
 
 // triggers.json is a generated mirror, not a hand-edited source —
-// settings/commands.json (repo root) is where this actually gets edited;
-// //go:embed can't reach outside this package directory, so this file
-// exists purely to satisfy that constraint. Run
-// scripts/sync-embedded-locale.sh after editing settings/, and see
+// config/locale/commands.yaml (2026-08-29: moved from settings/
+// commands.json, "قوانین داخل config") is where this actually gets
+// edited; //go:embed can't reach outside this package directory, so this
+// file exists purely to satisfy that constraint. Run
+// scripts/sync-embedded-locale.sh after editing, and see
 // settings_sync_test.go (repo root) for the guard that fails if the two
 // ever drift.
 //
 //go:embed triggers.json
 var embeddedTriggersFS embed.FS
 
-// triggersOverrideFile is the reserved filename inside LOCALE_LANG_DIR that
-// holds command-trigger overrides — same directory shared/locale already
-// watches (via its own reserved "emoji.json"), so operators manage one
-// directory, not one per dataset. Same reasoning as locale's reserved
-// filenames: this is not a language, so it must never collide with one.
-const triggersOverrideFile = "commands.json"
+// triggersOverrideFile names config/locale/commands.yaml — still
+// live-relayed by locale-service within ~1s of an edit (config/ is
+// bind-mounted for that one service, see docker-compose.yml), same as
+// before the move.
+const triggersOverrideFile = "commands.yaml"
 
 var reloadMu sync.Mutex
 
@@ -54,7 +56,7 @@ func freshTriggerBaseline() map[string]map[string][]string {
 }
 
 // BuildTriggersFromDir rebuilds the full trigger catalog from the embedded
-// baseline plus <dir>/commands.json (if present) — the triggers.json
+// baseline plus <dir>/commands.yaml (if present) — the triggers.json
 // equivalent of shared/locale's BuildFromDir. No extra/-style subfolder:
 // unlike a whole new language, adding a brand new command's triggers isn't
 // meaningful without also adding the command's ID/Route/Perm in Go, so
@@ -72,7 +74,27 @@ func BuildTriggersFromDir(dir string, log *logger.Logger) map[string]map[string]
 		// contract as every other layer in this project's config loading.
 		return next
 	}
-	overrides, err := unmarshalNestedTriggers(raw)
+	// commands.yaml is YAML; unmarshalNestedTriggers only speaks JSON (it
+	// also decodes the embedded baseline, which stays JSON) — bounce
+	// through a generic decode + JSON re-encode first, same trick as
+	// shared/locale's emoji registry and shared/enumwords' enum catalog.
+	var generic map[string]map[string]map[string]any
+	if err := yaml.Unmarshal(raw, &generic); err != nil {
+		if log != nil {
+			log.Warn("commands: reading trigger override failed — keeping previous catalog",
+				logger.String("path", path), logger.Error(err))
+		}
+		return next
+	}
+	converted, err := json.Marshal(generic)
+	if err != nil {
+		if log != nil {
+			log.Warn("commands: re-encoding trigger override failed — keeping previous catalog",
+				logger.String("path", path), logger.Error(err))
+		}
+		return next
+	}
+	overrides, err := unmarshalNestedTriggers(converted)
 	if err != nil {
 		if log != nil {
 			log.Warn("commands: reading trigger override failed — keeping previous catalog",
@@ -105,8 +127,10 @@ func reloadOnce(dir string, log *logger.Logger) {
 // Configure points the trigger catalog at an external directory: loads it
 // once immediately (blocking) and reloads every interval in the background
 // until ctx is cancelled — same shape as shared/locale.Configure, and
-// intended to be pointed at the very same LOCALE_LANG_DIR (commands.json
-// lives alongside fa.json/en.json/emoji.json there). dir == "" disables
+// intended to be pointed at config/locale/ (commands.yaml lives alongside
+// emoji.yaml there, both migrated off settings/ on 2026-08-29; only
+// locale-service's own Start actually calls the equivalent of this in
+// production — see this package's kv.go doc comment). dir == "" disables
 // the whole layer.
 func Configure(ctx context.Context, dir string, interval time.Duration, log *logger.Logger) {
 	if dir == "" {

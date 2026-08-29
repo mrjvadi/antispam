@@ -29,6 +29,34 @@ func writeJSON(t *testing.T, path string, content string) {
 	}
 }
 
+// TestBuildTriggersFromDir_LoadsTheRealShippedYAML proves BuildTriggersFromDir
+// actually parses the real config/locale/commands.yaml (YAML syntax, not
+// just the JSON-flow-syntax fixtures every other test in this file uses)
+// — the one thing none of those synthetic fixtures can catch, since valid
+// JSON happens to also be valid YAML flow syntax.
+func TestBuildTriggersFromDir_LoadsTheRealShippedYAML(t *testing.T) {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, statErr := os.Stat(filepath.Join(dir, "go.work")); statErr == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("could not find repo root (go.work)")
+		}
+		dir = parent
+	}
+
+	triggers := BuildTriggersFromDir(filepath.Join(dir, "config", "locale"), nil)
+	words, ok := triggers["ban"]
+	if !ok || len(words["fa"]) == 0 {
+		t.Fatalf(`triggers["ban"] = %+v, ok=%v, want a non-empty "fa" word list`, words, ok)
+	}
+}
+
 func TestConfigureEmptyDirIsNoop(t *testing.T) {
 	resetIndexForTest(t)
 	Configure(t.Context(), "", time.Hour, nil)
@@ -99,12 +127,11 @@ func TestConfigureRevertsWhenOverrideFileRemoved(t *testing.T) {
 	}
 }
 
-// triggersOverrideFile is a reserved filename, same guarantee shared/locale
-// gives emoji.json inside the same directory: it must never accidentally
-// collide with anything else read from LOCALE_LANG_DIR.
-func TestOverrideFilenameIsCommandsJSON(t *testing.T) {
-	if triggersOverrideFile != "commands.json" {
-		t.Fatalf("triggersOverrideFile = %q, want \"commands.json\" (documented in README/.env.example)", triggersOverrideFile)
+// triggersOverrideFile names config/locale/commands.yaml (2026-08-29:
+// moved from settings/commands.json, "قوانین داخل config").
+func TestOverrideFilenameIsCommandsYAML(t *testing.T) {
+	if triggersOverrideFile != "commands.yaml" {
+		t.Fatalf("triggersOverrideFile = %q, want \"commands.yaml\"", triggersOverrideFile)
 	}
 }
 

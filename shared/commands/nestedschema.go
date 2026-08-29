@@ -2,11 +2,13 @@ package commands
 
 import "encoding/json"
 
-// nestedschema.go is the on-disk shape of settings/commands.json:
-// commands grouped by the object they act on, then by the action they
-// perform on it (2026-08-26 restructuring — the old file was one flat
-// {commandID: {en, fa}} object, hard to scan across ~150 entries with no
-// grouping at all).
+// nestedschema.go is the on-disk shape of config/locale/commands.yaml
+// (2026-08-29: moved here from settings/commands.json, "قوانین داخل
+// config" — same nested shape, same flattening, just a different home
+// and format): commands grouped by the object they act on, then by the
+// action they perform on it (2026-08-26 restructuring — the old file was
+// one flat {commandID: {en, fa}} object, hard to scan across ~150 entries
+// with no grouping at all).
 //
 //	{
 //	  "titleuser": {
@@ -20,12 +22,14 @@ import "encoding/json"
 //	  }
 //	}
 //
-// Action keys are a small closed vocabulary (set/clear/add/remove/get/
-// list/do) — "do" covers the genuine one-shot/awkward fits (kick, del,
-// setup, ping, ...) that don't decompose into a value's lifecycle. A
-// command with no natural sibling still gets its own single-entry group
-// named after itself, not a catch-all bucket — grouping by concept, even a
-// concept with one member, is what makes the file scannable.
+// Action keys started as a small closed vocabulary (set/clear/add/remove/
+// get/list/do) but grew organically as more groups were added — a bespoke
+// verb (resync/checkin/setpolicy/...) is fine wherever none of the common
+// ones fit; nothing here or in config/schemas/locale-commands.schema.json
+// enumerates a fixed set. A command with no natural sibling still gets its
+// own single-entry group named after itself, not a catch-all bucket —
+// grouping by concept, even a concept with one member, is what makes the
+// file scannable.
 //
 // This is purely a disk-format concern: flattenNestedTriggers converts it
 // into the flat map[commandID]map[lang][]word shape every downstream
