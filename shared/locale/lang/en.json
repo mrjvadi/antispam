@@ -481,7 +481,7 @@
   "cmd.settitle_confirm": "› User ( {mention} )\n›› title changed to [ %[1]s ]!",
   "cmd.cleartitle_confirm": "› User ( {mention} )\n›› title removed!",
   "cmd.setgrouptitle_confirm": "› Group\n›› title changed to [ %[1]s ]!",
-  "cmd.setup_footer": "{emoji:book} Help: <code>help</code>\n{emoji:settings} Settings panel: <code>panel</code>\n{emoji:reload} Change language: <code>setlanguage</code>",
+  "cmd.setup_footer": "{emoji:book} Help: <code>help</code>\n{emoji:settings} Settings panel: <code>panel</code>\n{emoji:reload} Change language: <code>setlanguage</code>\n{emoji:reload} Reset and reinstall: <code>reinstall chat group</code> (or programming/ai/education/gaming)",
   "cmd.setup_installed": "{emoji:shield_ok} <b>All set! The bot is now active and protecting this group.</b>",
   "cmd.setup_reinstalled": "{emoji:shield_ok} <b>This group's previous settings were reset and reinstalled with this profile.</b>",
   "cmd.setup_reinstalled": "{emoji:shield_ok} <b>This group's previous settings were reset and reinstalled with this profile.</b>",

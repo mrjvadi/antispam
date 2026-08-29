@@ -481,7 +481,7 @@
   "cmd.settitle_confirm": "› کاربر ( {mention} )\n›› لقبش به [ %[1]s ] تغییر کرد!",
   "cmd.cleartitle_confirm": "› کاربر ( {mention} )\n›› لقبش برداشته شد!",
   "cmd.setgrouptitle_confirm": "› گروه\n›› عنوانش به [ %[1]s ] تغییر کرد!",
-  "cmd.setup_footer": "{emoji:book} راهنما: <code>راهنما</code>\n{emoji:settings} پنل تنظیمات: <code>پنل</code>\n{emoji:reload} تغییر زبان: <code>تنظیم زبان</code>",
+  "cmd.setup_footer": "{emoji:book} راهنما: <code>راهنما</code>\n{emoji:settings} پنل تنظیمات: <code>پنل</code>\n{emoji:reload} تغییر زبان: <code>تنظیم زبان</code>\n{emoji:reload} ریست و نصب دوباره: <code>نصب مجدد گروه چت</code> (یا برنامه‌نویسی/هوش مصنوعی/آموزشی/گیمینگ)",
   "cmd.setup_installed": "{emoji:shield_ok} <b>همه چی آماده‌ست! ربات با موفقیت روی این گروه فعال شد.</b>",
   "cmd.setup_reinstalled": "{emoji:shield_ok} <b>تنظیمات قبلی این گروه بازنشانی شد و دوباره طبق این پروفایل نصب شد.</b>",
   "cmd.setup_already_done": "{emoji:idea} <b>این گروه از قبل تنظیم شده</b>\nتنظیمات فعلی‌ت دست‌نخورده باقی موند.\n\n{emoji:arrow_right} <i>برای تغییر تنظیمات از <code>/panel</code> استفاده کن.</i>",
