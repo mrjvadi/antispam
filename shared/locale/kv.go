@@ -13,7 +13,7 @@ import (
 
 // Push distribution over JetStream KV, layered on top of the file-based
 // Configure/reload.go mechanism rather than replacing it: services/
-// locale-service is the only process that still reads LOCALE_LANG_DIR from
+// locale-service is the only process that still reads config/locale/ from
 // disk (via Configure) — every other service now gets the merged catalog
 // pushed to it over NATS the moment locale-service republishes, instead of
 // each of the 11 services independently polling a mounted directory every

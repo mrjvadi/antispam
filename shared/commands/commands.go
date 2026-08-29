@@ -8,9 +8,9 @@
 //
 // Trigger words themselves live in triggers.json, not in this file — same
 // reasoning and same three-layer shape as shared/locale's catalog
-// (embedded baseline → optional LOCALE_LANG_DIR/commands.json override →
+// (embedded baseline → optional config/locale/commands.yaml override →
 // NATS KV distribution, see reload.go/kv.go): adding a language's word for
-// an existing command is a pure JSON edit, no rebuild required. ID, Route
+// an existing command is a pure YAML edit, no rebuild required. ID, Route
 // and Perm stay Go constants here because they're routing/authorization
 // logic, not translatable text.
 //

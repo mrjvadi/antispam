@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antispamv2.internal/schemas/locale-text.schema.json",
+  "title": "Locale text catalog",
+  "description": "config/locale/{fa,en}.yaml and config/locale/extra/<code>.yaml's shared schema (2026-08-29, moved from settings/{fa,en}.json + settings/extra/<code>.json, 'قوانین داخل config'). A flat key -> localized-string map — every reply this project sends goes through shared/locale.T(lang, key, ...) instead of a Go string literal. Values may contain %-verbs (Sprintf placeholders, filled in by the T() call site) and {emoji:name} tokens (resolved against config/locale/emoji.yaml) — this schema does not itself validate either, since both are call-site contracts, not structural ones.",
+  "type": "object",
+  "propertyNames": {
+    "pattern": "^[a-z][a-z0-9_.]*$",
+    "description": "A dotted locale key (e.g. \"cmd.mod_ban_done\", \"settings.label.warn_limit\")."
+  },
+  "additionalProperties": {
+    "type": "string",
+    "description": "The localized text for this key. May be empty (an intentionally blank override) but every key must map to a plain string, never a nested object/array."
+  }
+}

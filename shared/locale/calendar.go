@@ -16,10 +16,10 @@
 // calendar the overwhelming majority of locales actually use.
 //
 // Month names come from shared/enumwords' gregorian_month/jalali_month
-// catalogs (settings/enums.json), not a second, locale.T()-only word
+// catalogs (config/locale/enums.yaml), not a second, locale.T()-only word
 // list — corrected 2026-08-18 after first landing them directly in
-// settings/fa.json/en.json ("این‌ها رو باید مثل enums می‌ذاشتی چون داخل
-// متن‌های ربات هم از این‌ها استفاده می‌کنیم"): a future feature that
+// fa.yaml/en.yaml ("این‌ها رو باید مثل enums می‌ذاشتی چون داخل متن‌های
+// ربات هم از این‌ها استفاده می‌کنیم"): a future feature that
 // needs to *parse* a typed month name (e.g. a scheduled-post date) needs
 // the exact same word list this display path renders, so both directions
 // share the one catalog instead of risking two copies drifting apart.

@@ -89,14 +89,14 @@ Enterprise-scale Telegram anti-spam system.
    `//go:embed` داخل باینری کامپایل میشن. یعنی ربات با صفر کانفیگ درست
    کار می‌کنه؛ این تضمین هیچ‌وقت زیر پا گذاشته نمیشه.
 2. **override اختیاری از دیسک** — یک سرویس مستقل و تک‌نمونه به اسم
-   **`locale-service`** پوشه‌ی `LOCALE_LANG_DIR` رو زیر نظر می‌گیره. محل ثابتِ
-   این override ها فولدر **[`settings/`](settings/README.md)** در ریشه‌ی
-   پروژه‌ست — در docker-compose خودکار mount میشه، همیشه هست، پیدا کردنش
-   راحته:
-   - `<dir>/fa.json`، `<dir>/en.json` — override تک‌تک کلیدهای یک زبان
+   **`locale-service`** پوشه‌ی `config/locale/` رو زیر نظر می‌گیره
+   (۲۰۲۶-۰۸-۲۹: قبلاً `settings/` + متغیر `LOCALE_LANG_DIR` بود؛ «قوانین
+   داخل config» — کاملاً منتقل شد، این تنها سرویسیه که `config/` رو زنده
+   bind-mount می‌کنه به‌جای فقط baked-into-image خوندنش، دقیقاً برای همین):
+   - `<dir>/fa.yaml`، `<dir>/en.yaml` — override تک‌تک کلیدهای یک زبان
      شناخته‌شده؛ کلیدی که در فایل نباشه همون مقدار پیش‌فرض embedded رو داره.
-   - `<dir>/extra/<code>.json` — یک زبان کاملاً جدید، فقط با گذاشتن فایل
-     خودکار شناسایی میشه (مثلاً `extra/tr.json` → بلافاصله `tr` یک زبان
+   - `<dir>/extra/<code>.yaml` — یک زبان کاملاً جدید، فقط با گذاشتن فایل
+     خودکار شناسایی میشه (مثلاً `extra/tr.yaml` → بلافاصله `tr` یک زبان
      فعال میشه)، بدون تغییر کد Go و بدون ریستارت دستی.
 3. **توزیع با NATS (نه polling در هر سرویس)** — `locale-service` تنها
    سرویسیه که دیسک رو می‌خونه؛ هر بار که کاتالوگ واقعاً عوض بشه (مقایسه‌ی
@@ -104,8 +104,8 @@ Enterprise-scale Telegram anti-spam system.
    (`locale-catalog`) می‌نویسه. ۱۱ سرویس دیگه فقط `locale.Watch(ctx, js, log)`
    رو صدا می‌زنن (همین الان در `shared/bootstrap.Run` سیم‌کشی شده، پس
    خودکار روی همه اعمال میشه) — به محض publish شدن، آپدیت رو می‌گیرن، بدون
-   نیاز به mount کردن `LOCALE_LANG_DIR` روی خودشون و بدون منتظر ماندن برای
-   تیک بعدی. یک سرویس تازه‌استارت‌شده هم چون KV Watch مقدار «فعلی» رو
+   نیاز به mount کردن `config/` روی خودشون و بدون منتظر ماندن برای تیک
+   بعدی. یک سرویس تازه‌استارت‌شده هم چون KV Watch مقدار «فعلی» رو
    بلافاصله (نه فقط تغییرات بعدی) تحویل میده، از همون لحظه‌ی اول آخرین
    کاتالوگ رو داره.
 
@@ -127,16 +127,17 @@ Enterprise-scale Telegram anti-spam system.
   `premium_id` اختیاریه و توی baseline embedded همیشه خالیه — چون شناسه‌ی
   ایموجی پرمیوم مال یک ربات/عملیات خاصه، نه یک پیش‌فرض عمومی برای هر
   دیپلوی.
-- **override اختیاری** — `<LOCALE_LANG_DIR>/emoji.json`؛ اینجاست که
-  `premium_id` واقعی رو ست می‌کنی، مثلاً:
-  ```json
-  {"toggle_on": {"fallback": "🟢", "premium_id": "5983064643633943612"}}
+- **override اختیاری** — `config/locale/emoji.yaml` (۲۰۲۶-۰۸-۲۹: قبلاً
+  `<LOCALE_LANG_DIR>/emoji.json`، «قوانین داخل config»؛ زنده‌بودنش حفظ
+  شده)؛ اینجاست که `premium_id` واقعی رو ست می‌کنی، مثلاً:
+  ```yaml
+  toggle_on: {fallback: 🟢, premium_id: "5983064643633943612"}
   ```
   یک override کل entry رو جایگزین می‌کنه (نه فیلد به فیلد) — اگه هم
   `fallback` هم `premium_id` می‌خوای، هر دو رو بنویس. برخلاف زبان‌ها پوشه‌ی
   `extra/` نداره چون لازم نیست: اضافه‌کردن یک `name` کاملاً جدید همین‌جوری
-  هم فقط ویرایش JSONه — همون فایل + استفاده از `{emoji:name-جدید}` در
-  `fa.json`/`en.json`، بدون هیچ تغییر کد.
+  هم فقط ویرایش YAMLه — همون فایل + استفاده از `{emoji:name-جدید}` در
+  `fa.yaml`/`en.yaml`، بدون هیچ تغییر کد.
 - **توزیع با NATS KV** — روی bucket جدای `locale-emoji`
   (`locale.PublishEmojiRegistry`/`locale.WatchEmoji`)، مستقل از bucket متن
   (`locale-catalog`) تا ویرایش یکی، watcherِ اون یکی رو بی‌جهت تکون نده.
@@ -144,7 +145,7 @@ Enterprise-scale Telegram anti-spam system.
 هر `{emoji:name}` در لحظه‌ی رندر با `locale.Emoji(name, fallback)` جایگزین
 میشه: اگه برای اون `name` یک `premium_id` ثبت شده باشه به شکل `<tg-emoji>`
 رندر میشه، وگرنه همون ایموجی یونیکدِ رجیستری. یک `name` ناشناخته عمداً به
-شکل متن خام (`{emoji:xxx}`) باقی می‌مونه تا تایپوی یک ادیت JSON فوراً توی
+شکل متن خام (`{emoji:xxx}`) باقی می‌مونه تا تایپوی یک ادیت YAML فوراً توی
 خروجی واقعی ربات دیده بشه، نه این‌که بی‌صدا خالی بشه.
 
 **روی دکمه‌ها** (که HTML/entity اصلاً پشتیبانی نمی‌کنن) این مکانیزم فرق
@@ -152,7 +153,7 @@ Enterprise-scale Telegram anti-spam system.
 `icon_custom_emoji_id` (ایموجی پرمیوم کنار متن دکمه) و `style`
 (`primary`/`success`/`danger`، رنگ واقعی دکمه). `/panel` از هر دو استفاده
 می‌کنه: هر toggle فعال رنگ سبز می‌گیره (`style: "success"`)، و اگه
-`emoji.json`ی name به اسم `"toggle_on"` یک `premium_id` داشته باشه، همون
+`emoji.yaml`ی name به اسم `"toggle_on"` یک `premium_id` داشته باشه، همون
 ایموجی هم کنار متنش نشون داده میشه (`locale.PremiumEmojiID("toggle_on")`).
 دکمه‌های ناوبری خالص (برگشت، صفحه‌ی قبل/بعد، بستن) رنگ قرمز می‌گیرن
 (`style: "danger"`)؛ بقیه‌ی دکمه‌ها (منوهای بخش، تایید/رد صف بازبینی، ...)
@@ -161,12 +162,12 @@ Enterprise-scale Telegram anti-spam system.
 صاحبش پرمیوم داره — در غیر این صورت **کل ارسال رد میشه**، نه فقط ایموجی
 حذف بشه؛ تا مطمئن نیستید این فیلد رو خالی نگه دارید.
 
-رنگ دکمه هم دقیقاً همون‌جا (`emoji.json`، همون name) تنظیم میشه —
+رنگ دکمه هم دقیقاً همون‌جا (`emoji.yaml`، همون name) تنظیم میشه —
 `locale.ButtonStyle(name)` مقدار `style` رو از entry همون name می‌خونه،
 دقیقاً کنار `fallback`/`premium_id`ش. یعنی برای عوض کردن رنگ دکمه‌ی
-برگشت، کافیه توی `settings/emoji.json`:
-```json
-{"back": {"fallback": "🔙", "style": "primary"}}
+برگشت، کافیه توی `config/locale/emoji.yaml`:
+```yaml
+back: {fallback: 🔙, style: primary}
 ```
 بدون هیچ تغییر کدی. هر سه چیزِ یک دکمه — آیکون، آیکون پرمیوم، رنگ — زیر
 یک name، توی یک فایل.
@@ -178,9 +179,9 @@ Enterprise-scale Telegram anti-spam system.
 toast های `answerCallbackQuery`) با `PlainEmoji()` (همیشه یونیکدِ ساده،
 حتی اگه `premium_id` ثبت شده باشه). خودِ کاتالوگ فرقی نمی‌کنه — هر جا لازم
 باشه از همون سینتکس `{emoji:name}` استفاده می‌کنه؛ تصمیم «کدوم امن‌تره»
-کاملاً دست کدِ Goه (کدوم تابع رو صدا می‌زنه)، نه محتوای JSON.
+کاملاً دست کدِ Goه (کدوم تابع رو صدا می‌زنه)، نه محتوای YAML.
 
-## کلمه‌های فرمان (`shared/commands`) — JSON سراسری + override هر گروه از ردیس
+## کلمه‌های فرمان (`shared/commands`) — YAML سراسری + override هر گروه از ردیس
 
 مثل کاتالوگ متن، **کلمه‌های فعال‌ساز هر فرمان** (`/ban`، `بن`، `kick`، ...)
 هم دیگه داخل کد Go نیستن:
@@ -188,11 +189,11 @@ toast های `answerCallbackQuery`) با `PlainEmoji()` (همیشه یونیکد
 - **پایه (embedded)** — `shared/commands/triggers.json`، نگاشت
   `command_id → {lang: [کلمه‌ها]}`. `ID`/`Route`/`Perm` هر فرمان همچنان Go
   constant می‌مونن (منطق مسیریابی/دسترسیه، نه متن)، فقط خودِ کلمه‌ها JSON شدن.
-- **override اختیاری** — همون پوشه‌ی `LOCALE_LANG_DIR`، فایل رزرو‌شده‌ی
-  `<dir>/commands.json`، به همون شکل گروه‌بندی‌شده‌ی شیء+عملیات که
-  `settings/commands.json` استفاده می‌کنه (شناسه‌ی واقعی همیشه فیلد `id`
-  است): `{"ban": {"set": {"id": "ban", "fa": ["بزن"]}}}` یعنی «بزن» هم مثل
-  «بن» فرمان بن رو صدا می‌زنه، برای همه‌ی گروه‌ها.
+- **override اختیاری** — `config/locale/commands.yaml` (۲۰۲۶-۰۸-۲۹: قبلاً
+  `<LOCALE_LANG_DIR>/commands.json`، «قوانین داخل config»؛ زنده‌بودنش حفظ
+  شده)، به همون شکل گروه‌بندی‌شده‌ی شیء+عملیات (شناسه‌ی واقعی همیشه فیلد
+  `id` است): `{ban: {set: {id: ban, fa: [بزن]}}}` یعنی «بزن» هم مثل «بن»
+  فرمان بن رو صدا می‌زنه، برای همه‌ی گروه‌ها.
 - **توزیع با NATS KV** — bucket جدای `command-triggers`
   (`commands.PublishTriggers`/`commands.Watch`)، همون الگوی متن/ایموجی —
   `locale-service` تنها ناظر دیسکه، بقیه فقط `commands.Watch` رو صدا می‌زنن.
@@ -441,8 +442,7 @@ echo "\t./services/my-service" >> go.work
 | `GATEWAY_POOL_WORKERS` | `32` | worker pool size |
 | `GATEWAY_POOL_QUEUE` | `4096` | queue buffer size |
 | `TELEGRAM_API_BASE` | `https://api.telegram.org` | برای Bot API سلف‌هاست |
-| `LOCALE_LANG_DIR` | — | فقط `locale-service`: پوشه‌ی override کاتالوگ متن/ایموجی/کلمه‌های فرمان (`fa.json`/`en.json`/`extra/`/`emoji.json`/`commands.json`؛ خالی = فقط embedded) |
-| `LOCALE_RELOAD_INTERVAL` | `15m` | فقط `locale-service`: سقف فاصله‌ی بازخوانی دیسک؛ توزیع به بقیه سرویس‌ها با NATS فوریه |
+| `LOCALE_RELOAD_INTERVAL` | `15m` | فقط `locale-service`: سقف فاصله‌ی بازخوانی `config/locale/` (`fa.yaml`/`en.yaml`/`extra/`/`emoji.yaml`/`commands.yaml`)؛ توزیع به بقیه سرویس‌ها با NATS فوریه |
 | `CROSS_GROUP_THRESHOLD` | `3` | groups before global ban |
 | `RAID_THRESHOLD` | `10` | joins/window before lockdown |
 | `REVIEW_CONFIDENCE_THRESHOLD` | `0.7` | زیر این مقدار → صف بازبینی به‌جای اقدام خودکار |

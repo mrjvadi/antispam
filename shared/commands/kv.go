@@ -12,7 +12,7 @@ import (
 
 // Push distribution over JetStream KV, same shape and same reasoning as
 // shared/locale/kv.go: services/locale-service is the only process that
-// reads LOCALE_LANG_DIR/commands.json from disk (via Configure); every
+// reads config/locale/commands.yaml from disk (via Configure); every
 // other service gets the merged trigger catalog pushed to it the moment
 // locale-service republishes.
 //

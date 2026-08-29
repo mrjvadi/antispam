@@ -46,11 +46,20 @@ const embeddedEmojiRegistryFile = "emoji.json"
 // commandsTriggersFile mirrors shared/commands' own triggersOverrideFile
 // constant — duplicated here (not imported, to avoid locale depending on
 // commands for one string) because shared/commands parks its own reserved
-// override file, "commands.json", in this exact same LOCALE_LANG_DIR
-// directory (see settings/README.md). Without this, the text catalog's
-// own loadCatalogFS would misread commands.json as a language literally
-// named "commands".
-const commandsTriggersFile = "commands.json"
+// override file, "commands.yaml" (2026-08-29: renamed from commands.json
+// when it moved from settings/ to config/locale/), in this exact same
+// directory fa.yaml/en.yaml now live in too. Without this, the text
+// catalog's own loadCatalogFS would misread commands.yaml as a language
+// literally named "commands".
+const commandsTriggersFile = "commands.yaml"
+
+// legacyCommandsTriggersFile is the pre-2026-08-29 filename — kept
+// reserved defensively even though nothing should ever write it into
+// config/locale/ again: loadCatalogFS now accepts ".json" overrides too
+// (needed for the embedded lang/ scan above), so a stray commands.json
+// left over from muscle memory would otherwise slip through and get
+// misread as a language literally named "commands".
+const legacyCommandsTriggersFile = "commands.json"
 
 // isReservedLangDirFile reports whether name is one of LOCALE_LANG_DIR's
 // non-language reserved files, so the text catalog's directory scan never
@@ -67,7 +76,8 @@ const commandsTriggersFile = "commands.json"
 // directory at all, since that file moved out first with no embedded
 // mirror living alongside fa.json/en.json to begin with.
 func isReservedLangDirFile(name string) bool {
-	return name == emojiRegistryFile || name == embeddedEmojiRegistryFile || name == commandsTriggersFile
+	return name == emojiRegistryFile || name == embeddedEmojiRegistryFile ||
+		name == commandsTriggersFile || name == legacyCommandsTriggersFile
 }
 
 // EmojiEntry is one name's full configuration: the unicode emoji every

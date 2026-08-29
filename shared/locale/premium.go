@@ -6,10 +6,10 @@ import "fmt"
 // but an emoji id is not localized text: the same id renders in every
 // language, so it lives alongside the fallback in the emoji registry
 // itself (EmojiEntry.PremiumID, shared/locale/lang/emoji.json /
-// settings/emoji.json — see emoji_registry.go), not in a separate
+// config/locale/emoji.yaml — see emoji_registry.go), not in a separate
 // environment variable. One file for both halves of "what does {emoji:x}
 // mean," distributed the same way as everything else in that registry
-// (embedded baseline → LOCALE_LANG_DIR override → NATS KV).
+// (embedded baseline → disk override → NATS KV).
 //
 // Telegram renders these as <tg-emoji emoji-id="...">fallback</tg-emoji>
 // under parse_mode=HTML, which every send path in this project already uses

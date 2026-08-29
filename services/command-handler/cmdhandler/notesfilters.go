@@ -20,9 +20,9 @@ var mediaTypeLockName = map[string]string{"document": "files"}
 
 // mediaTypeDisplayName renders a dispatcher media-type string as a
 // localized word. Found 2026-08-18 on review: cmd.media_type_* in
-// settings/fa.json/en.json duplicated words already registered under
-// enumwords' lock_name catalog (e.g. cmd.media_type_photo == lock_name
-// "photo") — same word hand-maintained twice. Falls back to the old
+// fa.yaml/en.yaml duplicated words already registered under enumwords'
+// lock_name catalog (e.g. cmd.media_type_photo == lock_name "photo") —
+// same word hand-maintained twice. Falls back to the old
 // cmd.media_type_<type> locale key for a media type with no lock_name
 // equivalent, so nothing breaks if dispatcher ever reports a type this
 // catalog hasn't been taught yet.

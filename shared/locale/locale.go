@@ -24,6 +24,7 @@ import (
 	"sync"
 
 	"github.com/mrjvadi/antispamV2/shared/telegramfmt"
+	"gopkg.in/yaml.v3"
 )
 
 // Lang is a group's configured language — see groupsettings.Settings.Language.
@@ -39,12 +40,13 @@ const (
 	DefaultLang = Fa
 )
 
-// lang/*.json is a generated mirror, not a hand-edited source — settings/
-// (repo root) is where these actually get edited; //go:embed can't reach
-// outside this package directory, so lang/*.json exists purely to satisfy
-// that constraint. Run scripts/sync-embedded-locale.sh after editing
-// settings/, and see settings_sync_test.go (repo root) for the guard that
-// fails if the two ever drift.
+// lang/*.json is a generated mirror, not a hand-edited source —
+// settings/fa.json and settings/en.json (repo root) are where these
+// actually get edited; //go:embed can't reach outside this package
+// directory, so lang/*.json exists purely to satisfy that constraint. Run
+// scripts/sync-embedded-locale.sh after editing settings/, and see
+// settings_sync_test.go (repo root) for the guard that fails if the two
+// ever drift.
 //
 //go:embed lang/*.json
 var embeddedLangFS embed.FS
@@ -225,11 +227,14 @@ func deepCopyCatalog(src map[Lang]map[string]string) map[Lang]map[string]string 
 	return out
 }
 
-// loadCatalogFS reads every "<code>.json" file directly inside dir (no
-// recursion) from fsys and returns them keyed by language code. Works
-// identically for the embedded baseline (embed.FS, via init above) and for
-// an external override directory (os.DirFS, via reload.go) since both
-// satisfy fs.FS — the two loading paths can never silently diverge.
+// loadCatalogFS reads every "<code>.json" or "<code>.yaml" file directly
+// inside dir (no recursion) from fsys and returns them keyed by language
+// code. Works identically for the embedded baseline (embed.FS, via init
+// above — always ".json", see lang/*.json's own doc comment) and for an
+// external override directory (os.DirFS, via reload.go — ".yaml" since
+// 2026-08-29, "قوانین داخل config") since both satisfy fs.FS — the two
+// loading paths can never silently diverge on anything but which
+// extension/decoder a given file uses.
 func loadCatalogFS(fsys fs.FS, dir string) (map[Lang]map[string]string, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
@@ -243,13 +248,21 @@ func loadCatalogFS(fsys fs.FS, dir string) (map[Lang]map[string]string, error) {
 		if isReservedLangDirFile(entry.Name()) {
 			continue
 		}
-		code, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || code == "" {
+		var code string
+		var decode func([]byte, any) error
+		if c, ok := strings.CutSuffix(entry.Name(), ".yaml"); ok {
+			code, decode = c, func(b []byte, v any) error { return yaml.Unmarshal(b, v) }
+		} else if c, ok := strings.CutSuffix(entry.Name(), ".json"); ok {
+			code, decode = c, json.Unmarshal
+		} else {
+			continue
+		}
+		if code == "" {
 			continue
 		}
 		// path.Join, not a naive dir+"/"+name concat: when dir is "."
 		// (every override-directory call site passes os.DirFS(dir) paired
-		// with "."), a bare concat produces "./fa.json" — io/fs's
+		// with "."), a bare concat produces "./fa.yaml" — io/fs's
 		// ValidPath rejects any "." path element, so fs.ReadFile fails
 		// with "invalid argument" and every override is silently skipped.
 		// path.Join cleans that away exactly the way fs.FS paths require.
@@ -259,7 +272,7 @@ func loadCatalogFS(fsys fs.FS, dir string) (map[Lang]map[string]string, error) {
 			return nil, fmt.Errorf("read %s: %w", fullPath, err)
 		}
 		var msgs map[string]string
-		if err := json.Unmarshal(raw, &msgs); err != nil {
+		if err := decode(raw, &msgs); err != nil {
 			return nil, fmt.Errorf("parse %s/%s: %w", dir, entry.Name(), err)
 		}
 		out[Lang(strings.ToLower(code))] = msgs

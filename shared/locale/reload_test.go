@@ -142,3 +142,33 @@ func TestConfigureReloadsOnTicker(t *testing.T) {
 	}
 	t.Fatalf("override never appeared within 2s of the ticker firing every 30ms")
 }
+
+// TestBuildFromDir_LoadsTheRealShippedYAML proves BuildFromDir actually
+// parses the real config/locale/{fa,en}.yaml (YAML syntax, not just the
+// JSON-flow-syntax fixtures every other test in this file uses) — the one
+// thing none of those synthetic fixtures can catch, since valid JSON
+// happens to also be valid YAML flow syntax.
+func TestBuildFromDir_LoadsTheRealShippedYAML(t *testing.T) {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, statErr := os.Stat(filepath.Join(dir, "go.work")); statErr == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("could not find repo root (go.work)")
+		}
+		dir = parent
+	}
+
+	catalog := BuildFromDir(filepath.Join(dir, "config", "locale"), nil)
+	if _, ok := catalog[Fa]["cmd.panel_close"]; !ok {
+		t.Fatal(`catalog[Fa]["cmd.panel_close"] missing — did not load the real config/locale/fa.yaml`)
+	}
+	if _, ok := catalog[En]["cmd.panel_close"]; !ok {
+		t.Fatal(`catalog[En]["cmd.panel_close"] missing — did not load the real config/locale/en.yaml`)
+	}
+}

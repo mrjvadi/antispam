@@ -147,8 +147,8 @@ type panelToggle struct {
 
 // Label resolves this toggle's display word. Found 2026-08-18 on review:
 // roughly 30 of these toggles (photo, link, fwd, cyrillic, ...) had their
-// own LabelKey entry in settings/fa.json/en.json duplicating a word
-// already registered under the exact same name in enums.json's lock_name
+// own LabelKey entry in fa.yaml/en.yaml duplicating a word already
+// registered under the exact same name in enums.yaml's lock_name
 // catalog (used for plain-text "قفل <name>" parsing) — the same word
 // hand-maintained in two places that could silently drift apart. A toggle
 // whose Key matches a lock_name entry now gets its label from there
@@ -1039,7 +1039,7 @@ func renderHelpTopicDetail(lang locale.Lang, route string) (text, replyMarkup st
 // renderLockHelpIndex/findLockToggle iterate this instead of lockToggles
 // alone (2026-08-25 fix): the help index was never updated when those two
 // categories moved to their own submenus, so their 22 locks — each with a
-// real cmd.help_lock_<key> body already written in settings/fa.json — were
+// real cmd.help_lock_<key> body already written in fa.yaml — were
 // unreachable from راهنما even though the settings pages themselves show
 // them fine.
 func allHelpableLocks() []panelToggle {

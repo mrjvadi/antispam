@@ -86,12 +86,12 @@ func Run(serviceName string, fn ServiceFunc) {
 	}
 
 	// Locale catalog distribution (shared/locale/kv.go): services/
-	// locale-service is the single owner of the LOCALE_LANG_DIR override
-	// directory and pushes the merged catalog over JetStream KV; every
-	// other service just watches, no disk access or ConfigMap mount of
-	// its own needed. Best-effort — a locale problem must never block
-	// startup, so this runs in the background and only ever upgrades the
-	// embedded baseline this binary already shipped with.
+	// locale-service is the single owner of config/locale/ and pushes the
+	// merged catalog over JetStream KV; every other service just watches,
+	// no disk access or ConfigMap mount of its own needed. Best-effort —
+	// a locale problem must never block startup, so this runs in the
+	// background and only ever upgrades the embedded baseline this binary
+	// already shipped with.
 	locale.Watch(ctx, js, log)
 	locale.WatchEmoji(ctx, js, log)
 	commands.Watch(ctx, js, log)

@@ -282,26 +282,22 @@ services:
     environment:
       <<: *common-environment
       SERVICE: locale-service
-      # ./settings (repo root — see settings/README.md) is mounted below
-      # and watched here; every other service receives the result over
-      # NATS KV (shared/locale/kv.go, shared/commands/kv.go), not this
-      # mount — this is the one service that needs it.
-      LOCALE_LANG_DIR: "/settings"
       LOCALE_RELOAD_INTERVAL: "15m"
     volumes:
-      - ./settings:/settings
       # ./config is baked into every other service's image at build time
       # (Dockerfile's COPY --from=builder /src/config /config) and read
       # once at startup — the one deliberate exception, for this service
       # only, is a live bind mount here too (2026-08-29, "منتقل به
-      # config/ + bind-mount زنده هم برای config اضافه کن"): datasets
-      # migrated off settings/ onto config/'s YAML+schema convention that
-      # still need live reload (config/locale/emoji.yaml today) watch
-      # this mount instead, exactly like settings/ above — see
-      # localesvc.Service's own configLocaleDir field. This does NOT
-      # change how config/ is mounted for command-handler or any other
-      # service; they keep reading their own baked-in copy once at
-      # startup, unaffected.
+      # config/ + bind-mount زنده هم برای config اضافه کن"): this is the
+      # single service that watches config/locale/ (fa.yaml/en.yaml/
+      # extra/*.yaml/emoji.yaml/commands.yaml — fully migrated off
+      # settings/ as of this same date, see localesvc.Service's own dir
+      # field) and republishes over NATS KV within ~1s of an edit; every
+      # other service receives the result over NATS
+      # (shared/locale/kv.go, shared/commands/kv.go), not this mount.
+      # This does NOT change how config/ is mounted for command-handler
+      # or any other service; they keep reading their own baked-in copy
+      # once at startup, unaffected.
       - ./config:/config
 
   # caddy fronts the gateway with automatic HTTPS (2026-08-22). Telegram —

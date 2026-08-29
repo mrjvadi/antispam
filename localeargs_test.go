@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -13,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // localeargs_test.go pins every locale.T / locale.TPlain call site against
@@ -77,13 +78,13 @@ func verbsNeeded(tpl string) int {
 
 func loadCatalog(t *testing.T) map[string]string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("settings", "fa.json"))
+	raw, err := os.ReadFile(filepath.Join("config", "locale", "fa.yaml"))
 	if err != nil {
-		t.Fatalf("read settings/fa.json: %v", err)
+		t.Fatalf("read config/locale/fa.yaml: %v", err)
 	}
 	var cat map[string]string
-	if err := json.Unmarshal(raw, &cat); err != nil {
-		t.Fatalf("parse settings/fa.json: %v", err)
+	if err := yaml.Unmarshal(raw, &cat); err != nil {
+		t.Fatalf("parse config/locale/fa.yaml: %v", err)
 	}
 	return cat
 }
@@ -173,7 +174,7 @@ func TestLocaleCallSitesMatchTemplateArity(t *testing.T) {
 	for _, s := range sites {
 		tpl, ok := catalog[s.Key]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("%s: key %q is not in settings/fa.json", s.Pos, s.Key))
+			problems = append(problems, fmt.Sprintf("%s: key %q is not in config/locale/fa.yaml", s.Pos, s.Key))
 			continue
 		}
 		if s.ViaPrint && strings.Contains(tpl, "{mention}") {

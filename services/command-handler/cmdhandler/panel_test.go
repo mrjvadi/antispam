@@ -138,11 +138,11 @@ func TestToggleIconCustomEmojiIDOnlyForActiveAndRegistered(t *testing.T) {
 	}
 
 	// PremiumID now lives in the same emoji registry as the plain
-	// fallback (settings/emoji.json), not a separate env var — exercise
-	// the real override path (LOCALE_LANG_DIR/emoji.json) rather than
-	// reaching into locale's internals.
+	// fallback (config/locale/emoji.yaml), not a separate env var —
+	// exercise the real override path rather than reaching into locale's
+	// internals.
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "emoji.json"),
+	if err := os.WriteFile(filepath.Join(dir, "emoji.yaml"),
 		[]byte(`{"toggle_on":{"fallback":"🟢","premium_id":"5983064643633943612"}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestToggleIconCustomEmojiIDOnlyForActiveAndRegistered(t *testing.T) {
 		// Configure(dir) only *reloads*, it never un-registers on its own —
 		// overwrite the same file back to empty and reload once more so
 		// this test doesn't leak the premium id into later tests.
-		if err := os.WriteFile(filepath.Join(dir, "emoji.json"), []byte(`{}`), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "emoji.yaml"), []byte(`{}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		locale.Configure(t.Context(), dir, time.Hour, nil)

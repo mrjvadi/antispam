@@ -17,15 +17,17 @@ import (
 // unreadable, or contains a malformed file degrades to "no override" and
 // logs, rather than breaking startup or blanking out a language.
 //
-// Layout of the directory Configure is pointed at:
+// Layout of the directory Configure is pointed at (config/locale/ since
+// 2026-08-29, "قوانین داخل config" — was settings/ before, same layout,
+// just YAML instead of JSON; loadCatalogFS accepts either extension):
 //
-//	<dir>/fa.json, <dir>/en.json  — override individual keys of an
+//	<dir>/fa.yaml, <dir>/en.yaml  — override individual keys of an
 //	                                 already-known language (fa/en). Any
 //	                                 key not present here still falls back
 //	                                 to the embedded default for that key.
-//	<dir>/extra/<code>.json       — an entirely new language, auto-detected
+//	<dir>/extra/<code>.yaml       — an entirely new language, auto-detected
 //	                                 by filename alone: drop e.g.
-//	                                 extra/tr.json and Settings.Language
+//	                                 extra/tr.yaml and Settings.Language
 //	                                 "tr" starts working immediately, no
 //	                                 Go code change, no restart required
 //	                                 once the next reload tick runs.
