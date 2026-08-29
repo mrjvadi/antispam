@@ -16,40 +16,37 @@ import (
 // plain-text table of only the currently-active locks, distinct from
 // /backup's machine-restorable JSON blob.
 
-func TestActiveLocksWithModes_OnlyListsEnabledLocks(t *testing.T) {
-	settings := groupsettings.Settings{BlockForwarded: true, BlockPhoto: false, BlockEmail: true}
-	rows := activeLocksWithModes(locale.Fa, settings)
+func TestActiveLocksInSection_OnlyListsEnabledLocks(t *testing.T) {
+	settings := groupsettings.Settings{BlockForwarded: true, BlockPhoto: false}
+	rows := activeLocksInSection(locale.Fa, settings, lockToggles)
 
 	names := make(map[string]bool)
 	for _, r := range rows {
 		names[r[0]] = true
 	}
 	fwdLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_fwd")
-	emailLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_email")
 	photoLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_photo")
 
 	if !names[fwdLabel] {
 		t.Errorf("expected active lock %q in rows: %+v", fwdLabel, rows)
-	}
-	if !names[emailLabel] {
-		t.Errorf("expected active lock %q in rows: %+v", emailLabel, rows)
 	}
 	if names[photoLabel] {
 		t.Errorf("photo lock is off, must not appear: %+v", rows)
 	}
 }
 
-// TestActiveLocksWithModes_CarriesTheRealConfiguredAction proves each row's
-// action column reflects the actual PolicySpec, not a hardcoded "delete" —
-// the whole point of surfacing this alongside the lock name.
-func TestActiveLocksWithModes_CarriesTheRealConfiguredAction(t *testing.T) {
+// TestActiveLocksInSection_CarriesTheRealConfiguredAction proves each
+// row's action column reflects the actual PolicySpec, not a hardcoded
+// "delete" — the whole point of surfacing this alongside the lock name.
+// email lives in textLockToggles, not lockToggles.
+func TestActiveLocksInSection_CarriesTheRealConfiguredAction(t *testing.T) {
 	settings := groupsettings.Settings{
 		BlockEmail: true,
 		Policies: map[models.PolicyKey]models.PolicySpec{
 			"content.email": {Enabled: true, Action: models.PolicyActionWarn, Delete: true},
 		},
 	}
-	rows := activeLocksWithModes(locale.Fa, settings)
+	rows := activeLocksInSection(locale.Fa, settings, textLockToggles)
 	wantAction, ok := enumwords.DisplayWord("lock_mode", "fa", "warn")
 	if !ok {
 		t.Fatal("lock_mode.warn has no fa display word — enums.json drifted")
@@ -59,8 +56,11 @@ func TestActiveLocksWithModes_CarriesTheRealConfiguredAction(t *testing.T) {
 	for _, r := range rows {
 		if r[0] == locale.TPlain(locale.Fa, "cmd.panel_toggle_email") {
 			found = true
-			if r[1] != wantAction {
-				t.Errorf("email action = %q, want %q", r[1], wantAction)
+			if r[2] != wantAction {
+				t.Errorf("email action = %q, want %q", r[2], wantAction)
+			}
+			if r[1] != actionEmoji("warn") {
+				t.Errorf("email action emoji = %q, want %q", r[1], actionEmoji("warn"))
 			}
 		}
 	}
@@ -96,5 +96,54 @@ func TestRenderCurrentSettingsPlainText_NoHTMLTags(t *testing.T) {
 	text := renderCurrentSettingsPlainText(locale.Fa, groupsettings.Settings{BlockForwarded: true})
 	if strings.Contains(text, "<pre>") || strings.Contains(text, "<b>") {
 		t.Errorf("plain-text file fallback must not contain HTML tags, got: %q", text)
+	}
+}
+
+// TestRenderCurrentSettingsTable_GroupsBySection is the actual point of
+// the "خیلی شیک" follow-up: a lock from lockToggles (fwd) and a lock
+// from textLockToggles (email) must land under two DIFFERENT bold
+// section headings, each with its own <pre> block, not one flat table.
+func TestRenderCurrentSettingsTable_GroupsBySection(t *testing.T) {
+	settings := groupsettings.Settings{BlockForwarded: true, BlockEmail: true}
+	text := renderCurrentSettingsTable(locale.Fa, settings)
+
+	locksHeading := locale.T(locale.Fa, "cmd.currentsettings_section_locks")
+	textHeading := locale.T(locale.Fa, "cmd.currentsettings_section_text")
+	if !strings.Contains(text, locksHeading) {
+		t.Errorf("missing locks section heading %q in: %q", locksHeading, text)
+	}
+	if !strings.Contains(text, textHeading) {
+		t.Errorf("missing text-locks section heading %q in: %q", textHeading, text)
+	}
+	if got := strings.Count(text, "<pre>"); got != 2 {
+		t.Errorf("expected 2 separate <pre> blocks (one per active section), got %d: %q", got, text)
+	}
+}
+
+// TestRenderCurrentSettingsTable_SkipsEmptySections proves a section
+// with no active lock at all contributes no heading and no empty <pre>
+// block — only sections with something to show appear.
+func TestRenderCurrentSettingsTable_SkipsEmptySections(t *testing.T) {
+	settings := nothingActiveSettings()
+	settings.BlockForwarded = true
+	text := renderCurrentSettingsTable(locale.Fa, settings)
+
+	textHeading := locale.T(locale.Fa, "cmd.currentsettings_section_text")
+	if strings.Contains(text, textHeading) {
+		t.Errorf("text-locks section has nothing active and must not appear: %q", text)
+	}
+	if got := strings.Count(text, "<pre>"); got != 1 {
+		t.Errorf("expected exactly 1 <pre> block, got %d: %q", got, text)
+	}
+}
+
+func TestActionEmoji_KnownAndUnknownModes(t *testing.T) {
+	for _, mode := range []string{"delete", "warn", "mute", "ban", "kick"} {
+		if got := actionEmoji(mode); got == "" || got == "•" {
+			t.Errorf("actionEmoji(%q) = %q, want a real indicator", mode, got)
+		}
+	}
+	if got := actionEmoji("something-unrecognized"); got != "•" {
+		t.Errorf("actionEmoji(unknown) = %q, want the fallback bullet", got)
 	}
 }
