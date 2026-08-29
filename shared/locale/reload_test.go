@@ -172,3 +172,38 @@ func TestBuildFromDir_LoadsTheRealShippedYAML(t *testing.T) {
 		t.Fatal(`catalog[En]["cmd.panel_close"] missing — did not load the real config/locale/en.yaml`)
 	}
 }
+
+// TestBuildFromDir_OverrideStillAppliesAlongsideNonLanguageFiles is the
+// regression this project actually hit live on the 2026-08-29 deploy:
+// loadCatalogFS scans every file in the directory, and ANY single decode
+// failure aborts the WHOLE scan (returns nil, err — discarding fa/en
+// overrides it had already parsed too, not just skipping the bad file).
+// enums.yaml was missing from isReservedLangDirFile, so its
+// map[string]map[string][]string shape failed to decode as
+// map[string]string and silently voided every fa.yaml/en.yaml override in
+// the same directory — not a phantom "enums" language (that failure mode
+// leaves no partial result behind at all), just every real override
+// quietly not applying while logging one warning per reload tick. A
+// same-value fixture (matching the embedded baseline) would pass this
+// check by accident even with the bug present, so this uses a value the
+// embedded baseline provably does not have.
+func TestBuildFromDir_OverrideStillAppliesAlongsideNonLanguageFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "fa.yaml"), `{"cmd.panel_close":"OVERRIDDEN-ALONGSIDE-ENUMS"}`)
+	// enums.yaml's real shape: enum.value -> lang -> [words]. A flat
+	// map[string]string decode of this fails, which is exactly what must
+	// not be allowed to void the fa.yaml override above.
+	writeJSON(t, filepath.Join(dir, "enums.yaml"), `{"digit.0":{"en":["0"],"fa":["۰"]}}`)
+	writeJSON(t, filepath.Join(dir, "emoji.yaml"), `{"lock":{"fallback":"🔒"}}`)
+	writeJSON(t, filepath.Join(dir, "commands.yaml"), `{"ban":{"set":{"id":"ban","fa":["بزن"]}}}`)
+
+	catalog := BuildFromDir(dir, nil)
+	if got := catalog[Fa]["cmd.panel_close"]; got != "OVERRIDDEN-ALONGSIDE-ENUMS" {
+		t.Fatalf(`catalog[Fa]["cmd.panel_close"] = %q, want the override — a sibling enums.yaml/emoji.yaml/commands.yaml must never void it`, got)
+	}
+	for _, phantom := range []Lang{"enums", "emoji", "commands"} {
+		if _, ok := catalog[phantom]; ok {
+			t.Errorf("BuildFromDir misread %s.yaml as a language", phantom)
+		}
+	}
+}

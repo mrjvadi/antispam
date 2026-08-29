@@ -61,7 +61,19 @@ const commandsTriggersFile = "commands.yaml"
 // misread as a language literally named "commands".
 const legacyCommandsTriggersFile = "commands.json"
 
-// isReservedLangDirFile reports whether name is one of LOCALE_LANG_DIR's
+// enumsFile mirrors shared/enumwords' own loadCatalog target — duplicated
+// here (not imported, to avoid locale depending on enumwords for one
+// string) because enums.yaml lives in this exact same config/locale/
+// directory as fa.yaml/en.yaml. Found live on 2026-08-29's deploy: this
+// was missing entirely from the reserved list (enumwords didn't exist as
+// a directory-mate of fa/en until fa/en's own migration into config/
+// landed in the same commit), and every reload cycle logged a
+// "cannot unmarshal !!map into string" warning while misreading it as a
+// language literally named "enums" — fail-open kept the catalog correct,
+// but the noise (and the underlying misread) is real.
+const enumsFile = "enums.yaml"
+
+// isReservedLangDirFile reports whether name is one of config/locale/'s
 // non-language reserved files, so the text catalog's directory scan never
 // mistakes another package's config file for a language.
 //
@@ -71,13 +83,14 @@ const legacyCommandsTriggersFile = "commands.json"
 // embeddedEmojiRegistryFile) right next to fa.json/en.json, even though
 // the hand-edited SOURCE moved to config/locale/emoji.yaml on 2026-08-29,
 // so embeddedEmojiRegistryFile must stay reserved here regardless of what
-// disk-override filename (emojiRegistryFile) is current. A stray
-// settings/enums.json is no longer possible to encounter in this
-// directory at all, since that file moved out first with no embedded
-// mirror living alongside fa.json/en.json to begin with.
+// disk-override filename (emojiRegistryFile) is current. lang/ has no
+// enums.json equivalent (enumwords' own embed lives in a different
+// package directory entirely), so enumsFile only ever matters for the
+// config/locale/ scan.
 func isReservedLangDirFile(name string) bool {
 	return name == emojiRegistryFile || name == embeddedEmojiRegistryFile ||
-		name == commandsTriggersFile || name == legacyCommandsTriggersFile
+		name == commandsTriggersFile || name == legacyCommandsTriggersFile ||
+		name == enumsFile
 }
 
 // EmojiEntry is one name's full configuration: the unicode emoji every
