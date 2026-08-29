@@ -48,8 +48,7 @@
       ],
       "fa": [
         "پشتیبان",
-        "بکاپ",
-        "تنظیمات"
+        "بکاپ"
       ],
       "id": "backup"
     },
@@ -62,6 +61,18 @@
         "ریستور"
       ],
       "id": "restore"
+    }
+  },
+  "currentsettings": {
+    "get": {
+      "en": [
+        "settings",
+        "currentsettings"
+      ],
+      "fa": [
+        "تنظیمات"
+      ],
+      "id": "currentsettings"
     }
   },
   "ban": {

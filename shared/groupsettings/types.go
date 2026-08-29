@@ -471,25 +471,31 @@ type Settings struct {
 	// log like notes/filters.
 	AllowedUsernames      []string `json:"allowed_usernames,omitempty"`
 	AllowedForwardSources []string `json:"allowed_forward_sources,omitempty"`
-	// ForwardLockMode (2026-08-29, explicit user request — "وقتی قفل
-	// فوروارد رو میزنیم بتونیم نوعشو انتخاب کنیم") narrows what BlockForwarded
-	// actually blocks, once it's on: "" (empty) or "all" blocks every
-	// forward (today's exact behavior — the only mode that ever existed
-	// before this field), "channel" blocks only a channel-origin forward,
-	// "user" blocks only a user-origin forward (including Telegram's
-	// "hidden_user" origin — a forward-privacy user is still a user, just
-	// anonymous to the sender). The empty string is deliberately also
-	// "all", not a separate "unset" state: a group whose BlockForwarded
-	// was already on before this field existed has never pressed any of
-	// the new mode buttons, so its stored document simply lacks this key —
-	// it must keep blocking every forward exactly as before, never
-	// silently narrow to a mode nobody chose. Set only via "قفل فوروارد"'s
-	// own inline-keyboard mode picker (command-handler's
-	// forwardlockmode.go), never typed directly. See
-	// rules.ForwardedRule.Evaluate for the enforcement side and
-	// dispatcher's forwardOriginType for how a forward's real origin
-	// category is detected.
-	ForwardLockMode string `json:"forward_lock_mode,omitempty"`
+	// BlockForwardedChannel/BlockForwardedUser (2026-08-29 redesign,
+	// replacing the short-lived ForwardLockMode string field from earlier
+	// the same day) — two genuinely independent locks, each an ordinary
+	// toggleKeyToPolicyKey entry ("forward.channel"/"forward.user") with
+	// its own PolicySpec, exactly like every other lock. Direct user
+	// correction of the first design: "الان داری اشتباه میکنی قفل فوروارد
+	// باید مثل policies باشه... اگه کاربر رو زد میتونه اکشن جدا از کانال
+	// بهش بده" — a standalone mode-picker screen with one shared
+	// enforcement action was the wrong shape; an admin needs to give
+	// «فوروارد از کانال» and «فوروارد از کاربر» DIFFERENT actions (e.g.
+	// delete channel-forwards, mute users who forward), which only works
+	// if they are two separate policy-driven locks, not one field with
+	// three string values.
+	//
+	// BlockForwarded (unchanged, "fwd"/"forward.any") is now the "همه"
+	// convenience: turning it on still blocks every origin the way it
+	// always has (its own PolicyKey's action applies uniformly) — it does
+	// NOT enable/disable these two independently, and toggling either of
+	// these two independently does not touch BlockForwarded. All three
+	// checked in rules.ForwardedRule.Evaluate; "hidden_user" origin
+	// counts as "user" for BlockForwardedUser, same reasoning the removed
+	// ForwardLockMode field's own comment gave (a forward-privacy user is
+	// still a real person forwarding, just anonymous to the sender).
+	BlockForwardedChannel bool `json:"block_forwarded_channel,omitempty"`
+	BlockForwardedUser    bool `json:"block_forwarded_user,omitempty"`
 	// AllowedDomains (2026-08-25, "این ها رو میتونی وایت لیست کنی؟"): a
 	// domain in this list never counts toward LinkRule's link limit, so an
 	// admin can keep «قفل لینک» on for spam links while still allowing a

@@ -8,135 +8,128 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
 
-// forwardedrule_test.go covers ForwardedRule/forwardLockModeMatches
-// (2026-08-29, "قفل فوروارد" mode picker) — real Bot API 7.0+ origin
-// types ("user"/"hidden_user"/"chat"/"channel") against every
-// groupsettings.Settings.ForwardLockMode value, plus the untouched
-// AllowedForwardSources exemption precedence.
+// forwardedrule_test.go covers ForwardedRule (2026-08-29 redesign: three
+// independent policy-driven locks — BlockForwarded/"forward.any" for
+// «همه», BlockForwardedChannel/"forward.channel", BlockForwardedUser/
+// "forward.user" — replacing the same day's first attempt, a single
+// ForwardLockMode string with one shared enforcement action, per direct
+// user correction: "قفل فوروارد باید مثل policies باشه... اگه کاربر رو
+// زد میتونه اکشن جدا از کانال بهش بده". Real Bot API 7.0+ origin types
+// ("user"/"hidden_user"/"chat"/"channel") exercised against every
+// combination of the three locks, plus the untouched AllowedForwardSources
+// exemption precedence.
 
-// TestForwardLockModeMatches_EveryModeAgainstEveryOriginType is the
-// decision table this whole feature rests on: which (mode, originType)
-// pairs count as a violation. Table-driven so the empty/"all" default —
-// "must match every origin type exactly like today's unconditional
-// block" — is checked by the same mechanism as every narrow mode.
-func TestForwardLockModeMatches_EveryModeAgainstEveryOriginType(t *testing.T) {
-	originTypes := []string{"user", "hidden_user", "chat", "channel", ""}
-
-	tests := []struct {
-		mode string
-		want map[string]bool
-	}{
-		{
-			mode: "",
-			want: map[string]bool{"user": true, "hidden_user": true, "chat": true, "channel": true, "": true},
-		},
-		{
-			mode: "all",
-			want: map[string]bool{"user": true, "hidden_user": true, "chat": true, "channel": true, "": true},
-		},
-		{
-			mode: "channel",
-			want: map[string]bool{"user": false, "hidden_user": false, "chat": false, "channel": true, "": false},
-		},
-		{
-			mode: "user",
-			// hidden_user counts as "user" too — a forward-privacy user is
-			// still a real person forwarding, just anonymous to the sender.
-			want: map[string]bool{"user": true, "hidden_user": true, "chat": false, "channel": false, "": false},
-		},
-	}
-
-	for _, tt := range tests {
-		for _, originType := range originTypes {
-			got := forwardLockModeMatches(tt.mode, originType)
-			want := tt.want[originType]
-			if got != want {
-				t.Errorf("forwardLockModeMatches(%q, %q) = %v, want %v", tt.mode, originType, got, want)
-			}
-		}
-	}
-}
-
-// TestForwardedRule_DefaultModeBlocksEveryOriginType is the critical
-// backward-compatibility guard: a group that had BlockForwarded on before
-// ForwardLockMode existed has an empty ForwardLockMode on its stored
-// document (a Go zero-value string, same as a document that never wrote
-// the key at all) — it must keep blocking every forward exactly as
-// before, never silently narrow to a mode nobody chose.
-func TestForwardedRule_DefaultModeBlocksEveryOriginType(t *testing.T) {
+// TestForwardedRule_AllBlocksEveryOriginType is the backward-compatibility
+// guard: BlockForwarded ("همه") alone, with the two new locks off, must
+// keep blocking every origin exactly like the only mode that ever existed
+// before this whole feature.
+func TestForwardedRule_AllBlocksEveryOriginType(t *testing.T) {
 	rule := ForwardedRule{}
 	for _, originType := range []string{"user", "hidden_user", "chat", "channel", ""} {
 		pctx := &PipelineContext{
 			Event:    models.TextEvent{IsForwarded: true, ForwardOriginType: originType},
-			Settings: groupsettings.Settings{BlockForwarded: true}, // ForwardLockMode left unset
+			Settings: groupsettings.Settings{BlockForwarded: true},
 		}
 		result, err := rule.Evaluate(context.Background(), pctx)
 		if err != nil {
 			t.Fatalf("Evaluate: %v", err)
 		}
-		if len(result.Violations) != 1 || result.Violations[0].Type != models.ViolationForwarded {
-			t.Errorf("originType %q: violations = %+v, want one forwarded violation (default mode blocks everything)", originType, result.Violations)
+		if len(result.Violations) != 1 || result.Violations[0].Type != models.ViolationForwarded || result.Violations[0].PolicyKey != "forward.any" {
+			t.Errorf("originType %q: violations = %+v, want one forward.any violation", originType, result.Violations)
 		}
 	}
 }
 
-// TestForwardedRule_NarrowModeOnlyFlagsItsOwnOriginType exercises the real
-// enforcement path (not just the pure predicate) for the two named narrow
-// modes against every origin type.
-func TestForwardedRule_NarrowModeOnlyFlagsItsOwnOriginType(t *testing.T) {
+// TestForwardedRule_ChannelAndUserLocksAreIndependent is the actual point
+// of the redesign: each of the two named locks can be on/off completely
+// independently of the other, each flags only its own origin type, and —
+// critically — each carries its OWN PolicyKey, so /panel's action picker
+// (delete/warn/mute/ban) can genuinely give them different enforcement,
+// which a single shared PolicyKey never could.
+func TestForwardedRule_ChannelAndUserLocksAreIndependent(t *testing.T) {
 	tests := []struct {
-		mode          string
+		name          string
+		settings      groupsettings.Settings
 		originType    string
 		wantViolation bool
+		wantPolicyKey models.PolicyKey
 	}{
-		{"channel", "channel", true},
-		{"channel", "user", false},
-		{"channel", "hidden_user", false},
-		{"channel", "chat", false},
-		{"user", "user", true},
-		{"user", "hidden_user", true},
-		{"user", "channel", false},
-		{"user", "chat", false},
+		{"channel lock, channel origin", groupsettings.Settings{BlockForwardedChannel: true}, "channel", true, "forward.channel"},
+		{"channel lock, user origin (unaffected)", groupsettings.Settings{BlockForwardedChannel: true}, "user", false, ""},
+		{"user lock, user origin", groupsettings.Settings{BlockForwardedUser: true}, "user", true, "forward.user"},
+		{"user lock, hidden_user origin", groupsettings.Settings{BlockForwardedUser: true}, "hidden_user", true, "forward.user"},
+		{"user lock, channel origin (unaffected)", groupsettings.Settings{BlockForwardedUser: true}, "channel", false, ""},
+		{"only channel on, chat origin: neither catches it", groupsettings.Settings{BlockForwardedChannel: true, BlockForwardedUser: true}, "chat", false, ""},
+		{"both channel and user on, channel origin", groupsettings.Settings{BlockForwardedChannel: true, BlockForwardedUser: true}, "channel", true, "forward.channel"},
+		{"both channel and user on, user origin", groupsettings.Settings{BlockForwardedChannel: true, BlockForwardedUser: true}, "user", true, "forward.user"},
+		{"neither lock on", groupsettings.Settings{}, "channel", false, ""},
 	}
 	rule := ForwardedRule{}
 	for _, tt := range tests {
-		pctx := &PipelineContext{
-			Event:    models.TextEvent{IsForwarded: true, ForwardOriginType: tt.originType},
-			Settings: groupsettings.Settings{BlockForwarded: true, ForwardLockMode: tt.mode},
-		}
-		result, err := rule.Evaluate(context.Background(), pctx)
-		if err != nil {
-			t.Fatalf("Evaluate: %v", err)
-		}
-		gotViolation := len(result.Violations) == 1
-		if gotViolation != tt.wantViolation {
-			t.Errorf("mode %q, originType %q: got violation=%v, want %v", tt.mode, tt.originType, gotViolation, tt.wantViolation)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			pctx := &PipelineContext{
+				Event:    models.TextEvent{IsForwarded: true, ForwardOriginType: tt.originType},
+				Settings: tt.settings,
+			}
+			result, err := rule.Evaluate(context.Background(), pctx)
+			if err != nil {
+				t.Fatalf("Evaluate: %v", err)
+			}
+			gotViolation := len(result.Violations) == 1
+			if gotViolation != tt.wantViolation {
+				t.Fatalf("got violation=%v, want %v (result: %+v)", gotViolation, tt.wantViolation, result.Violations)
+			}
+			if tt.wantViolation && result.Violations[0].PolicyKey != tt.wantPolicyKey {
+				t.Errorf("PolicyKey = %q, want %q", result.Violations[0].PolicyKey, tt.wantPolicyKey)
+			}
+		})
 	}
 }
 
-// TestForwardedRule_AllowedForwardSourcesExemptionUnaffectedByMode proves
-// requirement #6: an allowlisted channel/user stays exempt from the
-// forward lock regardless of ForwardLockMode — the allowlist check runs
-// BEFORE ForwardLockMode is ever consulted, exactly like it did before
-// this field existed.
-func TestForwardedRule_AllowedForwardSourcesExemptionUnaffectedByMode(t *testing.T) {
+// TestForwardedRule_AllWinsOverTheNamedLocks proves "همه" is the
+// all-encompassing convenience the user described, not just one of three
+// equal options: turning it on alongside a narrower lock still reports
+// forward.any (its own action applies), never silently falling through to
+// forward.channel/forward.user's action instead.
+func TestForwardedRule_AllWinsOverTheNamedLocks(t *testing.T) {
 	rule := ForwardedRule{}
-	for _, mode := range []string{"", "all", "channel", "user"} {
+	pctx := &PipelineContext{
+		Event: models.TextEvent{IsForwarded: true, ForwardOriginType: "channel"},
+		Settings: groupsettings.Settings{
+			BlockForwarded:        true,
+			BlockForwardedChannel: true,
+			BlockForwardedUser:    true,
+		},
+	}
+	result, err := rule.Evaluate(context.Background(), pctx)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if len(result.Violations) != 1 || result.Violations[0].PolicyKey != "forward.any" {
+		t.Errorf("violations = %+v, want exactly one forward.any violation", result.Violations)
+	}
+}
+
+// TestForwardedRule_AllowedForwardSourcesExemptionUnaffected proves an
+// allowlisted channel/user stays exempt from every one of the three
+// locks — the allowlist check runs before any of them is ever consulted.
+func TestForwardedRule_AllowedForwardSourcesExemptionUnaffected(t *testing.T) {
+	rule := ForwardedRule{}
+	settingsVariants := []groupsettings.Settings{
+		{BlockForwarded: true, AllowedForwardSources: []string{"@ournews"}},
+		{BlockForwardedChannel: true, AllowedForwardSources: []string{"@ournews"}},
+	}
+	for _, s := range settingsVariants {
 		pctx := &PipelineContext{
-			Event: models.TextEvent{IsForwarded: true, ForwardSource: "@ournews", ForwardOriginType: "channel"},
-			Settings: groupsettings.Settings{
-				BlockForwarded:        true,
-				ForwardLockMode:       mode,
-				AllowedForwardSources: []string{"@ournews"},
-			},
+			Event:    models.TextEvent{IsForwarded: true, ForwardSource: "@ournews", ForwardOriginType: "channel"},
+			Settings: s,
 		}
 		result, err := rule.Evaluate(context.Background(), pctx)
 		if err != nil {
 			t.Fatalf("Evaluate: %v", err)
 		}
 		if len(result.Violations) != 0 {
-			t.Errorf("mode %q: allowlisted source flagged a violation: %+v, want exempt", mode, result.Violations)
+			t.Errorf("settings %+v: allowlisted source flagged a violation: %+v, want exempt", s, result.Violations)
 		}
 	}
 }
@@ -147,7 +140,7 @@ func TestForwardedRule_NonForwardedMessageNeverFlagged(t *testing.T) {
 	rule := ForwardedRule{}
 	pctx := &PipelineContext{
 		Event:    models.TextEvent{IsForwarded: false, ForwardOriginType: "channel"},
-		Settings: groupsettings.Settings{BlockForwarded: true, ForwardLockMode: "channel"},
+		Settings: groupsettings.Settings{BlockForwarded: true, BlockForwardedChannel: true, BlockForwardedUser: true},
 	}
 	result, err := rule.Evaluate(context.Background(), pctx)
 	if err != nil {
@@ -155,5 +148,28 @@ func TestForwardedRule_NonForwardedMessageNeverFlagged(t *testing.T) {
 	}
 	if len(result.Violations) != 0 {
 		t.Errorf("violations = %+v, want none for a non-forwarded message", result.Violations)
+	}
+}
+
+// TestForwardedRule_AppliesTrueWheneverAnyOfTheThreeLocksIsOn pins
+// Applies' own contract: it must report true if ANY of the three locks is
+// on, since it can't yet know the message's real origin type.
+func TestForwardedRule_AppliesTrueWheneverAnyOfTheThreeLocksIsOn(t *testing.T) {
+	rule := ForwardedRule{}
+	tests := []struct {
+		name     string
+		settings groupsettings.Settings
+		want     bool
+	}{
+		{"all three off", groupsettings.Settings{}, false},
+		{"only all", groupsettings.Settings{BlockForwarded: true}, true},
+		{"only channel", groupsettings.Settings{BlockForwardedChannel: true}, true},
+		{"only user", groupsettings.Settings{BlockForwardedUser: true}, true},
+	}
+	for _, tt := range tests {
+		pctx := &PipelineContext{Settings: tt.settings}
+		if got := rule.Applies(pctx); got != tt.want {
+			t.Errorf("%s: Applies = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }

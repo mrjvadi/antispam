@@ -244,11 +244,21 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 	if observationKind == observationKindEdited {
 		if settings, ok := getGroupSettings(); ok {
 			edited := settings.EffectiveLock(topicID, "edited_message", settings.BlockEditedMessage)
+			policyKey := models.PolicyKey("content.edited_message")
 			if d.detectMedia(m) != "" || m.Caption != "" {
 				edited = settings.EffectiveLock(topicID, "edited_media", settings.BlockEditedMedia)
+				policyKey = "content.edited_media"
 			}
 			if edited {
-				if err := d.publishDelete(ctx, m.Chat.ID, m.MessageID, settings); err != nil {
+				// 2026-08-29: was a hardcoded publishDelete — found (per
+				// docs-generation audit) among the two locks with no
+				// policy_key, so a panel-set warn/mute/ban mode for
+				// «ویرایش پیام»/«ویرایش رسانه» silently did nothing.
+				// publishPolicyOrDelete falls back to a plain delete when
+				// no PolicySpec is configured, so this is a strict
+				// superset of the old behavior, not a change for anyone
+				// who never touched the mode picker.
+				if err := d.publishPolicyOrDelete(ctx, m.Chat.ID, m.From.ID, m.MessageID, policyKey, settings); err != nil {
 					return err
 				}
 				return nil

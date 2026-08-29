@@ -10,6 +10,24 @@
   supports_mode: true
   help_key: cmd.help_lock_fwd
 
+# fwd_channel/fwd_user (2026-08-29 redesign) — two independent locks
+# alongside fwd (همه), replacing the same day's first attempt (a single
+# ForwardLockMode string with one shared enforcement action) per direct
+# user correction: "قفل فوروارد باید مثل policies باشه".
+- id: fwd_channel
+  category: content
+  enforcement: rule_engine
+  policy_key: forward.channel
+  supports_mode: true
+  help_key: cmd.help_lock_fwd_channel
+
+- id: fwd_user
+  category: content
+  enforcement: rule_engine
+  policy_key: forward.user
+  supports_mode: true
+  help_key: cmd.help_lock_fwd_user
+
 - id: inline
   category: content
   enforcement: rule_engine
@@ -72,24 +90,22 @@
   supports_mode: true
   help_key: cmd.help_lock_spoiler
 
-# edited_message/edited_media are structural but genuinely have no policy
-# key: dispatcher's routeMessage still calls the plain publishDelete for
-# these two (never publishPolicyOrDelete), so there is nothing for
-# toggleKeyToPolicyKey to point at yet. A real residual gap, left as such —
-# see this catalog's own accompanying report; fixing it means changing
-# dispatcher's enforcement branch itself, out of this pass's scope (Part B
-# only added DryRun-respecting behavior to the existing branches, not new
-# policy-key wiring to them).
+# edited_message/edited_media (2026-08-29): the real gap this comment used
+# to describe — dispatcher's routeMessage called a plain publishDelete
+# instead of publishPolicyOrDelete — is now fixed; both go through the
+# same policy-aware path as spoiler/reply/anonymous_admin above.
 - id: edited_message
   category: content
   enforcement: structural
-  supports_mode: false
+  policy_key: content.edited_message
+  supports_mode: true
   help_key: cmd.help_lock_edited_message
 
 - id: edited_media
   category: content
   enforcement: structural
-  supports_mode: false
+  policy_key: content.edited_media
+  supports_mode: true
   help_key: cmd.help_lock_edited_media
 
 # reply and external_reply are deliberately two panel toggle ids sharing

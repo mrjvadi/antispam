@@ -251,7 +251,7 @@ var goldenTriggerWords = [464]struct {
 	{"کمک", "help"},
 	{"panel", "panel"},
 	{"پنل", "panel"},
-	{"تنظیمات", "backup"}, // moved off "panel" 2026-08-29: "تنظیمات" now shows the group's actual current settings, not the interactive panel
+	{"تنظیمات", "currentsettings"}, // moved off "panel" 2026-08-29, then off a brief "backup" detour the same day: "تنظیمات" is its own human-readable, plain-text current-settings command, distinct from both the interactive panel and /backup's machine-restorable JSON
 	{"settitle", "settitle"},
 	{"لقب", "settitle"},
 	{"تنظیم عنوان", "settitle"},

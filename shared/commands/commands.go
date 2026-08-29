@@ -281,6 +281,13 @@ const (
 	// Backup/Restore settings (plan 008 §8.9).
 	Backup  ID = "backup"
 	Restore ID = "restore"
+	// CurrentSettings (2026-08-29, explicit user request — "تنظیمات رو
+	// میزینیم باید تنظیمات فعلی گروه رو نمایش بده نه پنل رو") is
+	// deliberately separate from Backup: Backup's JSON blob is a
+	// machine-restorable snapshot for Restore, this is a human-readable
+	// text summary of only the currently-active locks and their
+	// configured actions — see cmdhandler's currentsettings.go.
+	CurrentSettings ID = "currentsettings"
 	// SetCommandWord lets a group admin add a custom trigger word for an
 	// existing command, on top of (never replacing) the global JSON
 	// defaults — see ResolveForGroup and shared/redisstore's
@@ -627,6 +634,7 @@ var registry = []Spec{
 	{ID: AllowLink, Route: RouteCommand, Perm: groupsettings.PermManageLocks, Target: TargetNone},
 	{ID: UnallowLink, Route: RouteCommand, Perm: groupsettings.PermManageLocks, Target: TargetNone},
 	{ID: Backup, Route: RouteCommand, Perm: groupsettings.PermRestoreConfig, Target: TargetNone},
+	{ID: CurrentSettings, Route: RouteCommand, Perm: groupsettings.PermManageLocks, Target: TargetNone},
 	{ID: Restore, Route: RouteCommand, Perm: groupsettings.PermRestoreConfig, Target: TargetMessage},
 	{ID: SetCommandWord, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: Price, Route: RouteUtility},

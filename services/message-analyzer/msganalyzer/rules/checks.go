@@ -167,71 +167,73 @@ func (r ForwardedRule) Priority() int   { return 30 }
 // Applies also honors a per-topic override (2026-08-18, explicit user
 // request — e.g. a group where every topic blocks forwards except one
 // dedicated promotion topic) — see groupsettings.Settings.EffectiveLock.
+// True whenever ANY of the three independent forward locks (see Evaluate)
+// is effectively on for this topic, since Applies alone can't yet know
+// which origin type a given message actually has.
 func (r ForwardedRule) Applies(pctx *PipelineContext) bool {
-	return pctx.Settings.EffectiveLock(pctx.Event.MessageThreadID, "fwd", pctx.Settings.BlockForwarded)
+	s := pctx.Settings
+	topic := pctx.Event.MessageThreadID
+	return s.EffectiveLock(topic, "fwd", s.BlockForwarded) ||
+		s.EffectiveLock(topic, "fwd_channel", s.BlockForwardedChannel) ||
+		s.EffectiveLock(topic, "fwd_user", s.BlockForwardedUser)
 }
 
+// Evaluate checks three independent, ordinary policy-driven locks — a
+// 2026-08-29 redesign replacing the same day's first attempt
+// (groupsettings.Settings.ForwardLockMode, one shared string picking
+// among "all"/"channel"/"user" with one shared enforcement action).
+// Direct user correction: "قفل فوروارد باید مثل policies باشه... اگه
+// کاربر رو زد میتونه اکشن جدا از کانال بهش بده" — «فوروارد از کانال» and
+// «فوروارد از کاربر» must be independently enabled AND independently
+// actioned (delete vs. mute vs. ...), which a single mode string with one
+// PolicyKey can never express. So now there are three real PolicyKeys:
+//
+//   - "forward.any" (toggle "fwd", «همه») — unchanged from this lock's
+//     original, only-ever-existing-until-today behavior: on means every
+//     forward, any origin, is a violation. Checked first and wins outright
+//     when on, regardless of the other two — "همه" is the deliberate
+//     all-encompassing convenience the user described, not one option
+//     among three equal ones.
+//   - "forward.channel" (toggle "fwd_channel") — only a Telegram "channel"
+//     origin.
+//   - "forward.user" (toggle "fwd_user") — a "user" OR "hidden_user"
+//     origin. hidden_user (Telegram's forward-privacy origin, shown as
+//     "Anonymous forward") counts as "user": a forward-privacy sender is
+//     still a real person forwarding, just anonymous to the recipient.
+//
+// Telegram's fourth real origin, "chat" (MessageOriginChat — an admin's
+// "send as group" post, forwarded elsewhere), and an unparseable/empty
+// origin (a legacy forward_date-only forward with no forward_origin
+// object) match neither named lock — only "همه" catches them, same as
+// before this redesign.
 func (r ForwardedRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
+	if !pctx.Event.IsForwarded {
+		return RuleResult{}, nil
+	}
 	// AllowedForwardSources (plan 089 Phase 2, فوروارد مجاز): a
 	// channel-origin forward from a whitelisted source passes through
 	// untouched, same short-circuit shape as an exempt user. Checked
-	// BEFORE ForwardLockMode below — an allowlisted source stays exempt no
-	// matter which mode the lock is narrowed to, exactly as it did before
-	// ForwardLockMode existed.
-	if pctx.Event.IsForwarded && pctx.Event.ForwardSource != "" &&
-		slices.Contains(pctx.Settings.AllowedForwardSources, pctx.Event.ForwardSource) {
+	// BEFORE any of the three locks below — an allowlisted source stays
+	// exempt from all of them, exactly as it did before this field
+	// existed.
+	if pctx.Event.ForwardSource != "" && slices.Contains(pctx.Settings.AllowedForwardSources, pctx.Event.ForwardSource) {
 		return RuleResult{}, nil
 	}
-	if pctx.Event.IsForwarded && forwardLockModeMatches(pctx.Settings.ForwardLockMode, pctx.Event.ForwardOriginType) {
+
+	s := pctx.Settings
+	topic := pctx.Event.MessageThreadID
+	origin := pctx.Event.ForwardOriginType
+
+	if s.EffectiveLock(topic, "fwd", s.BlockForwarded) {
 		return RuleResult{Violations: []models.Violation{{Type: models.ViolationForwarded, Detail: "forwarded message", Severity: 1, PolicyKey: "forward.any"}}}, nil
 	}
-	return RuleResult{}, nil
-}
-
-// forwardLockModeMatches decides whether a forward whose real origin type
-// is originType counts as a violation under mode (groupsettings.Settings.
-// ForwardLockMode's stored value: ""/"all"/"channel"/"user").
-//
-// ""/"all" matches every origin — today's exact behavior, and critically
-// the value every group had before this field existed (a Go zero-value
-// string decodes from a document that never wrote this key at all), so a
-// group that turned «قفل فوروارد» on before the mode picker shipped keeps
-// blocking every forward exactly as before, never silently narrowing to a
-// mode nobody chose.
-//
-// "channel" matches only Telegram's "channel" origin type (a genuine
-// channel post forwarded in).
-//
-// "user" matches "user" AND "hidden_user" — a forward-privacy user
-// (Telegram's "hidden_user" origin, shown as "Anonymous forward" with no
-// linked account) is still a real person forwarding a message, just
-// anonymous from the sender's perspective; "فوروارد از کاربر" reads
-// naturally as covering both.
-//
-// Telegram's fourth real origin type, "chat" (MessageOriginChat — a
-// message originally posted anonymously ON BEHALF OF a group/chat, e.g. an
-// admin's "send as group" post, then forwarded elsewhere), deliberately
-// matches neither "channel" nor "user": it is not a channel post, and
-// there is no identifiable person behind it either, so narrowing to
-// either named mode should not silently start covering a materially
-// different kind of origin the admin never picked. It only counts as a
-// violation under "all" (the default) — unchanged from today's behavior
-// for that origin.
-//
-// An empty originType (IsForwarded true but the origin couldn't be
-// parsed — e.g. a legacy forward_date-only forward with no forward_origin
-// object at all) is treated the same as "chat": caught by "all", not by
-// either narrow mode, since it can't be confirmed to actually match the
-// admin's chosen category.
-func forwardLockModeMatches(mode, originType string) bool {
-	switch mode {
-	case "channel":
-		return originType == "channel"
-	case "user":
-		return originType == "user" || originType == "hidden_user"
-	default: // "", "all", or any unrecognized future value
-		return true
+	if origin == "channel" && s.EffectiveLock(topic, "fwd_channel", s.BlockForwardedChannel) {
+		return RuleResult{Violations: []models.Violation{{Type: models.ViolationForwarded, Detail: "forwarded from channel", Severity: 1, PolicyKey: "forward.channel"}}}, nil
 	}
+	if (origin == "user" || origin == "hidden_user") && s.EffectiveLock(topic, "fwd_user", s.BlockForwardedUser) {
+		return RuleResult{Violations: []models.Violation{{Type: models.ViolationForwarded, Detail: "forwarded from user", Severity: 1, PolicyKey: "forward.user"}}}, nil
+	}
+	return RuleResult{}, nil
 }
 
 // ── InlineBotRule ──────────────────────────────────────────────────────────

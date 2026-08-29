@@ -116,19 +116,24 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, mongo *mongostore.Sto
 	}
 }
 
-// nsfwEnabled reports whether NSFW media scanning is on for a group,
-// defaulting to enabled when the settings store is unavailable or the
-// lookup fails (best-effort — Mongo/Redis issues must never block scanning).
-func (s *Scanner) nsfwEnabled(ctx context.Context, groupID int64) bool {
+// resolveSettings fetches the group's full Settings, defaulting to
+// NSFWEnabled:true when the store is unavailable or the lookup fails
+// (best-effort — Mongo/Redis issues must never block scanning). Returns
+// the whole Settings, not just the bool nsfwEnabled used to, so
+// takeAction can also consult Policies["content.nsfw"] (2026-08-29 —
+// NSFW used to always delete+mute(24h) unconditionally, ignoring
+// whatever action an admin configured via /panel's mode picker, unlike
+// every other real content lock).
+func (s *Scanner) resolveSettings(ctx context.Context, groupID int64) groupsettings.Settings {
 	if s.settings == nil {
-		return true
+		return groupsettings.Settings{NSFWEnabled: true}
 	}
 	snap, err := s.settings.Get(ctx, groupID)
 	if err != nil {
 		s.log.Warn("groupsettings: get failed — defaulting to enabled", logger.Int64("group_id", groupID), logger.Error(err))
-		return true
+		return groupsettings.Settings{NSFWEnabled: true}
 	}
-	return snap.Settings.NSFWEnabled
+	return snap.Settings
 }
 
 func (s *Scanner) Name() string { return "nsfw-scanner" }
@@ -198,7 +203,8 @@ func (s *Scanner) handleMedia(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	if !s.nsfwEnabled(ctx, event.ChatID) {
+	settings := s.resolveSettings(ctx, event.ChatID)
+	if !settings.NSFWEnabled {
 		_ = msg.Ack()
 		return
 	}
@@ -226,7 +232,7 @@ func (s *Scanner) handleMedia(ctx context.Context, msg jetstream.Msg) {
 
 	if resp.NSFW && resp.Confidence >= s.nsfwThreshold {
 		scansTotal.WithLabelValues(event.MediaType, "nsfw").Inc()
-		if err := s.takeAction(ctx, event, resp); err != nil {
+		if err := s.takeAction(ctx, event, resp, settings); err != nil {
 			s.log.Warn("NSFW action publish failed — retrying source event", logger.Error(err))
 			s.dl.HandleNak(ctx, msg, s.cfg.MaxDeliver, 0, models.SubjectMedia, err)
 			return
@@ -238,7 +244,55 @@ func (s *Scanner) handleMedia(ctx context.Context, msg jetstream.Msg) {
 	_ = msg.Ack()
 }
 
-func (s *Scanner) takeAction(ctx context.Context, event models.MediaEvent, resp *inferenceResponse) error {
+// nsfwDefaultMuteSecs is the punitive action nsfw-scanner has always
+// taken (24h mute) when a group hasn't configured a Policies["content.nsfw"]
+// mode via /panel — preserved exactly as the no-policy default so a group
+// that never touches the new mode picker sees no behavior change at all.
+const nsfwDefaultMuteSecs = 86400
+
+// nsfwEnforcementPlan is what takeAction actually decides — pulled out
+// as a pure function of Settings (no Publish, no logging) so the
+// decision logic itself is unit-testable without a live NATS publisher,
+// which this package's own test file has never had a double for.
+type nsfwEnforcementPlan struct {
+	doDelete          bool
+	hasPunitiveAction bool
+	action            models.ActionType
+	durationSecs      int64
+}
+
+// resolveNSFWEnforcementPlan mirrors shared/models.actionsFromPolicy's own
+// "delete is independent of action, but don't double-publish a delete-only
+// action on top of spec.Delete" guard — nsfw-scanner is a standalone
+// service, not part of the Rule Engine, so it can't just call that
+// function directly (it takes a TextEvent/Violation shape this package
+// has no equivalent of), but the semantics should still match exactly.
+func resolveNSFWEnforcementPlan(settings groupsettings.Settings) nsfwEnforcementPlan {
+	spec, ok := settings.Policies["content.nsfw"]
+	hasPolicy := ok && spec.Enabled
+
+	if !hasPolicy {
+		return nsfwEnforcementPlan{doDelete: true, hasPunitiveAction: true, action: models.ActionMute, durationSecs: nsfwDefaultMuteSecs}
+	}
+
+	plan := nsfwEnforcementPlan{doDelete: spec.Delete}
+	actionType, ok := spec.Action.ToActionType()
+	if !ok {
+		// PolicyActionOff/PolicyActionNotify or unrecognized — delete only.
+		return plan
+	}
+	if spec.Delete && actionType == models.ActionDelete {
+		// Already covered by the delete above — no separate punitive
+		// publish, matching actionsFromPolicy's deleteAlreadyCoveredByAction.
+		return plan
+	}
+	plan.hasPunitiveAction = true
+	plan.action = actionType
+	plan.durationSecs = spec.Duration
+	return plan
+}
+
+func (s *Scanner) takeAction(ctx context.Context, event models.MediaEvent, resp *inferenceResponse, settings groupsettings.Settings) error {
 	reason := fmt.Sprintf("nsfw %s (%.0f%% confidence)", event.MediaType, resp.Confidence*100)
 
 	if s.mongo != nil {
@@ -257,34 +311,51 @@ func (s *Scanner) takeAction(ctx context.Context, event models.MediaEvent, resp 
 	}
 
 	confidence := resp.Confidence
+	plan := resolveNSFWEnforcementPlan(settings)
 
-	// Delete the message
-	del := models.ActionRequest{
+	// Delete the message — on by default (nsfw-scanner's own behavior
+	// since it existed), skipped only if an admin explicitly configured a
+	// policy with Delete:false (the same "delete is independent of
+	// action" semantics every other policy-driven lock already has).
+	if plan.doDelete {
+		del := models.ActionRequest{
+			GroupID:    event.ChatID,
+			UserID:     event.UserID,
+			MessageID:  event.MessageID,
+			Action:     models.ActionDelete,
+			Reason:     reason,
+			RuleName:   "nsfw-scanner",
+			Confidence: &confidence,
+		}
+		if err := s.pub.Publish(ctx, del.ActionSubject(), del); err != nil {
+			return fmt.Errorf("publish nsfw delete: %w", err)
+		}
+	}
+
+	// Punitive action: the admin's configured mode (warn/mute/kick/ban),
+	// or the historical default (mute 24h) when nothing is configured —
+	// 2026-08-29 fix, "بعد تمامی قفل ها اکشن رو دارن" (every lock should
+	// have the delete/warn/mute/ban action picker): NSFW always ignored
+	// Policies entirely before this, unlike every Rule-Engine/structural
+	// lock.
+	if !plan.hasPunitiveAction {
+		s.log.Warn("NSFW content actioned",
+			logger.Int64("user_id", event.UserID), logger.Int64("group_id", event.ChatID), logger.Float64("confidence", resp.Confidence))
+		return nil
+	}
+
+	punitive := models.ActionRequest{
 		GroupID:    event.ChatID,
 		UserID:     event.UserID,
 		MessageID:  event.MessageID,
-		Action:     models.ActionDelete,
+		Action:     plan.action,
 		Reason:     reason,
+		Duration:   int(plan.durationSecs),
 		RuleName:   "nsfw-scanner",
 		Confidence: &confidence,
 	}
-	if err := s.pub.Publish(ctx, del.ActionSubject(), del); err != nil {
-		return fmt.Errorf("publish nsfw delete: %w", err)
-	}
-
-	// Mute for 24h
-	mute := models.ActionRequest{
-		GroupID:    event.ChatID,
-		UserID:     event.UserID,
-		MessageID:  event.MessageID,
-		Action:     models.ActionMute,
-		Reason:     reason,
-		Duration:   86400,
-		RuleName:   "nsfw-scanner",
-		Confidence: &confidence,
-	}
-	if err := s.pub.Publish(ctx, mute.ActionSubject(), mute); err != nil {
-		return fmt.Errorf("publish nsfw mute: %w", err)
+	if err := s.pub.Publish(ctx, punitive.ActionSubject(), punitive); err != nil {
+		return fmt.Errorf("publish nsfw %s: %w", plan.action, err)
 	}
 
 	s.log.Warn("NSFW content actioned",

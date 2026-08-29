@@ -233,6 +233,17 @@ var lockToggles = []panelToggle{
 	{"fwd", "cmd.panel_toggle_fwd",
 		func(s groupsettings.Settings) bool { return s.BlockForwarded },
 		func(s *groupsettings.Settings, v bool) { s.BlockForwarded = v }},
+	// فوروارد از کانال/کاربر (2026-08-29 redesign) — two independent
+	// locks alongside «فوروارد» (همه), each with its own PolicyKey (see
+	// groupsettings.Settings.BlockForwardedChannel's own doc comment for
+	// why these had to become ordinary independent toggles rather than
+	// one shared mode field).
+	{"fwd_channel", "cmd.panel_toggle_fwd_channel",
+		func(s groupsettings.Settings) bool { return s.BlockForwardedChannel },
+		func(s *groupsettings.Settings, v bool) { s.BlockForwardedChannel = v }},
+	{"fwd_user", "cmd.panel_toggle_fwd_user",
+		func(s groupsettings.Settings) bool { return s.BlockForwardedUser },
+		func(s *groupsettings.Settings, v bool) { s.BlockForwardedUser = v }},
 	{"inline", "cmd.panel_toggle_inline",
 		func(s groupsettings.Settings) bool { return s.BlockInlineBots },
 		func(s *groupsettings.Settings, v bool) { s.BlockInlineBots = v }},
@@ -1163,8 +1174,6 @@ func (h *Handler) handlePanelMsg(ctx context.Context, msg jetstream.Msg) {
 		h.handleLanguageCallback(ctx, event)
 	case strings.HasPrefix(event.Data, revealCallbackPrefix):
 		h.handleRevealCallback(ctx, event)
-	case strings.HasPrefix(event.Data, forwardLockCallbackPrefix):
-		h.handleForwardLockModeCallback(ctx, event)
 	default:
 		h.handlePanelCallback(ctx, event)
 	}
@@ -1437,23 +1446,14 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 				return
 			}
 		}
-		// "فوروارد" special case (2026-08-29, same fix as
-		// locktext.go's wantsForwardLockModePicker, root-caused after a
-		// live report — "گذاشتم رو حالت کانال بازم فوروارد کاربر پاک
-		// میشه" — traced to this exact gap: forwardlockmode.go's picker
-		// was reachable only by TYPING "قفل فوروارد", never by pressing
-		// the panel's own toggle button, so a panel-only admin could
-		// never actually set ForwardLockMode at all despite the lock
-		// showing as "on". Mirrors handleLockNameCommand's ordering
-		// exactly: show the picker INSTEAD OF writing the toggle yet
-		// (deferred until a mode is actually chosen, in
-		// handleForwardLockModeCallback), so پرس "فوروارد" from the
-		// panel never briefly goes live in unrestricted "all" mode
-		// while the admin is still picking.
-		if wantsForwardLockModePicker(toggle.Key, newVal) {
-			text, markup = renderForwardLockModePicker(lang)
-			return
-		}
+		// فوروارد used to special-case here (a standalone mode-picker
+		// screen, forwardlockmode.go) — removed 2026-08-29 per direct
+		// user correction ("قفل فوروارد باید مثل policies باشه"): "fwd"/
+		// "fwd_channel"/"fwd_user" are now three ordinary independent
+		// toggles (see groupsettings.Settings.BlockForwardedChannel's own
+		// doc comment), so pressing any of them from the panel falls
+		// straight through to the unchanged generic toggle behavior
+		// below — no special case needed at all anymore.
 
 		after, err := h.settings.UpdateSettings(ctx, targetGroupID, func(s *groupsettings.Settings) {
 			toggle.Set(s, newVal)

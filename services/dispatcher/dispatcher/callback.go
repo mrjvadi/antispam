@@ -83,18 +83,6 @@ const langCallbackPrefix = "lng:"
 // existing button, and the existing combined check is left untouched.
 const revealCallbackPrefix = "rvl:"
 
-// forwardLockCallbackPrefix identifies a "قفل فوروارد" mode-picker button
-// press (data format "fwl:<mode>", mode one of "all"/"channel"/"user"/
-// "cancel") — command-handler's own new inline keyboard, posted in
-// response to a bare "قفل فوروارد" instead of toggling BlockForwarded
-// straight on (see command-handler/forwardlockmode.go). Routed through the
-// exact same PanelCallbackEvent/SubjectPanelCallback plumbing as
-// pnl:/pnv:/sap:/set:/hlp:/lng:/rvl: above, via its own dedicated `if`
-// below rather than folded into the combined condition — same "previously
-// matched nothing at all, so recognizing it now cannot change behavior for
-// any existing button" reasoning as revealCallbackPrefix's own addition.
-const forwardLockCallbackPrefix = "fwl:"
-
 // buildRevealCallbackEvent turns a raw "rvl:"-prefixed callback query into
 // the PanelCallbackEvent routeCallbackQuery publishes for it. Factored out
 // as a pure function (no Publish call) so this mapping is unit-testable
@@ -110,32 +98,6 @@ func buildRevealCallbackEvent(updateID int64, cq *rawCallbackQuery) models.Panel
 		// with an inline keyboard, that's always the bot that sent it,
 		// which is also the only bot Telegram will let answer this
 		// callback.
-		botID = cq.Message.From.ID
-	}
-	return models.PanelCallbackEvent{
-		UpdateID:        updateID,
-		ChatID:          cq.Message.Chat.ID,
-		MessageID:       cq.Message.MessageID,
-		UserID:          cq.From.ID,
-		Username:        cq.From.Username,
-		FirstName:       cq.From.FirstName,
-		CallbackQueryID: cq.ID,
-		Data:            cq.Data,
-		Date:            time.Now().Unix(),
-		BotID:           botID,
-		LanguageCode:    cq.From.LanguageCode,
-	}
-}
-
-// buildForwardLockModeCallbackEvent mirrors buildRevealCallbackEvent
-// exactly, for the "fwl:"-prefixed callback query instead — the two
-// prefixes need identical PanelCallbackEvent shapes (an edit-capable
-// message needs the same BotID either way), but are kept as separate
-// small functions rather than one shared helper, matching this file's own
-// existing precedent of one dedicated builder per isolated prefix.
-func buildForwardLockModeCallbackEvent(updateID int64, cq *rawCallbackQuery) models.PanelCallbackEvent {
-	var botID int64
-	if cq.Message.From != nil {
 		botID = cq.Message.From.ID
 	}
 	return models.PanelCallbackEvent{
@@ -191,10 +153,6 @@ func (d *Dispatcher) routeCallbackQuery(ctx context.Context, updateID int64, cq 
 
 	if strings.HasPrefix(cq.Data, revealCallbackPrefix) {
 		return d.pub.Publish(ctx, models.SubjectPanelCallback, buildRevealCallbackEvent(updateID, cq))
-	}
-
-	if strings.HasPrefix(cq.Data, forwardLockCallbackPrefix) {
-		return d.pub.Publish(ctx, models.SubjectPanelCallback, buildForwardLockModeCallbackEvent(updateID, cq))
 	}
 
 	if rest, ok := strings.CutPrefix(cq.Data, joinGateCallbackPrefix); ok {

@@ -199,12 +199,13 @@ type GroupSettingsDoc struct {
 	AllowedDomains        []string `bson:"allowed_domains,omitempty"`
 	TempMediaSecs         *int     `bson:"temp_media_secs,omitempty"`
 
-	// ForwardLockMode (2026-08-29, "قفل فوروارد" mode picker) — see
-	// groupsettings.Settings.ForwardLockMode for the full rationale.
-	// Omitempty is safe: "" already means "all" (today's exact
-	// pre-existing behavior), so a document that never wrote this key at
-	// all reads back identically to one that explicitly wrote "".
-	ForwardLockMode string `bson:"forward_lock_mode,omitempty"`
+	// BlockForwardedChannel/BlockForwardedUser (2026-08-29 redesign) — see
+	// groupsettings.Settings' own doc comment on these two for the full
+	// rationale (replaces the same day's short-lived ForwardLockMode
+	// string field — a document holding a stale "forward_lock_mode" key
+	// from that window is simply never read again, harmless orphan data).
+	BlockForwardedChannel bool `bson:"block_forwarded_channel,omitempty"`
+	BlockForwardedUser    bool `bson:"block_forwarded_user,omitempty"`
 
 	// ChatStatus (Plan 017 Phase B sub-step 2 — plan 050) — see
 	// groupsettings.Settings.ChatStatus for the full rationale. Found

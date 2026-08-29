@@ -1007,6 +1007,10 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		h.handleBackupCommand(ctx, event)
 		_ = msg.Ack()
 		return
+	case string(commands.CurrentSettings):
+		h.handleCurrentSettingsCommand(ctx, event)
+		_ = msg.Ack()
+		return
 	case string(commands.Restore):
 		if err := h.handleRestoreCommand(ctx, event); err != nil {
 			h.log.Error("restore command failed", logger.Error(err))

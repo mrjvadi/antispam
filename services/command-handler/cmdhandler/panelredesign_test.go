@@ -301,40 +301,35 @@ func TestPanelPermissionGateCoversNewRoutes(t *testing.T) {
 	}
 }
 
-// TestPanelToggleFwdOnShowsForwardLockModePicker pins the 2026-08-29 live
-// bug fix: "گذاشتم رو حالت کانال بازم فوروارد کاربر پاک میشه" traced to
-// forwardlockmode.go's picker being reachable only by TYPING "قفل
-// فوروارد" (locktext.go), never by pressing /panel's own "فوروارد"
-// toggle button — a panel-only admin could turn the lock on but could
-// never actually choose a mode, so ForwardLockMode stayed unset ("all",
-// blocking every origin) no matter what they thought they picked.
-// Pressing the panel toggle for "fwd" must now show the same picker
-// handleLockNameCommand shows, and — just as importantly — must NOT
-// write BlockForwarded yet: the actual enable is deferred to
-// handleForwardLockModeCallback once a real mode is chosen, exactly like
-// the text-command path, so the lock never goes live unrestricted for
-// even a moment while the admin is still picking.
-func TestPanelToggleFwdOnShowsForwardLockModePicker(t *testing.T) {
-	h := testRedesignHandler()
-	settings := groupsettings.Settings{} // BlockForwarded currently off
-	text, markup, _, handled := h.renderPanelRoute(context.Background(), locale.Fa, 1, 1, panelTogglePrefix+"fwd", settings)
-	if !handled {
-		t.Fatal("panel fwd toggle route not recognized")
-	}
-	if text == "" {
-		t.Fatal("expected the forward-lock-mode picker text, got empty")
-	}
-	for _, route := range []string{
-		forwardLockCallbackPrefix + forwardLockModeAll,
-		forwardLockCallbackPrefix + forwardLockModeChannel,
-		forwardLockCallbackPrefix + forwardLockModeUser,
-		forwardLockCallbackPrefix + forwardLockModeCancel,
-	} {
-		if !strings.Contains(markup, route) {
-			t.Errorf("picker markup missing button %q: %s", route, markup)
+// TestForwardLocksAreOrdinaryIndependentToggles pins the 2026-08-29
+// redesign that replaced the standalone forward-lock-mode picker
+// (forwardlockmode.go, now deleted) per direct user correction: "قفل
+// فوروارد باید مثل policies باشه". "fwd_channel"/"fwd_user" must behave
+// EXACTLY like any other lock in this table — findable, independently
+// toggleable, and policy-driven — with no special-cased picker screen
+// anywhere in the panel toggle-press path.
+func TestForwardLocksAreOrdinaryIndependentToggles(t *testing.T) {
+	for _, key := range []string{"fwd_channel", "fwd_user"} {
+		toggle, _, _ := findToggle(key)
+		if toggle == nil {
+			t.Fatalf("toggle %q not found in any lock table", key)
+		}
+		if !lockSupportsMode(key) {
+			t.Errorf("%q should support the delete/warn/mute/ban action picker like every other real content lock", key)
 		}
 	}
-	// h.settings is nil in this test handler — reaching h.settings.UpdateSettings
-	// would panic, so if the toggle write were NOT deferred, this test would
-	// already have crashed above rather than needing an explicit assertion.
+
+	h := testRedesignHandler()
+	settings := groupsettings.Settings{}
+	text, _, _, handled := h.renderPanelRoute(context.Background(), locale.Fa, 1, 1, panelTogglePrefix+"fwd_channel", settings)
+	if !handled {
+		t.Fatal("panel fwd_channel toggle route not recognized")
+	}
+	// h.settings is nil in this test handler, so if the ordinary toggle
+	// path (h.settings.UpdateSettings) were somehow bypassed by a leftover
+	// special case, this would already have panicked rather than returned
+	// a rendered section.
+	if text == "" {
+		t.Fatal("expected the re-rendered locks section text, got empty")
+	}
 }

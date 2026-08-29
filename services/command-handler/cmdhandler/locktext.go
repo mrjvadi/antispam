@@ -177,23 +177,15 @@ func (h *Handler) handleLockNameCommand(ctx context.Context, event models.Comman
 		}
 	}
 
-	// "قفل فوروارد" special case (2026-08-29, forwardlockmode.go): show the
-	// 3-mode inline picker instead of toggling straight on, deferring the
-	// actual enable until an admin picks a mode. Placed AFTER the
-	// delete-capability check above (so a bot that can't actually enforce
-	// the lock still gets the existing "no delete permission" message, not
-	// a picker promising a lock it can't enforce) and BEFORE the
-	// already-on short-circuit below (so an admin can retype
-	// "قفل فوروارد" to change an already-active lock's mode, rather than
-	// being told it's already on and getting no picker at all). Every
-	// other toggle, and فوروارد's own unlock direction, fall straight
-	// through to the unchanged code below — see
-	// wantsForwardLockModePicker's own doc comment.
-	if wantsForwardLockModePicker(toggle.Key, locked) {
-		h.publishForwardLockModePicker(ctx, event, locale.Lang(before.Settings.Language))
-		h.cleanupCommandMessage(ctx, event)
-		return
-	}
+	// "قفل فوروارد" used to special-case here (forwardlockmode.go, a
+	// standalone 3-mode picker with one shared enforcement action) —
+	// removed 2026-08-29 per direct user correction ("قفل فوروارد باید
+	// مثل policies باشه"): «فوروارد» ("fwd"/"همه"), «فوروارد از کانال»
+	// ("fwd_channel") and «فوروارد از کاربر» ("fwd_user") are now three
+	// ordinary independent toggles, each with its own PolicyKey, so
+	// "قفل فوروارد"/"قفل فوروارد کانال"/"قفل فوروارد کاربر" all fall
+	// straight through to the unchanged generic behavior below — no
+	// special case needed at all anymore.
 
 	if toggle.Get(before.Settings) == locked {
 		lang := locale.Lang(before.Settings.Language)

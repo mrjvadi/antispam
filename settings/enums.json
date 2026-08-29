@@ -476,6 +476,24 @@
       "فوروارد"
     ]
   },
+  "lock_name.fwd_channel": {
+    "en": [
+      "forwardchannel"
+    ],
+    "fa": [
+      "فوروارد کانال",
+      "فوروارد از کانال"
+    ]
+  },
+  "lock_name.fwd_user": {
+    "en": [
+      "forwarduser"
+    ],
+    "fa": [
+      "فوروارد کاربر",
+      "فوروارد از کاربر"
+    ]
+  },
   "lock_name.inline": {
     "en": [
       "inline",
