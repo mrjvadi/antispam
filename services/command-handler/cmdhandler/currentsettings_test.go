@@ -148,6 +148,35 @@ func TestRenderCurrentSettingsTable_SkipsEmptySections(t *testing.T) {
 	}
 }
 
+// TestRenderCurrentSettingsTable_WrapsEachLineGroupInItsOwnParagraph pins
+// a real-server finding: confirmed live against this project's own
+// self-hosted Bot API that a bare "\n" between chunks of rich-message
+// HTML does NOT start a new paragraph block (everything merges into one
+// text run) — only explicit <p> boundaries do. The header and each
+// section heading must each be individually wrapped.
+func TestRenderCurrentSettingsTable_WrapsEachLineGroupInItsOwnParagraph(t *testing.T) {
+	settings := groupsettings.Settings{BlockForwarded: true, BlockEmail: true}
+	text := renderCurrentSettingsTable(locale.Fa, settings)
+
+	if got := strings.Count(text, "<p>"); got != 3 { // header + 2 active sections
+		t.Errorf("expected 3 <p> blocks (header + locks + text), got %d: %q", got, text)
+	}
+	if got := strings.Count(text, "</p>"); got != 3 {
+		t.Errorf("expected 3 closing </p> tags, got %d: %q", got, text)
+	}
+}
+
+// TestStripHTML_ConvertsBRToNewlineBeforeStrippingTags proves the
+// plain-text fallback keeps its intended line breaks — a naive
+// tag-strip would delete "<br>" outright and glue two lines together.
+func TestStripHTML_ConvertsBRToNewlineBeforeStrippingTags(t *testing.T) {
+	got := stripHTML("line one<br>line two<br/>line three<br />line four")
+	want := "line one\nline two\nline three\nline four"
+	if got != want {
+		t.Errorf("stripHTML = %q, want %q", got, want)
+	}
+}
+
 func TestActionEmoji_KnownAndUnknownModes(t *testing.T) {
 	for _, mode := range []string{"delete", "warn", "mute", "ban", "kick"} {
 		if got := actionEmoji(mode); got == "" || got == "•" {

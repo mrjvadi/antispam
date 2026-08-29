@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antispamv2.internal/schemas/profile.schema.json",
+  "title": "Setup profile definition",
+  "description": "config/profiles/setup.yaml's own catalog schema (2026-08-29, explicit user request: 'بیرون از کد باشه داخل ی yaml', following config/locks/*.yaml + config/schemas/lock.schema.json's own established pattern rather than a new one). One entry per /setup (\"نصب\") and /reinstall (\"نصب مجدد\") group-type profile — services/command-handler/cmdhandler/setupprofiles.go is the only current reader/loader of the YAML itself. DATA ONLY in this phase, same as lock.schema.json's own scope note: this schema documents and pins the shape a reviewer (or a future validation pass) checks against; setupprofiles.go's own loadSetupProfiles does lightweight structural checks (a non-empty list, a \"chat\" entry present) rather than full JSON-Schema validation.",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "forward_locked", "links_locked", "files_locked", "label_key", "locks_block_key"],
+    "properties": {
+      "id": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$",
+        "description": "The category string setupPresetCommands/reinstallPresetCommands (settingscommand.go) map a /setup or /reinstall command id onto, and the key setupProfileFor looks up. \"chat\" is required (see the top-level description) — it is also the fallback \"\" (bare /setup with no category) resolves to."
+      },
+      "forward_locked": {
+        "type": "boolean",
+        "description": "Starting value for groupsettings.Settings.BlockForwarded and the \"forward.any\" PolicySpec — whether this profile locks forwarded messages."
+      },
+      "links_locked": {
+        "type": "boolean",
+        "description": "Starting value for groupsettings.Settings.MaxLinksAllowed (true -> pointer to 0, false -> nil/unlimited) and the \"content.link\" PolicySpec."
+      },
+      "files_locked": {
+        "type": "boolean",
+        "description": "Starting value for groupsettings.Settings.BlockFiles and the \"media.file\" PolicySpec."
+      },
+      "label_key": {
+        "type": "string",
+        "pattern": "^cmd\\.setup_preset_[a-z0-9_]+$",
+        "description": "The settings/fa.json + settings/en.json locale key naming this profile in the setup-complete confirmation (e.g. '«گروه چت عمومی» اعمال شد!'). Must already exist in both locale files — this schema does not itself guarantee that; see settingscommand.go's own setupPresetLabelKeyFor."
+      },
+      "locks_block_key": {
+        "type": "string",
+        "pattern": "^cmd\\.setup_locks_block[a-z0-9_]*$",
+        "description": "The settings/fa.json + settings/en.json locale key listing which locks this profile actually turned on — several profiles intentionally share one key (e.g. \"programming\"/\"ai\" both point at cmd.setup_locks_block_dev) when their lock sets are identical, rather than each needing its own near-duplicate text."
+      }
+    }
+  }
+}

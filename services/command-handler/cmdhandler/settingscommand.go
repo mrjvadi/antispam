@@ -150,91 +150,9 @@ var reinstallPresetCommands = map[commands.ID]string{
 	commands.ReinstallGaming:      "gaming",
 }
 
-// setupProfile is one /setup category's complete starting configuration —
-// every field a profile can vary, gathered in ONE place (2026-08-29
-// cleanup, explicit user request: "تمیزکاری بشه و بعد تغییری خواستیم
-// بدیم راحت باشه" — easy to change later). Before this, the same 5
-// categories were declared three times over in three separate switch
-// statements/maps that had to be kept in sync by hand (the lock values
-// here, setupLocksBlockKey's own switch, and the old setupPresetLabelKey
-// map) — adding or tweaking a profile now means editing one table entry
-// instead of three scattered places. See applySetupPreset's own doc
-// comment below for what each field actually does; the per-category
-// REASONING (why programming needs open links, why education alone
-// leaves forwards unlocked, ...) lives in the table's own comments
-// rather than repeated per-field prose.
-type setupProfile struct {
-	forwardLocked bool
-	linksLocked   bool
-	filesLocked   bool
-	// labelKey names the locale key describing this profile in the
-	// setup-complete confirmation — empty for "" (plain /setup), matching
-	// this project's original confirmation text exactly (no extra line).
-	labelKey string
-	// locksBlockKey names the locale key listing which locks this
-	// profile actually turned on — "" and "chat" reuse the project's
-	// original cmd.setup_locks_block verbatim (it correctly describes
-	// their identical profile); every other category needs its own,
-	// since that fixed block literally claims "link lock is on"/"file
-	// lock is on," which would be wrong for programming/ai/education.
-	locksBlockKey string
-}
-
-// setupProfiles is the single source of truth every /setup ("" or
-// "chat"/"programming"/"ai"/"education"/"gaming") and /reinstall
-// category reads from. "" has no entry of its own — setupProfileFor
-// falls back to "chat" for any unrecognized/empty category, which is
-// this project's original, single-profile default (a general chat group
-// has no reason to need open links/files, so it stays strict).
-var setupProfiles = map[string]setupProfile{
-	"chat": {
-		forwardLocked: true, linksLocked: true, filesLocked: true,
-		labelKey: "cmd.setup_preset_chat", locksBlockKey: "cmd.setup_locks_block",
-	},
-	// Links and files are core to how a coding/AI-discussion group
-	// actually works (repo/package/doc/paper/model links, code snippets,
-	// dataset samples, screenshots) — locking those down the way the
-	// generic default does would break the group's whole purpose.
-	// Forwards/service noise/bot spam still blocked, since none of that
-	// is specific to this content. "ai" is deliberately identical to
-	// "programming" rather than inventing an artificial difference
-	// between two group types with the same real access needs.
-	"programming": {
-		forwardLocked: true, linksLocked: false, filesLocked: false,
-		labelKey: "cmd.setup_preset_programming", locksBlockKey: "cmd.setup_locks_block_dev",
-	},
-	"ai": {
-		forwardLocked: true, linksLocked: false, filesLocked: false,
-		labelKey: "cmd.setup_preset_ai", locksBlockKey: "cmd.setup_locks_block_dev",
-	},
-	// Course groups regularly need to both share files (readings, slides,
-	// assignments) and forward useful material from other channels — the
-	// only category that leaves forwards unblocked, since forcing a
-	// teacher to re-type/re-upload someone else's post just to share it
-	// works against the group's purpose.
-	"education": {
-		forwardLocked: false, linksLocked: false, filesLocked: false,
-		labelKey: "cmd.setup_preset_education", locksBlockKey: "cmd.setup_locks_block_education",
-	},
-	// Clips and screenshots are the normal currency of a gaming
-	// community, so files stay open — but gaming groups are also a
-	// favorite target for spam/scam links (free-item scams, cheat-seller
-	// ads), so the strict link lock stays on, same as the generic default.
-	"gaming": {
-		forwardLocked: true, linksLocked: true, filesLocked: false,
-		labelKey: "cmd.setup_preset_gaming", locksBlockKey: "cmd.setup_locks_block_gaming",
-	},
-}
-
-// setupProfileFor resolves category to its profile, falling back to
-// "chat" for "" and any unrecognized value — the same fallback
-// applySetupPreset's own switch's "default" case used to provide.
-func setupProfileFor(category string) setupProfile {
-	if p, ok := setupProfiles[category]; ok {
-		return p
-	}
-	return setupProfiles["chat"]
-}
+// setupProfile, setupProfiles, and setupProfileFor now live in
+// setupprofiles.go (2026-08-29: moved out of this file into
+// config/profiles/setup.yaml — "بیرون از کد باشه داخل ی yaml").
 
 // applySetupPreset applies category's starting lock/settings profile on
 // top of groupsettings.DefaultSettings() — a genuinely different starting

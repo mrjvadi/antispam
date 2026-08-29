@@ -1,0 +1,78 @@
+# config/profiles/setup.yaml — every /setup ("نصب") and /reinstall
+# ("نصب مجدد") group-type profile, as plain data (2026-08-29, explicit
+# user request: "بیرون از کد باشه داخل ی yaml" — outside the Go code, in
+# a YAML file, living under this project's existing config/ directory
+# alongside config/locks and config/commands rather than a new location).
+# Loaded once at process start (services/command-handler/cmdhandler/
+# setupprofiles.go) into the same setupProfile shape
+# applySetupPreset/setupLocksBlockKey/setupPresetLabelKeyFor already used
+# when this table lived as a literal Go map — adding or tweaking a
+# profile now means editing a row here, not touching any .go file.
+#
+# Same list-of-id-keyed-entries shape as config/locks/*.yaml, not the
+# richer per-command shape config/commands/**/*.yaml uses — a profile is
+# plain lock-value data with no arguments/execution/messages of its own.
+#
+# "chat" doubles as the fallback for "" (bare /setup, no category):
+# setupProfileFor falls back to "chat" for any id not found here, since
+# both share the identical lock profile — the only difference is "chat"
+# gets an extra "«گروه چت عمومی» اعمال شد" label line in the
+# confirmation, "" doesn't, matching this project's original
+# confirmation text (handled in Go, not here).
+#
+# Every locale key referenced below (label_key/locks_block_key) must
+# already exist in settings/fa.json + settings/en.json — this file does
+# not define any user-facing text itself, only which lock values and
+# which already-translated strings a profile uses.
+
+- id: chat
+  forward_locked: true
+  links_locked: true
+  files_locked: true
+  label_key: cmd.setup_preset_chat
+  locks_block_key: cmd.setup_locks_block
+
+# Links and files are core to how a coding/AI-discussion group actually
+# works (repo/package/doc/paper/model links, code snippets, dataset
+# samples, screenshots) — locking those down the way the generic default
+# does would break the group's whole purpose. Forwards/service noise/bot
+# spam still blocked, since none of that is specific to this content.
+# "ai" is deliberately identical to "programming" rather than inventing
+# an artificial difference between two group types with the same real
+# access needs.
+- id: programming
+  forward_locked: true
+  links_locked: false
+  files_locked: false
+  label_key: cmd.setup_preset_programming
+  locks_block_key: cmd.setup_locks_block_dev
+
+- id: ai
+  forward_locked: true
+  links_locked: false
+  files_locked: false
+  label_key: cmd.setup_preset_ai
+  locks_block_key: cmd.setup_locks_block_dev
+
+# Course groups regularly need to both share files (readings, slides,
+# assignments) and forward useful material from other channels — the
+# only category that leaves forwards unblocked, since forcing a teacher
+# to re-type/re-upload someone else's post just to share it works
+# against the group's purpose.
+- id: education
+  forward_locked: false
+  links_locked: false
+  files_locked: false
+  label_key: cmd.setup_preset_education
+  locks_block_key: cmd.setup_locks_block_education
+
+# Clips and screenshots are the normal currency of a gaming community,
+# so files stay open — but gaming groups are also a favorite target for
+# spam/scam links (free-item scams, cheat-seller ads), so the strict
+# link lock stays on, same as the generic default.
+- id: gaming
+  forward_locked: true
+  links_locked: true
+  files_locked: false
+  label_key: cmd.setup_preset_gaming
+  locks_block_key: cmd.setup_locks_block_gaming
