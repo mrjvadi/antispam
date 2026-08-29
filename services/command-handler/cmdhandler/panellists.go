@@ -2,7 +2,10 @@ package cmdhandler
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
@@ -39,84 +42,281 @@ const (
 // the page behind it. Keeping the menu and the renderers in one table means
 // a new list is one entry, and a route can never exist with no page (or a
 // page with no way to reach it).
+//
+// Alone marks an entry that gets its own row instead of sharing one with
+// its neighbor — the 2026-08-29 redesign's «پاسخ‌های خودکار» and «پست
+// زمان‌بندی‌شده» rows, matching the user's spec exactly (every other row is
+// an explicit A|B pair; these two are not).
 type listEntry struct {
 	Route    string
 	LabelKey string
 	TitleKey string
+	Alone    bool
 	Lines    func(h *Handler, ctx context.Context, lang locale.Lang, groupID int64) []string
 }
 
-// listMenu is the menu in the order the user specified. Two per row keeps
-// twelve entries to six rows, which fits a phone without scrolling.
+// listMenu is the menu in the exact order/pairing the 2026-08-29 spec gives:
+//
+//	مالکین | مدیران
+//	اعضای ویژه | کلمات فیلتر
+//	سکوت شده‌ها | بن شده‌ها
+//	لیست معاف | لیست اخطار
+//	پاسخ‌های خودکار
+//	یوزرنیم مجاز | فروراد مجاز
+//	پست زمان‌بندی شده
 var listMenu = []listEntry{
-	{panelRouteListOwners, "cmd.panel_list_owners", "cmd.panel_list_owners_title",
-		func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+	{Route: panelRouteListOwners, LabelKey: "cmd.panel_list_owners", TitleKey: "cmd.panel_list_owners_title",
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
 			return h.chatMemberLines(ctx, lang, g, "creator")
 		}},
-	{panelRouteListAdmins, "cmd.panel_list_admins", "cmd.panel_list_admins_title",
-		func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+	{Route: panelRouteListAdmins, LabelKey: "cmd.panel_list_admins", TitleKey: "cmd.panel_list_admins_title",
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
 			return h.chatMemberLines(ctx, lang, g, "administrator")
 		}},
-	{panelRouteListVIPs, "cmd.panel_list_vips", "cmd.panel_list_vips_title",
-		func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+	{Route: panelRouteListVIPs, LabelKey: "cmd.panel_list_vips", TitleKey: "cmd.panel_list_vips_title",
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
 			return h.vipLines(ctx, lang, g)
 		}},
-	{panelRouteListFilters, "cmd.panel_list_filters", "cmd.panel_list_filters_title",
-		func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
+	{Route: panelRouteListFilters, LabelKey: "cmd.panel_list_filters", TitleKey: "cmd.panel_list_filters_title",
+		Lines: func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
 			return h.filterLines(ctx, g)
 		}},
-	{panelRouteListMuted, "cmd.panel_list_muted", "cmd.panel_list_muted_title",
-		func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+	{Route: panelRouteListMuted, LabelKey: "cmd.panel_list_muted", TitleKey: "cmd.panel_list_muted_title",
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
 			return h.mutedLines(ctx, lang, g)
 		}},
-	{panelRouteListBanned, "cmd.panel_list_banned", "cmd.panel_list_banned_title",
-		func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+	{Route: panelRouteListBanned, LabelKey: "cmd.panel_list_banned", TitleKey: "cmd.panel_list_banned_title",
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
 			return h.bannedLines(ctx, lang, g)
 		}},
-	{panelRouteListWarned, "cmd.panel_list_warned", "cmd.panel_list_warned_title",
-		func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
-			return h.warnedLines(ctx, lang, g)
-		}},
-	{panelRouteListExempt, "cmd.panel_list_exempt", "cmd.panel_list_exempt_title",
-		func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+	{Route: panelRouteListExempt, LabelKey: "cmd.panel_list_exempt", TitleKey: "cmd.panel_list_exempt_title",
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
 			return h.exemptLines(ctx, lang, g)
 		}},
-	{panelRouteListNotes, "cmd.panel_list_notes", "cmd.panel_list_notes_title",
-		func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
+	{Route: panelRouteListWarned, LabelKey: "cmd.panel_list_warned", TitleKey: "cmd.panel_list_warned_title",
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+			return h.warnedLines(ctx, lang, g)
+		}},
+	{Route: panelRouteListNotes, LabelKey: "cmd.panel_list_notes", TitleKey: "cmd.panel_list_notes_title", Alone: true,
+		Lines: func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
 			return h.noteLines(ctx, g)
 		}},
-	{panelRouteListFwdOK, "cmd.panel_list_fwd_allowed", "cmd.panel_list_fwd_allowed_title",
-		func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
-			return h.settingListLines(ctx, g, "forward")
-		}},
-	{panelRouteListUserOK, "cmd.panel_list_user_allowed", "cmd.panel_list_user_allowed_title",
-		func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
+	{Route: panelRouteListUserOK, LabelKey: "cmd.panel_list_user_allowed", TitleKey: "cmd.panel_list_user_allowed_title",
+		Lines: func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
 			return h.settingListLines(ctx, g, "username")
 		}},
-	{panelRouteListSchedule, "cmd.panel_list_scheduled", "cmd.panel_list_scheduled_title",
-		func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+	{Route: panelRouteListFwdOK, LabelKey: "cmd.panel_list_fwd_allowed", TitleKey: "cmd.panel_list_fwd_allowed_title",
+		Lines: func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
+			return h.settingListLines(ctx, g, "forward")
+		}},
+	{Route: panelRouteListSchedule, LabelKey: "cmd.panel_list_scheduled", TitleKey: "cmd.panel_list_scheduled_title", Alone: true,
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
 			return h.scheduledPostLines(ctx, lang, g)
 		}},
 }
 
-// renderListsMenu draws the twelve entries.
-func renderListsMenu(lang locale.Lang) (text, replyMarkup string) {
-	rows := make([][]inlineButton, 0, len(listMenu)/2+1)
-	for i := 0; i < len(listMenu); i += 2 {
-		row := make([]inlineButton, 0, 2)
-		for j := i; j < i+2 && j < len(listMenu); j++ {
-			row = append(row, inlineButton{
-				Text:         locale.TPlain(lang, listMenu[j].LabelKey),
-				CallbackData: listMenu[j].Route,
-			})
+// listsStatsQueryTimeout bounds the live-count fan-out below — same
+// reasoning as dashboard.go's dashboardQueryTimeout: an unreachable
+// Postgres/Mongo must never block لیست‌ها from opening, it should just show
+// 0 for whichever count it could not reach in time.
+const listsStatsQueryTimeout = 4 * time.Second
+
+// listsStat is one line of the لیست‌ها stats header: a label and the real,
+// live count behind it (2026-08-29 redesign — "بخش لیست‌ها" always shows
+// the group's actual current totals, not a static template).
+type listsStat struct {
+	labelKey string
+	count    int64
+}
+
+// renderListsStatsBody computes the ten live counts the spec's stats header
+// shows, fanned out concurrently exactly like dashboard.go's
+// renderDashboard — every source here is a query this package already had
+// (or, for muted/banned/warned, a plain COUNT(*) sibling added next to the
+// existing bounded List* query it mirrors) rather than a new access
+// pattern.
+//
+// "کانال ویژه" (special channel) is this group's forced-join channel
+// (Settings.ForcedJoinChannel) — the only single-channel setting this
+// project has; it reads as 1 when configured, 0 otherwise, the same
+// "presence, not a list" shape Rose/DigiAnti-style bots call a group's
+// "forced sub channel."
+func (h *Handler) renderListsStatsBody(ctx context.Context, lang locale.Lang, groupID int64) string {
+	ctx, cancel := context.WithTimeout(ctx, listsStatsQueryTimeout)
+	defer cancel()
+
+	var owners, admins, vips, muted, banned, warned, exempt, filters, specialChannel, notes int64
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		members, err := h.getChatAdministrators(ctx, groupID)
+		if err != nil {
+			h.log.Warn("lists stats: getChatAdministrators failed", logger.Error(err), logger.Int64("group_id", groupID))
+			return
+		}
+		for _, m := range members {
+			if m.IsBot {
+				continue
+			}
+			switch m.Status {
+			case "creator":
+				owners++
+			case "administrator":
+				admins++
+			}
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if v, err := h.settings.ListVIPs(ctx, groupID); err == nil {
+			vips = int64(len(v))
+		} else {
+			h.log.Warn("lists stats: ListVIPs failed", logger.Error(err), logger.Int64("group_id", groupID))
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if v, err := h.settings.ListFilters(ctx, groupID); err == nil {
+			filters = int64(len(v))
+		} else {
+			h.log.Warn("lists stats: ListFilters failed", logger.Error(err), logger.Int64("group_id", groupID))
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if v, err := h.settings.ListExemptions(ctx, groupID); err == nil {
+			exempt = int64(len(v))
+		} else {
+			h.log.Warn("lists stats: ListExemptions failed", logger.Error(err), logger.Int64("group_id", groupID))
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if h.mongo == nil {
+			return
+		}
+		if v, err := h.mongo.ListNotes(ctx, groupID); err == nil {
+			notes = int64(len(v))
+		} else {
+			h.log.Warn("lists stats: ListNotes failed", logger.Error(err), logger.Int64("group_id", groupID))
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if h.pg == nil {
+			return
+		}
+		if v, err := h.pg.CountActiveMutes(ctx, groupID); err == nil {
+			muted = v
+		} else {
+			h.log.Warn("lists stats: CountActiveMutes failed", logger.Error(err), logger.Int64("group_id", groupID))
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if h.pg == nil {
+			return
+		}
+		// Global, same scope as ListBlacklist/بن‌شده‌ها itself — the
+		// blacklist has no group_id of its own (see ListBlacklist's own
+		// doc comment).
+		if v, err := h.pg.CountActiveBlacklist(ctx); err == nil {
+			banned = v
+		} else {
+			h.log.Warn("lists stats: CountActiveBlacklist failed", logger.Error(err))
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if h.pg == nil {
+			return
+		}
+		if v, err := h.pg.CountWarnedUsers(ctx, groupID); err == nil {
+			warned = v
+		} else {
+			h.log.Warn("lists stats: CountWarnedUsers failed", logger.Error(err), logger.Int64("group_id", groupID))
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		snap, err := h.settings.Get(ctx, groupID)
+		if err != nil {
+			h.log.Warn("lists stats: settings read failed", logger.Error(err), logger.Int64("group_id", groupID))
+			return
+		}
+		if snap.Settings.ForcedJoinChannel != "" {
+			specialChannel = 1
+		}
+	}()
+	wg.Wait()
+
+	return formatListsStats(lang, owners, admins, vips, muted, banned, warned, exempt, filters, specialChannel, notes)
+}
+
+// formatListsStats is the pure formatting half of renderListsStatsBody,
+// pulled apart from the live fan-out above so the spec's exact stat
+// order/labels are unit-testable with plain int64s — no Handler, no
+// context, no DB.
+func formatListsStats(lang locale.Lang, owners, admins, vips, muted, banned, warned, exempt, filters, specialChannel, notes int64) string {
+	stats := []listsStat{
+		{"cmd.panel_list_owners", owners},
+		{"cmd.panel_list_admins", admins},
+		{"cmd.panel_list_vips", vips},
+		{"cmd.panel_list_muted", muted},
+		{"cmd.panel_list_banned", banned},
+		{"cmd.panel_list_warned", warned},
+		{"cmd.panel_list_exempt", exempt},
+		{"cmd.panel_list_filters", filters},
+		{"cmd.panel_lists_stat_special_channel", specialChannel},
+		{"cmd.panel_list_notes", notes},
+	}
+	lines := make([]string, 0, len(stats))
+	for _, s := range stats {
+		lines = append(lines, fmt.Sprintf(locale.TPlain(lang, "cmd.panel_lists_stat_line"), locale.TPlain(lang, s.labelKey), s.count))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// buildListsMenuRows is the pure row-pairing half of renderListsMenu,
+// pulled apart so the spec's exact A|B pairing (and which entries stand
+// alone — see listEntry.Alone) is unit-testable with no Handler/DB
+// involved.
+func buildListsMenuRows(lang locale.Lang) [][]inlineButton {
+	rows := make([][]inlineButton, 0, len(listMenu))
+	for i := 0; i < len(listMenu); {
+		e := listMenu[i]
+		row := []inlineButton{{Text: locale.TPlain(lang, e.LabelKey), CallbackData: e.Route}}
+		i++
+		if !e.Alone && i < len(listMenu) && !listMenu[i].Alone {
+			row = append(row, inlineButton{Text: locale.TPlain(lang, listMenu[i].LabelKey), CallbackData: listMenu[i].Route})
+			i++
 		}
 		rows = append(rows, row)
 	}
+	return rows
+}
+
+// renderListsMenu draws the live stats header (2026-08-29 redesign) plus
+// the twelve entries below it, in the spec's exact row pairing (see
+// listEntry.Alone).
+func (h *Handler) renderListsMenu(ctx context.Context, lang locale.Lang, groupID int64) (text, replyMarkup string) {
+	rows := buildListsMenuRows(lang)
 	rows = append(rows, []inlineButton{{
 		Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHome,
 		Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back"),
 	}})
-	return locale.T(lang, "cmd.panel_lists_title"), marshalKeyboard(rows)
+	statsBody := h.renderListsStatsBody(ctx, lang, groupID)
+	return locale.T(lang, "cmd.panel_lists_title", statsBody), marshalKeyboard(rows)
 }
 
 // listPage wraps a rendered body in the section's own frame, with Back

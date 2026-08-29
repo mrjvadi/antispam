@@ -2,6 +2,9 @@
   "admin": {
     "fallback": "👮‍♂️"
   },
+  "ai": {
+    "fallback": "🤖"
+  },
   "alert": {
     "fallback": "🚨"
   },

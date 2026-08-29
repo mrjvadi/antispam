@@ -60,16 +60,20 @@ const (
 	// Sub-sections of the locks page. «قفل متن» and «سرویس تلگرام» are
 	// categories, not switches: pressing them opens their own list rather
 	// than toggling anything (2026-08-22 user request).
-	panelRouteTextLocks       = "pnl:locks:text"
-	panelRouteServiceLocks    = "pnl:locks:svc"
-	panelPagePrefix           = "pnl:pg:"
-	panelRouteLocks           = "pnl:locks"
-	panelRouteLocksPage2      = "pnl:locks:2"
-	panelRouteLocksPage3      = "pnl:locks:3"
-	panelRouteLocksPage4      = "pnl:locks:4"
-	panelRouteAdv             = "pnl:adv"
-	panelRouteAdvPage2        = "pnl:adv:2"
-	panelRouteLists           = "pnl:lists"
+	panelRouteTextLocks    = "pnl:locks:text"
+	panelRouteServiceLocks = "pnl:locks:svc"
+	panelPagePrefix        = "pnl:pg:"
+	panelRouteLocks        = "pnl:locks"
+	panelRouteLocksPage2   = "pnl:locks:2"
+	panelRouteLocksPage3   = "pnl:locks:3"
+	panelRouteLocksPage4   = "pnl:locks:4"
+	panelRouteAdv          = "pnl:adv"
+	panelRouteAdvPage2     = "pnl:adv:2"
+	panelRouteLists        = "pnl:lists"
+	// panelRouteAI is /panel's «هوش مصنوعی» top-level entry (2026-08-29
+	// redesign) — see paneladvanced.go/paneai.go for what it actually
+	// surfaces.
+	panelRouteAI              = "pnl:ai"
 	panelRouteHelp            = "pnl:help"
 	panelRouteHelpLocks       = "pnl:help:locks"
 	panelRouteHelpLocksPage2  = "pnl:help:locks:2"
@@ -708,15 +712,25 @@ func renderHome(lang locale.Lang, pendingReviewCount, recommendationCount int64,
 	if allow == nil {
 		allow = func(string) bool { return true }
 	}
+	// Row order/pairing matches the 2026-08-29 spec exactly: قفل‌ها|لیست‌ها,
+	// راهنما|تنظیمات پیشرفته, هوش مصنوعی alone — everything below (صف
+	// بازبینی/پیشنهادها/طول عمر پیام‌ها/پایلوت تنظیمات) is real, existing,
+	// feature-gated functionality that predates this restructuring and has
+	// no place named for it in the spec; it stays, appended after هوش
+	// مصنوعی and before بستن, exactly where it already lived, so the
+	// redesign reorders the menu without withdrawing any live capability.
 	rows := [][]inlineButton{
 		{
 			{Text: locale.TPlain(lang, "cmd.panel_menu_locks"), CallbackData: panelRouteLocks},
-			{Text: locale.TPlain(lang, "cmd.panel_menu_advanced"), CallbackData: panelRouteAdv},
+			{Text: locale.TPlain(lang, "cmd.panel_menu_lists"), CallbackData: panelRouteLists},
 		},
 		{
-			{Text: locale.TPlain(lang, "cmd.panel_menu_lists"), CallbackData: panelRouteLists},
 			{Text: locale.TPlain(lang, "cmd.panel_menu_help"), CallbackData: panelRouteHelp},
+			{Text: locale.TPlain(lang, "cmd.panel_menu_advanced"), CallbackData: panelRouteAdv},
 		},
+	}
+	if allow(panelRouteAI) {
+		rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_menu_ai"), CallbackData: panelRouteAI}})
 	}
 	// A switched-off feature's menu entry is not rendered at all, rather
 	// than rendered and failing when pressed — the user's own requirement
@@ -1314,9 +1328,6 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 	case data == panelRouteLocksPage4:
 		text, markup = h.renderLocksPage(ctx, lang, targetGroupID, settings, 3, "")
 
-	case data == panelRouteAdv:
-		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_advanced", h.sectionToggles(ctx, targetGroupID, advToggles), "advanced", 0, "")
-
 	case data == panelRouteAdvPage2:
 		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_advanced", h.sectionToggles(ctx, targetGroupID, advToggles), "advanced", 1, "")
 
@@ -1380,7 +1391,24 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 		}
 
 	case data == panelRouteLists:
-		text, markup = renderListsMenu(lang)
+		text, markup = h.renderListsMenu(ctx, lang, targetGroupID)
+
+	case data == panelRouteAI:
+		text, markup = h.renderAIHome(ctx, lang, targetGroupID, settings)
+
+	case data == panelRouteAdv:
+		text, markup = h.renderAdvancedHome(ctx, lang, targetGroupID, settings)
+
+	case strings.HasPrefix(data, panelAdvInfoPrefix):
+		var ok bool
+		text, markup, ok = h.renderAdvInfoRoute(ctx, lang, targetGroupID, strings.TrimPrefix(data, panelAdvInfoPrefix), settings)
+		if !ok {
+			handled = false
+			return
+		}
+
+	case strings.HasPrefix(data, panelAdvNoticePrefix):
+		toast = h.advNoticeToast(lang, strings.TrimPrefix(data, panelAdvNoticePrefix))
 
 	case strings.HasPrefix(data, panelLockModePrefix):
 		return h.handleLockModeRoute(ctx, lang, targetGroupID, actorID, data)

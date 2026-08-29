@@ -48,6 +48,15 @@ func (s *Store) ClearMute(ctx context.Context, groupID, userID int64) error {
 	return err
 }
 
+// CountActiveMutes is a cheap count for /panel's «لیست‌ها» stats header
+// (2026-08-29) — the real, unbounded total, unlike ListActiveMutes'
+// listedUsersLimit-capped rows.
+func (s *Store) CountActiveMutes(ctx context.Context, groupID int64) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM active_mutes WHERE group_id = $1`, groupID).Scan(&count)
+	return count, err
+}
+
 // ListActiveMutes returns a group's currently-muted users, most-recently
 // muted first, capped at limit.
 func (s *Store) ListActiveMutes(ctx context.Context, groupID int64, limit int) ([]MuteEntry, error) {

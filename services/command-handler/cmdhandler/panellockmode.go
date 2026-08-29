@@ -217,5 +217,14 @@ func (h *Handler) renderSectionAfterChange(ctx context.Context, lang locale.Lang
 	if sectionName == "locks" {
 		return h.renderLocksPage(ctx, lang, groupID, settings, page, expandedKey)
 	}
+	// «تنظیمات پیشرفته» (2026-08-29 redesign) has its own live-status-header
+	// + spec-grid renderer (paneladvanced.go) instead of the generic
+	// paginated toggle list every other section still uses — a toggle
+	// press inside it must re-render through that same renderer, or the
+	// admin would see the old flat list snap back the moment they touch
+	// anything.
+	if sectionName == "advanced" {
+		return h.renderAdvancedHome(ctx, lang, groupID, settings)
+	}
 	return renderToggleSectionPageWith(lang, settings, headerKey, ordered, sectionName, page, expandedKey, backRoute, nil)
 }

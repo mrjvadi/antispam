@@ -121,6 +121,16 @@ type BlacklistEntry struct {
 	CreatedAt time.Time
 }
 
+// CountActiveBlacklist is a cheap count for /panel's «لیست‌ها» stats
+// header (2026-08-29) — global, same "no group_id" scope as ListBlacklist
+// itself, and the real unbounded total rather than a listedUsersLimit-capped
+// row count.
+func (s *Store) CountActiveBlacklist(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM blacklist WHERE is_active = true AND (expires_at IS NULL OR expires_at > NOW())`).Scan(&count)
+	return count, err
+}
+
 // ListBlacklist returns currently-active blacklist entries, newest first,
 // capped at limit — /banlist is deliberately global (the blacklist itself
 // has no group_id), not per-group.
@@ -791,6 +801,19 @@ type WarnedUser struct {
 	UserID int64
 	Count  int64
 	Latest time.Time
+}
+
+// CountWarnedUsers is a cheap count of ListWarnedUsers' same rolling
+// 30-day window — /panel's «لیست‌ها» stats header (2026-08-29) and
+// «تنظیمات پیشرفته»'s live status summary both need the real distinct-user
+// total, not a listedUsersLimit-capped row count.
+func (s *Store) CountWarnedUsers(ctx context.Context, groupID int64) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT user_id) FROM warns
+		WHERE group_id = $1 AND created_at > NOW() - INTERVAL '30 days'
+	`, groupID).Scan(&count)
+	return count, err
 }
 
 // ListWarnedUsers returns everyone in a group who holds at least one warning
