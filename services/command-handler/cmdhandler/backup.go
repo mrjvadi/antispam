@@ -17,12 +17,9 @@ func htmlEscape(s string) string   { return html.EscapeString(s) }
 func htmlUnescape(s string) string { return html.UnescapeString(s) }
 
 // telegramTextLimit is the Bot API's hard cap for one sendMessage's text —
-// /backup's output is checked against it so an admin gets a clear error
-// instead of a silent truncation/failure for a heavily-configured group.
-// Splitting a backup across multiple messages or switching to a document
-// upload (needs a new ActionType/telegramClient method — see
-// templatesend.go's own MediaType follow-up note) is flagged as a
-// follow-up, not built here.
+// /backup's output is checked against it so a heavily-configured group's
+// export falls back to a file upload (models.ActionSendDocument, added
+// 2026-08-29) instead of silently truncating or failing.
 const telegramTextLimit = 4096
 
 // handleBackupCommand exports the group's current settings as a
@@ -53,7 +50,34 @@ func (h *Handler) handleBackupCommand(ctx context.Context, event models.CommandE
 
 	text := "<pre>" + htmlEscape(blob) + "</pre>"
 	if len(text) > telegramTextLimit {
-		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.backup_too_large"))
+		// 2026-08-29 explicit user request ("حجم فایل تنظیمات بیشتر از
+		// محدودیت پیام تلگرامه، فایلش کنه بفرسته") — the follow-up this
+		// file's own telegramTextLimit doc comment had flagged since this
+		// command was first built: send the raw (unescaped — a file needs
+		// no HTML entity-escaping) JSON as an uploaded .json document
+		// instead of failing outright. MaxDocumentContentBytes is checked
+		// too, separately from telegramTextLimit: a group config large
+		// enough to blow past Telegram's own ~50MB document cap, or even
+		// just this project's own NATS-payload-safe ceiling, still needs
+		// an honest error rather than a publish that silently never
+		// leaves this service.
+		if len(blob) > models.MaxDocumentContentBytes {
+			h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.backup_too_large"))
+			return
+		}
+		doc := models.ActionRequest{
+			GroupID: event.ChatID, Action: models.ActionSendDocument,
+			Reason:           locale.T(lang, "cmd.backup_file_caption"),
+			DocumentContent:  []byte(blob),
+			DocumentFilename: fmt.Sprintf("backup_%d_v%d.json", event.ChatID, snap.Version),
+		}
+		h.publishBestEffort(ctx, doc.ActionSubject(), doc)
+		h.cleanupCommandMessage(ctx, event)
+
+		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+			GroupID: event.ChatID, ActorID: event.UserID, Action: "backup",
+			Reason: "settings exported as file (too large for a text message)", Metadata: map[string]any{"version": snap.Version},
+		})
 		return
 	}
 

@@ -251,7 +251,7 @@ var goldenTriggerWords = [464]struct {
 	{"کمک", "help"},
 	{"panel", "panel"},
 	{"پنل", "panel"},
-	{"تنظیمات", "panel"},
+	{"تنظیمات", "backup"}, // moved off "panel" 2026-08-29: "تنظیمات" now shows the group's actual current settings, not the interactive panel
 	{"settitle", "settitle"},
 	{"لقب", "settitle"},
 	{"تنظیم عنوان", "settitle"},

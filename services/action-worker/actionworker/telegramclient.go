@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -1082,6 +1083,74 @@ func (c *telegramClient) copyMessage(ctx context.Context, toChatID, fromChatID, 
 // precedent, built for scheduled-post auto-delete tracking), since Phase
 // E's own stated use case for this cluster is media-rich welcome/rules/
 // goodbye messages (plan 008 §11.1's scheduled posts).
+
+// sendDocumentUpload uploads content fresh as a new document — unlike
+// sendDocumentResult below (and every other send*Result method in this
+// file), this one has no pre-existing Telegram file_id to reuse, so it
+// needs an actual multipart/form-data body instead of call/callResult's
+// form-url-encoded one. First (and, as of this writing, only) caller:
+// /backup's fallback when the JSON export is too long for one text
+// message (models.ActionSendDocument's own doc comment has the size-
+// ceiling rationale). Kept deliberately minimal — one file field, no
+// InputFile thumbnail/multi-attach support — rather than building a
+// general-purpose upload framework nothing else needs yet.
+func (c *telegramClient) sendDocumentUpload(ctx context.Context, chatID int64, filename string, content []byte, caption string) (int64, error) {
+	start := time.Now()
+	defer func() { apiLatency.WithLabelValues("sendDocument_upload").Observe(time.Since(start).Seconds()) }()
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	if caption != "" {
+		_ = mw.WriteField("caption", caption)
+		_ = mw.WriteField("parse_mode", "HTML")
+	}
+	part, err := mw.CreateFormFile("document", filename)
+	if err != nil {
+		return 0, fmt.Errorf("create form file: %w", err)
+	}
+	if _, err := part.Write(content); err != nil {
+		return 0, fmt.Errorf("write document content: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return 0, fmt.Errorf("close multipart writer: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST",
+		fmt.Sprintf("%s/sendDocument", c.apiBase), &body)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, redact.Err(fmt.Errorf("http: %w", err), c.token)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+
+	var tgResp struct {
+		OK          bool            `json:"ok"`
+		Result      json.RawMessage `json:"result"`
+		ErrorCode   int             `json:"error_code"`
+		Description string          `json:"description"`
+		Parameters  *struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	if err := json.Unmarshal(respBody, &tgResp); err != nil {
+		return 0, fmt.Errorf("unmarshal: %w", err)
+	}
+	if !tgResp.OK {
+		tgErr := &telegramError{Code: tgResp.ErrorCode, Description: tgResp.Description}
+		if tgResp.Parameters != nil {
+			tgErr.RetryAfter = tgResp.Parameters.RetryAfter
+		}
+		return 0, tgErr
+	}
+	return c.unmarshalMessageID(tgResp.Result), nil
+}
 
 func (c *telegramClient) sendDocumentResult(ctx context.Context, chatID int64, fileID, caption, replyMarkup string) (int64, error) {
 	params := map[string]string{

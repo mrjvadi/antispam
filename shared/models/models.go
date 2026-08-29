@@ -437,6 +437,19 @@ type ActionRequest struct {
 	// PhotoFileID, set only for ActionSendPhoto, is the Telegram file_id to
 	// send — Reason doubles as the caption for that action.
 	PhotoFileID string `json:"photo_file_id,omitempty"`
+	// DocumentContent/DocumentFilename, set only for ActionSendDocument,
+	// carry a freshly-uploaded (not file_id-reused) document's raw bytes
+	// and name — Reason doubles as the caption, same convention as
+	// PhotoFileID above. Go's encoding/json marshals []byte as base64
+	// automatically, so this travels over NATS JetStream like any other
+	// ActionRequest field; see MaxDocumentContentBytes for the size
+	// ceiling that keeps the base64-inflated payload safely under NATS's
+	// (default, un-overridden — see docker-compose.yml's own comment on
+	// why) 1 MiB max_payload. First real use: /backup (backup.go), whose
+	// JSON export used to just fail outright once it passed Telegram's
+	// own 4096-char text-message limit.
+	DocumentContent  []byte `json:"document_content,omitempty"`
+	DocumentFilename string `json:"document_filename,omitempty"`
 	// MessageIDs, set only for ActionPurge, is the full list of message
 	// ids to bulk-delete — MessageID (singular) is unused for this action.
 	MessageIDs []int64 `json:"message_ids,omitempty"`
@@ -576,6 +589,14 @@ const (
 	MaxActionDurationSecs = 366 * 24 * 3600
 )
 
+// MaxDocumentContentBytes caps ActionRequest.DocumentContent's raw size —
+// base64 inflates it by ~1/3 once JSON-marshaled, so this stays well
+// under NATS JetStream's default (un-overridden) 1 MiB max_payload rather
+// than letting a producer discover the ceiling as a mysterious publish
+// failure. 700KB raw -> ~933KB base64, leaving headroom for the rest of
+// the ActionRequest envelope.
+const MaxDocumentContentBytes = 700 * 1024
+
 // ValidateDuration checks a Duration value meant for ActionMute/ActionBan.
 // 0 is the explicit "permanent" sentinel and always valid. Any other value
 // must fall in [MinActionDurationSecs, MaxActionDurationSecs] — outside
@@ -628,6 +649,11 @@ const (
 	ActionPromote   ActionType = "promote"
 	ActionDemote    ActionType = "demote"
 	ActionSendPhoto ActionType = "send_photo" // Reason = caption, PhotoFileID = file_id
+	// ActionSendDocument uploads DocumentContent fresh (no file_id reuse,
+	// unlike ActionSendPhoto) under DocumentFilename — Reason = caption.
+	// See DocumentContent's own doc comment for the size ceiling and the
+	// /backup follow-up this was built for.
+	ActionSendDocument ActionType = "send_document"
 	// ActionSendMessage is a plain send — unlike ActionWarn it is never
 	// auto-delete-scheduled, so it's safe for persistent content like a
 	// /panel message. ReplyMarkup is optional.

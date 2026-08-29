@@ -341,15 +341,22 @@ func idempotencyKeyFor(req models.ActionRequest) string {
 // of the generic action idempotency key: plain sends otherwise all collapse to
 // group:0:send_message, even when their texts are unrelated.
 func isBotMessageAction(action models.ActionType) bool {
-	return action == models.ActionSendMessage || action == models.ActionSendPhoto || action == models.ActionWarn
+	return action == models.ActionSendMessage || action == models.ActionSendPhoto || action == models.ActionSendDocument || action == models.ActionWarn
 }
 
 // botMessageFingerprint deliberately hashes all user-visible and routing
 // inputs. The digest is safe to use as a Redis key without retaining private
 // message content, and changing the text/keyboard/recipient makes a new send.
 func botMessageFingerprint(req models.ActionRequest, renderedText string) string {
-	raw := fmt.Sprintf("%d\x00%d\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d\x00%d",
-		req.GroupID, req.UserID, req.Action, renderedText, req.PhotoFileID, req.ReplyMarkup,
+	// req.DocumentFilename is included (ActionSendDocument only — empty
+	// for every other action) rather than the raw DocumentContent bytes:
+	// two backups taken after a genuine settings change already get
+	// different filenames (the embedded snapshot version differs — see
+	// backup.go), so this is enough to stop two distinct exports from
+	// colliding into the same fingerprint without hashing the whole
+	// (up to MaxDocumentContentBytes) payload on every send.
+	raw := fmt.Sprintf("%d\x00%d\x00%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d\x00%d",
+		req.GroupID, req.UserID, req.Action, renderedText, req.PhotoFileID, req.DocumentFilename, req.ReplyMarkup,
 		req.ReplyToMessageID, req.ReceiverUserID, req.BotID)
 	sum := sha256.Sum256([]byte(raw))
 	return fmt.Sprintf("%x", sum[:])
@@ -448,7 +455,7 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 	// Independent sends are never moderation opinions about one underlying
 	// message. Aggregating them by group:0 used to merge unrelated replies and
 	// was itself a major source of missing/garbled bot output.
-	independentSend := req.Action == models.ActionSendMessage || req.Action == models.ActionSendPhoto
+	independentSend := req.Action == models.ActionSendMessage || req.Action == models.ActionSendPhoto || req.Action == models.ActionSendDocument
 	if w.store != nil && w.aggregationWindow > 0 && !req.SkipAggregation && !independentSend {
 		if handled := w.aggregate(ctx, msg, req); handled {
 			return
@@ -878,6 +885,28 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 		if msgID == 0 {
 			w.releaseBotMessageClaim(ctx, fingerprint)
 			return errSendReturnedNoMessageID("sendPhoto")
+		}
+		if sentRef != nil {
+			*sentRef = TelegramMessageRef{ChatID: req.GroupID, MessageID: msgID, SenderBotID: client.botID(), SentAt: time.Now()}
+		}
+		if secs := w.deleteAfterSeconds(ctx, req); secs > 0 {
+			w.scheduleMessageDelete(ctx, client, req.GroupID, msgID, secs)
+		}
+		return nil
+
+	case models.ActionSendDocument:
+		fingerprint, duplicate := w.claimBotMessage(ctx, req, req.Reason)
+		if duplicate {
+			return nil
+		}
+		msgID, err := client.sendDocumentUpload(ctx, req.GroupID, req.DocumentFilename, req.DocumentContent, req.Reason)
+		if err != nil {
+			w.releaseBotMessageClaim(ctx, fingerprint)
+			return err
+		}
+		if msgID == 0 {
+			w.releaseBotMessageClaim(ctx, fingerprint)
+			return errSendReturnedNoMessageID("sendDocument")
 		}
 		if sentRef != nil {
 			*sentRef = TelegramMessageRef{ChatID: req.GroupID, MessageID: msgID, SenderBotID: client.botID(), SentAt: time.Now()}
