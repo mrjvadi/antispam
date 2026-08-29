@@ -32,14 +32,14 @@ func TestButtonStyle(t *testing.T) {
 }
 
 // TestConfigureOverridesButtonStyle pins that a button's color, like its
-// icon and fallback, is fully controlled by settings/emoji.json — an
+// icon and fallback, is fully controlled by config/locale/emoji.yaml — an
 // operator can repoint "back" from danger to primary (or anything else)
-// with a pure JSON edit, no code change.
+// with a pure YAML edit, no code change.
 func TestConfigureOverridesButtonStyle(t *testing.T) {
 	resetCatalogForTest(t)
 	resetEmojiRegistryForTest(t)
 	dir := t.TempDir()
-	writeJSON(t, filepath.Join(dir, "emoji.json"), `{"back":{"fallback":"🔙","style":"primary"}}`)
+	writeJSON(t, filepath.Join(dir, "emoji.yaml"), `{"back":{"fallback":"🔙","style":"primary"}}`)
 
 	if got := ButtonStyle("back"); got != "danger" {
 		t.Fatalf("expected embedded baseline \"back\" style to be \"danger\" before override, got %q", got)
@@ -121,14 +121,14 @@ func TestTExpandsEmojiPlaceholderAfterSprintf(t *testing.T) {
 
 // TestConfigureAddsBrandNewEmojiNameWithoutCodeChange pins the exact
 // workflow this feature exists for: dropping a new name into
-// <dir>/emoji.json and referencing it from <dir>/fa.json is enough to make
+// <dir>/emoji.yaml and referencing it from <dir>/fa.json is enough to make
 // a brand new {emoji:...} placeholder work end-to-end, with zero Go code
 // touched.
 func TestConfigureAddsBrandNewEmojiNameWithoutCodeChange(t *testing.T) {
 	resetCatalogForTest(t)
 	resetEmojiRegistryForTest(t)
 	dir := t.TempDir()
-	writeJSON(t, filepath.Join(dir, "emoji.json"), `{"emoji_active":{"fallback":"🟢"}}`)
+	writeJSON(t, filepath.Join(dir, "emoji.yaml"), `{"emoji_active":{"fallback":"🟢"}}`)
 	writeJSON(t, filepath.Join(dir, "fa.json"), `{"cmd.panel_close":"{emoji:emoji_active} بستن"}`)
 
 	Configure(t.Context(), dir, time.Hour, nil)
@@ -142,7 +142,7 @@ func TestConfigureOverridesEmojiFallbackOnKnownName(t *testing.T) {
 	resetCatalogForTest(t)
 	resetEmojiRegistryForTest(t)
 	dir := t.TempDir()
-	writeJSON(t, filepath.Join(dir, "emoji.json"), `{"lock":{"fallback":"🔐"}}`)
+	writeJSON(t, filepath.Join(dir, "emoji.yaml"), `{"lock":{"fallback":"🔐"}}`)
 
 	if _, ok := emojiFallback("lock"); !ok {
 		t.Fatal("expected embedded baseline to already register \"lock\"")
@@ -164,7 +164,7 @@ func TestConfigureRevertsEmojiFallbackWhenOverrideFileRemoved(t *testing.T) {
 	resetCatalogForTest(t)
 	resetEmojiRegistryForTest(t)
 	dir := t.TempDir()
-	overridePath := filepath.Join(dir, "emoji.json")
+	overridePath := filepath.Join(dir, "emoji.yaml")
 	writeJSON(t, overridePath, `{"lock":{"fallback":"🔐"}}`)
 
 	original, _ := emojiFallback("lock")
@@ -191,7 +191,7 @@ func TestConfigureOverridesPremiumIDAlongsideFallback(t *testing.T) {
 	resetCatalogForTest(t)
 	resetEmojiRegistryForTest(t)
 	dir := t.TempDir()
-	writeJSON(t, filepath.Join(dir, "emoji.json"), `{"toggle_on":{"fallback":"🟢","premium_id":"5983064643633943612"}}`)
+	writeJSON(t, filepath.Join(dir, "emoji.yaml"), `{"toggle_on":{"fallback":"🟢","premium_id":"5983064643633943612"}}`)
 
 	Configure(t.Context(), dir, time.Hour, nil)
 
@@ -203,13 +203,16 @@ func TestConfigureOverridesPremiumIDAlongsideFallback(t *testing.T) {
 	}
 }
 
-// emoji.json is a reserved filename, not a language: it must never show up
-// as a selectable Lang, even when it lives right next to the real
-// per-language override files in the same directory.
+// emoji.yaml must never show up as a selectable Lang, even when it lives
+// right next to the real per-language override files in the same
+// directory — loadCatalogFS's own ".json"-suffix filter already excludes
+// it structurally (it moved off the ".json" extension entirely on
+// 2026-08-29), but this pins the observable behavior regardless of which
+// mechanism produces it.
 func TestEmojiJSONNeverTreatedAsALanguage(t *testing.T) {
 	resetCatalogForTest(t)
 	dir := t.TempDir()
-	writeJSON(t, filepath.Join(dir, "emoji.json"), `{"lock":{"fallback":"🔐"}}`)
+	writeJSON(t, filepath.Join(dir, "emoji.yaml"), `{"lock":{"fallback":"🔐"}}`)
 
 	Configure(t.Context(), dir, time.Hour, nil)
 
@@ -232,5 +235,33 @@ func TestCommandsJSONNeverTreatedAsALanguage(t *testing.T) {
 
 	if got := T(Lang("commands"), "cmd.panel_close"); got != T(DefaultLang, "cmd.panel_close") {
 		t.Fatalf("\"commands\" must not become a language: got %q", got)
+	}
+}
+
+// TestBuildEmojiFromDir_LoadsTheRealShippedYAML proves BuildEmojiFromDir
+// actually parses the real config/locale/emoji.yaml (YAML syntax, not
+// just the JSON-flow-syntax fixtures every other test above uses) — the
+// one thing none of those synthetic fixtures can catch, since valid JSON
+// happens to also be valid YAML flow syntax.
+func TestBuildEmojiFromDir_LoadsTheRealShippedYAML(t *testing.T) {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("could not find repo root (go.work)")
+		}
+		dir = parent
+	}
+
+	registry := BuildEmojiFromDir(filepath.Join(dir, "config", "locale"), nil)
+	entry, ok := registry["back"]
+	if !ok || entry.Fallback != "🔙" || entry.Style != "danger" {
+		t.Fatalf(`registry["back"] = %+v, ok=%v, want {Fallback:"🔙" Style:"danger"}`, entry, ok)
 	}
 }

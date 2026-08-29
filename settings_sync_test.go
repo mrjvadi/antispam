@@ -46,33 +46,43 @@ func TestEmbeddedFilesMatchSettingsSource(t *testing.T) {
 	}
 }
 
-// TestEnumsEmbeddedMatchesConfigSource is enums.json's own version of the
-// check above — moved 2026-08-29 from settings/enums.json into
-// config/locale/enums.yaml (explicit user request "قوانین داخل config"),
-// so the mirror comparison is semantic (decode both, deep-equal), not
-// byte-exact: the source is now YAML, the embedded mirror stays JSON (see
+// TestEnumsEmbeddedMatchesConfigSource and TestEmojiEmbeddedMatchesConfigSource
+// are enums.json/emoji.json's own version of the check above — both moved
+// 2026-08-29 from settings/*.json into config/locale/*.yaml (explicit
+// user request "قوانین داخل config"), so the mirror comparison is
+// semantic (decode both generically, deep-equal), not byte-exact: the
+// source is now YAML, the embedded mirror stays JSON (see
 // scripts/sync-embedded-locale.sh's own note on why that format didn't
 // need to change).
 func TestEnumsEmbeddedMatchesConfigSource(t *testing.T) {
-	src, err := os.ReadFile("config/locale/enums.yaml")
+	assertYAMLSourceMatchesJSONEmbedded(t, "config/locale/enums.yaml", "shared/enumwords/enums.json")
+}
+
+func TestEmojiEmbeddedMatchesConfigSource(t *testing.T) {
+	assertYAMLSourceMatchesJSONEmbedded(t, "config/locale/emoji.yaml", "shared/locale/lang/emoji.json")
+}
+
+func assertYAMLSourceMatchesJSONEmbedded(t *testing.T, sourcePath, embeddedPath string) {
+	t.Helper()
+	src, err := os.ReadFile(sourcePath)
 	if err != nil {
-		t.Fatalf("reading config/locale/enums.yaml: %v", err)
+		t.Fatalf("reading %s: %v", sourcePath, err)
 	}
-	var sourceDoc map[string]map[string][]string
+	var sourceDoc map[string]any
 	if err := yaml.Unmarshal(src, &sourceDoc); err != nil {
-		t.Fatalf("parsing config/locale/enums.yaml: %v", err)
+		t.Fatalf("parsing %s: %v", sourcePath, err)
 	}
 
-	emb, err := os.ReadFile("shared/enumwords/enums.json")
+	emb, err := os.ReadFile(embeddedPath)
 	if err != nil {
-		t.Fatalf("reading shared/enumwords/enums.json: %v", err)
+		t.Fatalf("reading %s: %v", embeddedPath, err)
 	}
-	var embeddedDoc map[string]map[string][]string
+	var embeddedDoc map[string]any
 	if err := json.Unmarshal(emb, &embeddedDoc); err != nil {
-		t.Fatalf("parsing shared/enumwords/enums.json: %v", err)
+		t.Fatalf("parsing %s: %v", embeddedPath, err)
 	}
 
 	if !reflect.DeepEqual(sourceDoc, embeddedDoc) {
-		t.Error("shared/enumwords/enums.json has drifted from config/locale/enums.yaml — edit the YAML, then run scripts/sync-embedded-locale.sh")
+		t.Errorf("%s has drifted from %s — edit the YAML, then run scripts/sync-embedded-locale.sh", embeddedPath, sourcePath)
 	}
 }

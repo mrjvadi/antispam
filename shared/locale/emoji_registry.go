@@ -11,26 +11,37 @@ import (
 	"sync"
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
+	"gopkg.in/yaml.v3"
 )
 
-// emojiRegistryFile is the one reserved filename inside lang/ (and any
-// LOCALE_LANG_DIR override directory) that is never treated as a language:
-// it maps a logical emoji *name* (e.g. "lock") to its fallback unicode
-// emoji and (optionally) a premium custom-emoji id, so a translation
-// string can reference {emoji:lock} inline, or a UI button can carry a
-// premium icon (see toggle_on in services/command-handler/cmdhandler/
-// panel.go), without any Go code ever having to know that name exists.
-// Adding a brand new placeholder anywhere is then a pure JSON edit:
-// register the name here once, use it as many places as wanted.
+// emojiRegistryFile names config/locale/emoji.yaml (2026-08-29: moved
+// from settings/emoji.json, "قوانین داخل config" — still live-relayed
+// over NATS by locale-service, just reading from config/ now, see
+// docker-compose.yml's bind mount): it maps a logical emoji *name* (e.g.
+// "lock") to its fallback unicode emoji and (optionally) a premium
+// custom-emoji id, so a translation string can reference {emoji:lock}
+// inline, or a UI button can carry a premium icon (see toggle_on in
+// services/command-handler/cmdhandler/panel.go), without any Go code ever
+// having to know that name exists. Adding a brand new placeholder
+// anywhere is then a pure YAML edit: register the name here once, use it
+// as many places as wanted.
 //
 // Both halves of an entry — the plain fallback and the premium id — live
-// in the exact same file/name on purpose (settings/emoji.json is the one
-// place to edit either), rather than the premium id living in a separate
-// PREMIUM_EMOJI_IDS environment variable as it did before this file
-// carried both: an operator editing the emoji story for this bot now has
-// exactly one file to touch, distributed the same way (embedded baseline →
-// LOCALE_LANG_DIR override → NATS KV, see kv.go) as everything else.
-const emojiRegistryFile = "emoji.json"
+// in the exact same file/name on purpose (config/locale/emoji.yaml is the
+// one place to edit either), rather than the premium id living in a
+// separate PREMIUM_EMOJI_IDS environment variable as it did before this
+// file carried both: an operator editing the emoji story for this bot now
+// has exactly one file to touch, distributed the same way (embedded
+// baseline → disk override → NATS KV, see kv.go) as everything else.
+const emojiRegistryFile = "emoji.yaml"
+
+// embeddedEmojiRegistryFile is the embedded mirror's own filename — still
+// JSON (shared/locale/lang/emoji.json), unrelated to the disk-override
+// format change above: the embedded baseline never needed to change
+// format, only the hand-edited source did (see the embed directive right
+// below and scripts/sync-embedded-locale.sh, which now converts
+// config/locale/emoji.yaml -> this file).
+const embeddedEmojiRegistryFile = "emoji.json"
 
 // commandsTriggersFile mirrors shared/commands' own triggersOverrideFile
 // constant — duplicated here (not imported, to avoid locale depending on
@@ -41,17 +52,22 @@ const emojiRegistryFile = "emoji.json"
 // named "commands".
 const commandsTriggersFile = "commands.json"
 
-// enumsFile mirrors emojiRegistryFile/commandsTriggersFile: settings/
-// also holds enums.json (shared/enumwords' own override-dir target, same
-// nested {en:[],fa:[]} shape as commands.json), which is not a flat
-// key->string locale catalog either.
-const enumsFile = "enums.json"
-
 // isReservedLangDirFile reports whether name is one of LOCALE_LANG_DIR's
 // non-language reserved files, so the text catalog's directory scan never
 // mistakes another package's config file for a language.
+//
+// This same function also gates the EMBEDDED lang/ directory's own scan
+// (freshBaseline -> loadCatalogFS(embeddedLangFS, "lang")) — lang/
+// physically still holds emoji.json (the embedded mirror,
+// embeddedEmojiRegistryFile) right next to fa.json/en.json, even though
+// the hand-edited SOURCE moved to config/locale/emoji.yaml on 2026-08-29,
+// so embeddedEmojiRegistryFile must stay reserved here regardless of what
+// disk-override filename (emojiRegistryFile) is current. A stray
+// settings/enums.json is no longer possible to encounter in this
+// directory at all, since that file moved out first with no embedded
+// mirror living alongside fa.json/en.json to begin with.
 func isReservedLangDirFile(name string) bool {
-	return name == emojiRegistryFile || name == commandsTriggersFile || name == enumsFile
+	return name == emojiRegistryFile || name == embeddedEmojiRegistryFile || name == commandsTriggersFile
 }
 
 // EmojiEntry is one name's full configuration: the unicode emoji every
@@ -79,7 +95,7 @@ func init() {
 }
 
 func mustLoadEmbeddedEmojiRegistry() map[string]EmojiEntry {
-	raw, err := embeddedLangFS.ReadFile("lang/" + emojiRegistryFile)
+	raw, err := embeddedLangFS.ReadFile("lang/" + embeddedEmojiRegistryFile)
 	if err != nil {
 		panic(fmt.Sprintf("locale: embedded emoji registry failed to load: %v", err))
 	}
@@ -117,8 +133,8 @@ func emojiPremiumID(name string) (string, bool) {
 
 // ButtonStyle returns name's configured Bot API 9.4 button color
 // ("primary"/"success"/"danger") — shared/locale/lang/emoji.json,
-// overridable via settings/emoji.json exactly like Fallback/PremiumID on
-// the same entry — or "" when name is unregistered or has no style set,
+// overridable via config/locale/emoji.yaml exactly like Fallback/PremiumID
+// on the same entry — or "" when name is unregistered or has no style set,
 // which is exactly the value InlineKeyboardButton.Style needs to leave
 // the field unset (json:",omitempty") and get the client's own default
 // look. Reuses the emoji registry rather than a separate config surface:
@@ -131,8 +147,8 @@ func ButtonStyle(name string) string {
 }
 
 // PlainEmoji returns name's configured unicode emoji (shared/locale/lang/
-// emoji.json, overridable via settings/emoji.json), or fallback if name
-// isn't registered. Unlike Emoji() / {emoji:name} in T(), this never
+// emoji.json, overridable via config/locale/emoji.yaml), or fallback if
+// name isn't registered. Unlike Emoji() / {emoji:name} in T(), this never
 // composes a <tg-emoji> tag — it exists specifically for inline-keyboard
 // button *text*, where Telegram renders labels as plain strings with no
 // entity support at all, so a premium tag there would show up to the user
@@ -172,9 +188,9 @@ func freshEmojiBaseline() map[string]EmojiEntry {
 }
 
 // BuildEmojiFromDir rebuilds the full emoji registry from the embedded
-// baseline plus <dir>/emoji.json (if present) — the emoji-registry
+// baseline plus <dir>/emoji.yaml (if present) — the emoji-registry
 // equivalent of BuildFromDir. There is no extra/ subfolder concept here:
-// adding a brand new emoji name is already a zero-Go-code JSON edit
+// adding a brand new emoji name is already a zero-Go-code YAML edit
 // without one, so the extra layer BuildFromDir needs for whole new
 // *languages* has nothing to mirror here.
 func BuildEmojiFromDir(dir string, log *logger.Logger) map[string]EmojiEntry {
@@ -191,8 +207,28 @@ func BuildEmojiFromDir(dir string, log *logger.Logger) map[string]EmojiEntry {
 		// text catalog's override loading.
 		return next
 	}
+	// Decode via a generic map first, then bounce through JSON onto
+	// EmojiEntry — reuses that struct's existing json tags (fallback,
+	// premium_id, style) directly, no need for a second yaml-tagged
+	// mirror of a 3-field struct.
+	var rawEntries map[string]map[string]any
+	if err := yaml.Unmarshal(raw, &rawEntries); err != nil {
+		if log != nil {
+			log.Warn("locale: reading emoji registry override failed — keeping previous registry",
+				logger.String("path", path), logger.Error(err))
+		}
+		return next
+	}
+	converted, err := json.Marshal(rawEntries)
+	if err != nil {
+		if log != nil {
+			log.Warn("locale: re-encoding emoji registry override failed — keeping previous registry",
+				logger.String("path", path), logger.Error(err))
+		}
+		return next
+	}
 	var overrides map[string]EmojiEntry
-	if err := json.Unmarshal(raw, &overrides); err != nil {
+	if err := json.Unmarshal(converted, &overrides); err != nil {
 		if log != nil {
 			log.Warn("locale: reading emoji registry override failed — keeping previous registry",
 				logger.String("path", path), logger.Error(err))

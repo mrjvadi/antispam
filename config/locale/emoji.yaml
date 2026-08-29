@@ -1,0 +1,310 @@
+# config/locale/emoji.yaml — name -> {fallback, premium_id, style} registry
+# for {emoji:name} placeholders and /panel button icons/colors (2026-08-29:
+# moved from settings/emoji.json, "قوانین داخل config"). Unlike
+# enums.yaml, this ONE file (alongside fa.json/en.json/commands.json,
+# still under settings/ until their own migration) keeps live reload:
+# locale-service watches config/ (bind-mounted, see docker-compose.yml)
+# and republishes over NATS KV within ~1s of an edit, same as before the
+# move — see services/locale-service/localesvc/service.go.
+#
+# shared/locale is the only reader (BuildEmojiFromDir). "fallback" is the
+# plain unicode emoji every client can render; "premium_id" (optional) is
+# a Bot API custom-emoji id Telegram prefers when accepting one;
+# "style" (optional) is a button color ("primary"/"success"/"danger")
+# for a name also used as an inline-keyboard button's icon slot. An
+# override/edit replaces an entry wholesale — a change here that wants to
+# keep an existing field while changing another must repeat every field
+# for that name, not just the one that changed.
+admin:
+  fallback: 👮‍♂️
+ai:
+  fallback: 🤖
+alert:
+  fallback: 🚨
+animated_sticker:
+  fallback: ✨
+anti_spam:
+  fallback: 🛡
+arrow_down:
+  fallback: 🔻
+arrow_right:
+  fallback: ▸
+audio:
+  fallback: 🎵
+back:
+  fallback: 🔙
+  style: danger
+block:
+  fallback: 🚫
+bold:
+  fallback: 𝐁
+book:
+  fallback: 📚
+bot:
+  fallback: 🤖
+botadder:
+  fallback: ⚠️
+botjoin:
+  fallback: 🚫
+bronze:
+  fallback: 🥉
+bullet:
+  fallback: ▫️
+calendar:
+  fallback: 🕒
+cancel:
+  fallback: ✖️
+captcha:
+  fallback: 🧩
+cash_exchange:
+  fallback: 💱
+chart:
+  fallback: 📈
+checklist:
+  fallback: 📋
+clock:
+  fallback: ⏳
+close:
+  fallback: ✖️
+  style: danger
+code:
+  fallback: 💻
+community:
+  fallback: 👥
+confetti:
+  fallback: 🎊
+contact:
+  fallback: 👤
+cross_group:
+  fallback: 🌐
+crown:
+  fallback: 👑
+crypto:
+  fallback: 🪙
+cyrillic:
+  fallback: 🔤
+delete:
+  fallback: 🗑
+denied:
+  fallback: ⛔
+diamond:
+  fallback: 💎
+dice:
+  fallback: 🎲
+document:
+  fallback: 📁
+dry_run:
+  fallback: 🧪
+dup_msg:
+  fallback: 🔁
+edit:
+  fallback: ✏️
+emergency:
+  fallback: 🚨
+emoji_lock:
+  fallback: 😀
+english:
+  fallback: 🇬🇧
+error:
+  fallback: ❌
+excess_emoji:
+  fallback: 😀
+exempt:
+  fallback: ✅
+exempt_shield:
+  fallback: 🛡
+federation:
+  fallback: 🏛
+files:
+  fallback: 📁
+filters:
+  fallback: 🧹
+folder:
+  fallback: 🗂
+forced_add:
+  fallback: ➕
+fun:
+  fallback: 🎉
+fwd:
+  fallback: ↪️
+game:
+  fallback: 🎮
+gif:
+  fallback: 🎞
+gift:
+  fallback: 🎁
+gold:
+  fallback: 🥇
+gold_bar:
+  fallback: 🟡
+hashtag:
+  fallback: '#️⃣'
+help:
+  fallback: ❓
+honeypot:
+  fallback: 🪤
+idea:
+  fallback: 💡
+infinity:
+  fallback: ♾
+info:
+  fallback: ℹ️
+inline:
+  fallback: 🤖
+italic:
+  fallback: 𝐼
+joingate:
+  fallback: 🚪
+language:
+  fallback: 🌐
+leaderboard:
+  fallback: 🏆
+lifetime:
+  fallback: ⏱
+link:
+  fallback: 🔗
+lists:
+  fallback: 📋
+location:
+  fallback: 📍
+lock:
+  fallback: 🔒
+medal_bronze:
+  fallback: 🥉
+medal_gold:
+  fallback: 🥇
+medal_silver:
+  fallback: 🥈
+megaphone:
+  fallback: 📢
+mention:
+  fallback: 📣
+mod:
+  fallback: 👮
+money:
+  fallback: 💰
+music:
+  fallback: 🎵
+mute:
+  fallback: 🔇
+next_page:
+  fallback: ◀️
+  style: danger
+night:
+  fallback: 🌙
+notes:
+  fallback: 📝
+nsfw:
+  fallback: 🔞
+numbers:
+  fallback: 🔢
+owner:
+  fallback: 👑
+panel:
+  fallback: ⚙️
+party:
+  fallback: 🎉
+pause:
+  fallback: ⏸
+persian:
+  fallback: 🇮🇷
+photo:
+  fallback: 🖼
+pin:
+  fallback: 📌
+plain_text:
+  fallback: 📄
+plus:
+  fallback: ➕
+pointer:
+  fallback: 👉
+points:
+  fallback: ⭐
+poll:
+  fallback: 📊
+prev_page:
+  fallback: ▶️
+  style: danger
+profanity:
+  fallback: 🤬
+pubcmd:
+  fallback: 🔒
+rank:
+  fallback: 🎖
+rec_off:
+  fallback: 🔕
+reload:
+  fallback: 🔄
+reply:
+  fallback: ↩️
+resume:
+  fallback: ▶️
+review:
+  fallback: 📋
+schedule:
+  fallback: 🗓
+settings:
+  fallback: ⚙️
+setup:
+  fallback: 🛠
+shield:
+  fallback: 🔰
+shield_ok:
+  fallback: 🔰
+silver:
+  fallback: 🥈
+sparkle:
+  fallback: ✨
+spoiler:
+  fallback: 👁
+star:
+  fallback: ⭐️
+stats:
+  fallback: 📊
+sticker:
+  fallback: 🎭
+stop:
+  fallback: ⏹
+story:
+  fallback: 📱
+success:
+  fallback: ✅
+superadmin:
+  fallback: ⚡️
+support:
+  fallback: ⛑
+tgservice:
+  fallback: 🔔
+toggle_off:
+  fallback: 🔴
+toggle_on:
+  fallback: 🟢
+  style: success
+trophy:
+  fallback: 🏆
+unlock:
+  fallback: 🔓
+user:
+  fallback: 👤
+venue:
+  fallback: 🏬
+verify_button:
+  fallback: ✅
+video:
+  fallback: 🎬
+video_chat:
+  fallback: 📹
+video_note:
+  fallback: 📹
+vip:
+  fallback: 💎
+voice:
+  fallback: 🎤
+warn:
+  fallback: ⚠️
+weather:
+  fallback: 🌤
+welcome:
+  fallback: 👋
+zalgo:
+  fallback: 👾

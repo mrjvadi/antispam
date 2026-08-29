@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antispamv2.internal/schemas/locale-emoji.schema.json",
+  "title": "Emoji registry",
+  "description": "config/locale/emoji.yaml's own schema (2026-08-29, moved from settings/emoji.json, 'قوانین داخل config'). Maps a logical emoji NAME (referenced as {emoji:name} in fa.json/en.json text, or as a /panel button's icon+color) to its fallback unicode emoji, an optional premium custom-emoji id, and an optional button color. shared/locale is the only reader.",
+  "type": "object",
+  "propertyNames": {
+    "pattern": "^[a-zA-Z0-9_]+$",
+    "description": "The {emoji:name} placeholder name — matches shared/locale's own emojiPlaceholderRE character class."
+  },
+  "additionalProperties": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["fallback"],
+    "properties": {
+      "fallback": {
+        "type": "string",
+        "minLength": 1,
+        "description": "The plain unicode emoji every Telegram client can render — always required, even for a name that also has a premium_id, since PlainEmoji (button text) and any client without premium-emoji support both need it."
+      },
+      "premium_id": {
+        "type": "string",
+        "minLength": 1,
+        "description": "A Bot API custom-emoji id Telegram prefers over fallback when the message format supports it (see shared/locale's Emoji()/<tg-emoji> composition). Optional — most names have no premium icon."
+      },
+      "style": {
+        "enum": ["primary", "success", "danger"],
+        "description": "Bot API 9.4 inline-keyboard button color for a name also used as a button's icon slot (see ButtonStyle). Optional — most names are never used on a button."
+      }
+    }
+  }
+}

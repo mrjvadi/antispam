@@ -1,14 +1,18 @@
 // Package localesvc is services/locale-service — the single owner of
 // LOCALE_LANG_DIR (an operator-editable directory of *.json overrides,
-// typically a mounted ConfigMap/volume). It watches that directory, and the
-// moment any of its three reserved datasets actually changes — the text
-// catalog (fa.json/en.json/extra/*.json), the emoji registry
-// (emoji.json), or the command-trigger catalog (commands.json) — publishes
-// it once over its own JetStream KV bucket (shared/locale.PublishCatalog,
-// shared/locale.PublishEmojiRegistry, shared/commands.PublishTriggers) for
-// every other service's matching Watch to pick up — instead of each of the
-// other ~11 services independently polling the same directory on its own
-// timer.
+// typically a mounted ConfigMap/volume) AND, since 2026-08-29 ("قوانین
+// داخل config"), of config/locale/ too (bind-mounted live the same way,
+// see docker-compose.yml — the one deliberate exception to config/'s
+// otherwise "baked into the image, read once at startup" contract). It
+// watches both directories, and the moment any of its three reserved
+// datasets actually changes — the text catalog (LOCALE_LANG_DIR's
+// fa.json/en.json/extra/*.json), the emoji registry (config/locale/
+// emoji.yaml), or the command-trigger catalog (LOCALE_LANG_DIR's
+// commands.json) — publishes it once over its own JetStream KV bucket
+// (shared/locale.PublishCatalog, shared/locale.PublishEmojiRegistry,
+// shared/commands.PublishTriggers) for every other service's matching
+// Watch to pick up — instead of each of the other ~11 services
+// independently polling the same directory on its own timer.
 //
 // This service holds no Telegram state of its own and never calls
 // locale.T() or commands.Resolve(): its whole job is "notice a change,
@@ -20,6 +24,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"path/filepath"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -31,16 +36,25 @@ import (
 )
 
 type Service struct {
-	js       jetstream.JetStream
-	dir      string
-	interval time.Duration
-	log      *logger.Logger
+	js  jetstream.JetStream
+	dir string
+	// configLocaleDir is config/locale/ (2026-08-29) — a second watched
+	// root, separate from dir (LOCALE_LANG_DIR/settings/), for datasets
+	// migrated onto config/'s YAML+schema convention that still need live
+	// reload (emoji.yaml today; more as fa/en/commands.json migrate too).
+	// Reuses COMMAND_ENGINE_CONFIG_DIR — the same env var command-handler's
+	// commandengine.Init/setupprofiles already use for "config" — rather
+	// than inventing a second knob for the same root directory.
+	configLocaleDir string
+	interval        time.Duration
+	log             *logger.Logger
 }
 
 func New(js jetstream.JetStream, log *logger.Logger) *Service {
 	return &Service{
-		js:  js,
-		dir: sharedcfg.Env("LOCALE_LANG_DIR", ""),
+		js:              js,
+		dir:             sharedcfg.Env("LOCALE_LANG_DIR", ""),
+		configLocaleDir: filepath.Join(sharedcfg.Env("COMMAND_ENGINE_CONFIG_DIR", "config"), "locale"),
 		// Matches this feature's original ask: catalog edits on disk should
 		// reach every service within about 15 minutes even in the worst
 		// case. In practice a change is usually seen within one tick after
@@ -54,20 +68,11 @@ func New(js jetstream.JetStream, log *logger.Logger) *Service {
 func (s *Service) Name() string { return "locale-service" }
 
 func (s *Service) Start(ctx context.Context) error {
-	if s.dir == "" {
-		// Nothing to watch — publish the embedded baseline once so a
-		// service that starts before this one still finds *something* in
-		// the KV bucket via Watch's initial catch-up delivery, rather than
-		// only ever getting one from the (in this config, never-firing)
-		// override path.
-		s.publishIfChanged("")
-		s.publishEmojiIfChanged("")
-		s.publishTriggersIfChanged("")
-		s.log.Info("locale-service started with LOCALE_LANG_DIR unset — published embedded baseline once, no directory to watch")
-		<-ctx.Done()
-		return nil
-	}
-
+	// dir (LOCALE_LANG_DIR/settings/) and configLocaleDir (config/locale/)
+	// are independent roots now — emoji publishes off the second
+	// regardless of whether the first is configured, so an empty dir no
+	// longer short-circuits the whole loop the way it used to when emoji
+	// still lived alongside fa/en/commands.json in the same directory.
 	lastHash := s.publishIfChanged("")
 	lastEmojiHash := s.publishEmojiIfChanged("")
 	lastTriggersHash := s.publishTriggersIfChanged("")
@@ -77,6 +82,7 @@ func (s *Service) Start(ctx context.Context) error {
 
 	s.log.Info("locale-service started",
 		logger.String("dir", s.dir),
+		logger.String("config_locale_dir", s.configLocaleDir),
 		logger.Duration("interval", s.interval),
 	)
 
@@ -129,7 +135,7 @@ func (s *Service) publishIfChanged(lastHash string) string {
 // bucket (shared/locale.EmojiKVBucket) so an emoji-only edit doesn't nudge
 // every service's text-catalog watcher for no reason.
 func (s *Service) publishEmojiIfChanged(lastHash string) string {
-	registry := locale.BuildEmojiFromDir(s.dir, s.log)
+	registry := locale.BuildEmojiFromDir(s.configLocaleDir, s.log)
 
 	raw, err := json.Marshal(registry)
 	if err != nil {

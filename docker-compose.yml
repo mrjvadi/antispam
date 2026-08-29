@@ -290,6 +290,19 @@ services:
       LOCALE_RELOAD_INTERVAL: "15m"
     volumes:
       - ./settings:/settings
+      # ./config is baked into every other service's image at build time
+      # (Dockerfile's COPY --from=builder /src/config /config) and read
+      # once at startup — the one deliberate exception, for this service
+      # only, is a live bind mount here too (2026-08-29, "منتقل به
+      # config/ + bind-mount زنده هم برای config اضافه کن"): datasets
+      # migrated off settings/ onto config/'s YAML+schema convention that
+      # still need live reload (config/locale/emoji.yaml today) watch
+      # this mount instead, exactly like settings/ above — see
+      # localesvc.Service's own configLocaleDir field. This does NOT
+      # change how config/ is mounted for command-handler or any other
+      # service; they keep reading their own baked-in copy once at
+      # startup, unaffected.
+      - ./config:/config
 
   # caddy fronts the gateway with automatic HTTPS (2026-08-22). Telegram —
   # and this deployment's own self-hosted Bot API server — refuse a plain
