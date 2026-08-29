@@ -108,11 +108,34 @@ func TestApplySetupPreset_WritesPolicySpecs(t *testing.T) {
 	}
 }
 
+// TestSetupPresetLabelKeyFor_PlainCategoryHasNoLabel pins a subtle
+// distinction the 2026-08-29 table-consolidation refactor had to
+// preserve: "" and "chat" apply the IDENTICAL lock profile
+// (setupProfileFor falls both back to the "chat" entry), but only
+// "chat" gets a "«گروه چت عمومی» اعمال شد" label line in the
+// confirmation — bare "/setup" keeps this project's original,
+// label-free confirmation text exactly.
+func TestSetupPresetLabelKeyFor_PlainCategoryHasNoLabel(t *testing.T) {
+	if _, ok := setupPresetLabelKeyFor(""); ok {
+		t.Error(`setupPresetLabelKeyFor("") should have no label, matching plain /setup's original text`)
+	}
+	if _, ok := setupPresetLabelKeyFor("chat"); !ok {
+		t.Error(`setupPresetLabelKeyFor("chat") should have a label`)
+	}
+
+	var plain, chat groupsettings.Settings
+	applySetupPreset("", &plain)
+	applySetupPreset("chat", &chat)
+	if plain.BlockForwarded != chat.BlockForwarded || plain.BlockFiles != chat.BlockFiles {
+		t.Errorf(`"" and "chat" must still apply the identical lock profile: %+v vs %+v`, plain, chat)
+	}
+}
+
 func TestSetupPresetCommands_EveryIDHasAKnownCategory(t *testing.T) {
 	for id, category := range setupPresetCommands {
 		if category != "" {
-			if _, ok := setupPresetLabelKey[category]; !ok {
-				t.Errorf("setupPresetCommands[%v] = %q has no matching setupPresetLabelKey entry", id, category)
+			if _, ok := setupPresetLabelKeyFor(category); !ok {
+				t.Errorf("setupPresetCommands[%v] = %q has no matching setupProfiles entry", id, category)
 			}
 		}
 	}
@@ -124,8 +147,8 @@ func TestSetupPresetCommands_EveryIDHasAKnownCategory(t *testing.T) {
 func TestReinstallPresetCommands_EveryIDHasAKnownCategory(t *testing.T) {
 	for id, category := range reinstallPresetCommands {
 		if category != "" {
-			if _, ok := setupPresetLabelKey[category]; !ok {
-				t.Errorf("reinstallPresetCommands[%v] = %q has no matching setupPresetLabelKey entry", id, category)
+			if _, ok := setupPresetLabelKeyFor(category); !ok {
+				t.Errorf("reinstallPresetCommands[%v] = %q has no matching setupProfiles entry", id, category)
 			}
 		}
 	}
