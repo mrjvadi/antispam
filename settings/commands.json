@@ -1343,6 +1343,68 @@
       "id": "setup_gaming"
     }
   },
+  "reinstall": {
+    "do": {
+      "en": [
+        "reinstall"
+      ],
+      "fa": [
+        "نصب مجدد"
+      ],
+      "id": "reinstall"
+    },
+    "chat": {
+      "en": [
+        "reinstall chat group",
+        "reinstall chat"
+      ],
+      "fa": [
+        "نصب مجدد گروه چت"
+      ],
+      "id": "reinstall_chat"
+    },
+    "programming": {
+      "en": [
+        "reinstall programming group",
+        "reinstall coding group"
+      ],
+      "fa": [
+        "نصب مجدد گروه برنامه نویسی",
+        "نصب مجدد گروه برنامه‌نویسی"
+      ],
+      "id": "reinstall_programming"
+    },
+    "ai": {
+      "en": [
+        "reinstall ai group"
+      ],
+      "fa": [
+        "نصب مجدد گروه هوش مصنوعی"
+      ],
+      "id": "reinstall_ai"
+    },
+    "education": {
+      "en": [
+        "reinstall education group",
+        "reinstall course group"
+      ],
+      "fa": [
+        "نصب مجدد گروه آموزشی",
+        "نصب مجدد گروه آموزش"
+      ],
+      "id": "reinstall_education"
+    },
+    "gaming": {
+      "en": [
+        "reinstall gaming group"
+      ],
+      "fa": [
+        "نصب مجدد گروه گیمینگ",
+        "نصب مجدد گروه بازی"
+      ],
+      "id": "reinstall_gaming"
+    }
+  },
   "start": {
     "do": {
       "en": [

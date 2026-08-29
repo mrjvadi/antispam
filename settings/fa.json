@@ -483,6 +483,7 @@
   "cmd.setgrouptitle_confirm": "› گروه\n›› عنوانش به [ %[1]s ] تغییر کرد!",
   "cmd.setup_footer": "{emoji:book} راهنما: <code>راهنما</code>\n{emoji:settings} پنل تنظیمات: <code>پنل</code>\n{emoji:reload} تغییر زبان: <code>تنظیم زبان</code>",
   "cmd.setup_installed": "{emoji:shield_ok} <b>همه چی آماده‌ست! ربات با موفقیت روی این گروه فعال شد.</b>",
+  "cmd.setup_reinstalled": "{emoji:shield_ok} <b>تنظیمات قبلی این گروه بازنشانی شد و دوباره طبق این پروفایل نصب شد.</b>",
   "cmd.setup_already_done": "{emoji:idea} <b>این گروه از قبل تنظیم شده</b>\nتنظیمات فعلی‌ت دست‌نخورده باقی موند.\n\n{emoji:arrow_right} <i>برای تغییر تنظیمات از <code>/panel</code> استفاده کن.</i>",
   "cmd.setup_locks_block": "{emoji:setup} <b>قفل‌های پیش‌فرض این گروه فعال شدن:</b>\n{emoji:success} قفل لینک فعاله\n{emoji:success} قفل فایل فعاله\n{emoji:success} پاکسازی پیام‌های سرویس تلگرام فعاله\n{emoji:success} قفل ورود ربات فعاله\n{emoji:success} قفل اد شدن ربات فعاله\n{emoji:success} قفل پیام فوروارد شده فعاله\n{emoji:success} قفل دستورات عمومی فعاله\n{emoji:success} خوش‌آمدگویی هوشمند فعاله",
   "cmd.setup_locks_block_dev": "{emoji:setup} <b>تنظیمات این پروفایل فعال شدن:</b>\n{emoji:success} لینک و فایل باز هستن (برای اشتراک‌گذاری کد و مستندات)\n{emoji:success} پاکسازی پیام‌های سرویس تلگرام فعاله\n{emoji:success} قفل ورود ربات فعاله\n{emoji:success} قفل اد شدن ربات فعاله\n{emoji:success} قفل پیام فوروارد شده فعاله\n{emoji:success} قفل دستورات عمومی فعاله\n{emoji:success} خوش‌آمدگویی هوشمند فعاله",

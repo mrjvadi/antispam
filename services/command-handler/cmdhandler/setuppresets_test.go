@@ -117,3 +117,40 @@ func TestSetupPresetCommands_EveryIDHasAKnownCategory(t *testing.T) {
 		}
 	}
 }
+
+// TestReinstallPresetCommands_EveryIDHasAKnownCategory mirrors the setup
+// version above — "نصب مجدد" (2026-08-29) reuses the exact same category
+// catalog, just routed with force=true.
+func TestReinstallPresetCommands_EveryIDHasAKnownCategory(t *testing.T) {
+	for id, category := range reinstallPresetCommands {
+		if category != "" {
+			if _, ok := setupPresetLabelKey[category]; !ok {
+				t.Errorf("reinstallPresetCommands[%v] = %q has no matching setupPresetLabelKey entry", id, category)
+			}
+		}
+	}
+}
+
+// TestReinstallPresetCommands_SameCategorySetAsSetup proves "نصب مجدد"
+// never drifts from "نصب" — every category setup offers must also be
+// reachable via reinstall, and vice versa, since they're meant to be the
+// exact same profile catalog with a different force flag.
+func TestReinstallPresetCommands_SameCategorySetAsSetup(t *testing.T) {
+	setupCategories := make(map[string]bool, len(setupPresetCommands))
+	for _, category := range setupPresetCommands {
+		setupCategories[category] = true
+	}
+	reinstallCategories := make(map[string]bool, len(reinstallPresetCommands))
+	for _, category := range reinstallPresetCommands {
+		reinstallCategories[category] = true
+	}
+	if len(setupCategories) != len(reinstallCategories) {
+		t.Fatalf("setup has %d distinct categories, reinstall has %d: %v vs %v",
+			len(setupCategories), len(reinstallCategories), setupCategories, reinstallCategories)
+	}
+	for category := range setupCategories {
+		if !reinstallCategories[category] {
+			t.Errorf("category %q is reachable via /setup but not /reinstall", category)
+		}
+	}
+}

@@ -331,7 +331,13 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	}
 
 	if category, ok := setupPresetCommands[commands.ID(event.Command)]; ok {
-		h.handleSetupCommand(ctx, event, category)
+		h.handleSetupCommand(ctx, event, category, false)
+		_ = msg.Ack()
+		return
+	}
+
+	if category, ok := reinstallPresetCommands[commands.ID(event.Command)]; ok {
+		h.handleSetupCommand(ctx, event, category, true)
 		_ = msg.Ack()
 		return
 	}

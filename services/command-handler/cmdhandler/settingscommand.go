@@ -138,6 +138,18 @@ var setupPresetCommands = map[commands.ID]string{
 	commands.SetupGaming:      "gaming",
 }
 
+// reinstallPresetCommands mirrors setupPresetCommands exactly (2026-08-29,
+// "نصب مجدد هم اضافه کن") — same category set, routed to handleSetupCommand
+// with force=true instead of false.
+var reinstallPresetCommands = map[commands.ID]string{
+	commands.Reinstall:            "",
+	commands.ReinstallChat:        "chat",
+	commands.ReinstallProgramming: "programming",
+	commands.ReinstallAI:          "ai",
+	commands.ReinstallEducation:   "education",
+	commands.ReinstallGaming:      "gaming",
+}
+
 // applySetupPreset applies category's starting lock/settings profile on
 // top of groupsettings.DefaultSettings() — a genuinely different starting
 // point per real group type, not the same defaults with a different
@@ -269,7 +281,16 @@ var setupPresetLabelKey = map[string]string{
 	"gaming":      "cmd.setup_preset_gaming",
 }
 
-func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEvent, category string) {
+// handleSetupCommand handles both "/setup" (force=false: never touches an
+// already-configured group's settings, per the 2026-08-13 incident this
+// whole safety guard exists for) and "/reinstall" (force=true, 2026-08-29
+// user request "نصب مجدد هم اضافه کن": a distinct, deliberately-typed
+// phrase that reapplies the chosen preset even on an already-configured
+// group). Everything else — permission checking, admin resync, preset
+// application, confirmation — is shared; force only changes whether the
+// "already configured" branch returns early with a no-op confirmation or
+// falls through to actually reapplying defaults(category).
+func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEvent, category string, force bool) {
 	before, err := h.settings.Get(ctx, event.ChatID)
 	if err != nil {
 		h.log.Warn("setup: failed to read current settings", logger.Error(err))
@@ -331,63 +352,75 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 			return
 		}
 
-		// Materialize the complete current Settings shape for legacy Mongo
-		// documents without resetting any value. UpdateSettings reads the
-		// existing document, applies this no-op, and docFromSettings writes all
-		// durable defaults/new fields explicitly. This makes /setup a safe
-		// schema-refresh command for old groups as well as an initializer.
-		refreshed, refreshErr := h.settings.UpdateSettings(ctx, event.ChatID, func(*groupsettings.Settings) {})
-		if refreshErr != nil {
-			h.log.Warn("setup: failed to materialize complete settings document", logger.Error(refreshErr), logger.Int64("group_id", event.ChatID))
+		if !force {
+			// Materialize the complete current Settings shape for legacy Mongo
+			// documents without resetting any value. UpdateSettings reads the
+			// existing document, applies this no-op, and docFromSettings writes all
+			// durable defaults/new fields explicitly. This makes /setup a safe
+			// schema-refresh command for old groups as well as an initializer.
+			refreshed, refreshErr := h.settings.UpdateSettings(ctx, event.ChatID, func(*groupsettings.Settings) {})
+			if refreshErr != nil {
+				h.log.Warn("setup: failed to materialize complete settings document", logger.Error(refreshErr), logger.Int64("group_id", event.ChatID))
+				return
+			}
+
+			// A real live bug (2026-08-13): this used to unconditionally
+			// `*s = groupsettings.Settings{...}` below regardless of
+			// alreadyConfigured — a full struct replacement that silently
+			// wiped every setting the group had (every /panel lock toggle,
+			// filters, exemptions, captcha config, everything) back to the
+			// bare install-time defaults on every single /setup re-run, with
+			// a confirmation message that only mentioned the handful of
+			// defaults being "activated," giving zero indication anything
+			// else had just been erased. /setup re-run on an already-
+			// configured group must never touch existing settings — send a
+			// plain confirmation and stop, exactly like /reloadadmins is the
+			// dedicated command for resyncing admins rather than /setup
+			// silently doing it as a side effect. "/reinstall" (force=true,
+			// 2026-08-29) is the one deliberate, distinctly-typed exception —
+			// it skips this whole branch and falls through to the real
+			// preset-apply below instead.
+			// Always resync the admin list on a re-run, and say how many were
+			// found (2026-08-22, from a real deployment).
+			//
+			// The resync used to happen only inside the !allowed branch above,
+			// as a way to unstick an admin the bot no longer recognised. That
+			// left the common case useless: an admin the bot DOES recognise
+			// re-runs "نصب" — which is exactly what someone does when the bot
+			// is misbehaving — and got "already configured" with nothing
+			// resynced and no indication of what, if anything, had happened.
+			//
+			// Telegram never resends a status-change event just because our own
+			// state was lost, so a group whose admin records were wiped (a
+			// database reset, a gap in the chat_member stream) can only recover
+			// by asking Telegram again. Making the obvious command do that,
+			// idempotently, is worth more than reserving it for /reloadadmins —
+			// and re-reading a live admin list can never damage settings, which
+			// is the thing this branch exists to protect.
+			lang := locale.Lang(refreshed.Settings.Language)
+			syncedAdmins, _, syncErr := h.syncAdminsFromTelegram(ctx, event.ChatID)
+			if syncErr != nil {
+				h.log.Warn("setup: admin resync on re-run failed",
+					logger.Error(syncErr), logger.Int64("group_id", event.ChatID))
+			}
+
+			confirmText := locale.T(lang, "cmd.setup_already_done")
+			if syncErr == nil {
+				confirmText = locale.T(lang, "cmd.setup_already_done_synced", syncedAdmins)
+			}
+			confirm := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: confirmText}
+			h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
+			cleanup := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "command message cleanup"}
+			h.publishBestEffort(ctx, cleanup.ActionSubject(), cleanup)
 			return
 		}
-
-		// A real live bug (2026-08-13): this used to unconditionally
-		// `*s = groupsettings.Settings{...}` below regardless of
-		// alreadyConfigured — a full struct replacement that silently
-		// wiped every setting the group had (every /panel lock toggle,
-		// filters, exemptions, captcha config, everything) back to the
-		// bare install-time defaults on every single /setup re-run, with
-		// a confirmation message that only mentioned the handful of
-		// defaults being "activated," giving zero indication anything
-		// else had just been erased. /setup re-run on an already-
-		// configured group must never touch existing settings — send a
-		// plain confirmation and stop, exactly like /reloadadmins is the
-		// dedicated command for resyncing admins rather than /setup
-		// silently doing it as a side effect.
-		// Always resync the admin list on a re-run, and say how many were
-		// found (2026-08-22, from a real deployment).
-		//
-		// The resync used to happen only inside the !allowed branch above,
-		// as a way to unstick an admin the bot no longer recognised. That
-		// left the common case useless: an admin the bot DOES recognise
-		// re-runs "نصب" — which is exactly what someone does when the bot
-		// is misbehaving — and got "already configured" with nothing
-		// resynced and no indication of what, if anything, had happened.
-		//
-		// Telegram never resends a status-change event just because our own
-		// state was lost, so a group whose admin records were wiped (a
-		// database reset, a gap in the chat_member stream) can only recover
-		// by asking Telegram again. Making the obvious command do that,
-		// idempotently, is worth more than reserving it for /reloadadmins —
-		// and re-reading a live admin list can never damage settings, which
-		// is the thing this branch exists to protect.
-		lang := locale.Lang(refreshed.Settings.Language)
-		syncedAdmins, _, syncErr := h.syncAdminsFromTelegram(ctx, event.ChatID)
-		if syncErr != nil {
-			h.log.Warn("setup: admin resync on re-run failed",
-				logger.Error(syncErr), logger.Int64("group_id", event.ChatID))
+		// force==true ("/reinstall"): permission already confirmed above —
+		// fall through to the real preset-apply below instead of returning.
+		// Still resync admins first, same as the non-force branch did, since
+		// that's independently valuable and never damages settings.
+		if _, _, syncErr := h.syncAdminsFromTelegram(ctx, event.ChatID); syncErr != nil {
+			h.log.Warn("reinstall: admin resync failed", logger.Error(syncErr), logger.Int64("group_id", event.ChatID))
 		}
-
-		confirmText := locale.T(lang, "cmd.setup_already_done")
-		if syncErr == nil {
-			confirmText = locale.T(lang, "cmd.setup_already_done_synced", syncedAdmins)
-		}
-		confirm := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: confirmText}
-		h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
-		cleanup := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "command message cleanup"}
-		h.publishBestEffort(ctx, cleanup.ActionSubject(), cleanup)
-		return
 	}
 
 	after, err := h.settings.UpdateSettings(ctx, event.ChatID, func(s *groupsettings.Settings) {
@@ -402,11 +435,15 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 		return
 	}
 
+	auditAction, auditReason := "group_setup", "default settings initialized via /setup"
+	if force && alreadyConfigured {
+		auditAction, auditReason = "group_reinstall", "existing settings reset and reinstalled via /reinstall"
+	}
 	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		ActorID:  event.UserID,
-		Action:   "group_setup",
-		Reason:   "default settings initialized via /setup",
+		Action:   auditAction,
+		Reason:   auditReason,
 		Metadata: map[string]any{"version": after.Version},
 	})
 
@@ -446,7 +483,14 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 	// the locks-enabled block and the command-reference footer — is fixed
 	// text and lives as one template each (cmd.setup_locks_block,
 	// cmd.setup_footer), not nine separate T() calls glued with "\n".
-	sections := []string{locale.T(lang, "cmd.setup_installed")}
+	installedLine := locale.T(lang, "cmd.setup_installed")
+	if force && alreadyConfigured {
+		// "/reinstall" on a group that already had settings — say plainly
+		// that a reset happened, not just "installed", so the admin isn't
+		// left assuming their previous configuration is still there.
+		installedLine = locale.T(lang, "cmd.setup_reinstalled")
+	}
+	sections := []string{installedLine}
 	if labelKey, ok := setupPresetLabelKey[category]; ok {
 		sections = append(sections, locale.T(lang, labelKey))
 	}

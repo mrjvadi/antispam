@@ -81,6 +81,22 @@ const (
 	SetupAI          ID = "setup_ai"
 	SetupEducation   ID = "setup_education"
 	SetupGaming      ID = "setup_gaming"
+	// Reinstall<Category> (2026-08-29, "نصب مجدد هم اضافه کن") is the one
+	// deliberate exception to Setup's own hard-won safety rule ("/setup
+	// re-run on an already-configured group must never touch existing
+	// settings" — a real 2026-08-13 bug wiped every group's settings on
+	// every re-run before that guard existed). "نصب مجدد" is a distinct
+	// phrase an admin has to type on purpose — it reapplies the chosen
+	// preset EVEN on an already-configured group, same
+	// handleSetupCommand, just with force=true skipping that one guard.
+	// Same per-category-ID shape as Setup<Category> above, not a
+	// free-text argument, for the same reasons.
+	Reinstall             ID = "reinstall"
+	ReinstallChat         ID = "reinstall_chat"
+	ReinstallProgramming  ID = "reinstall_programming"
+	ReinstallAI           ID = "reinstall_ai"
+	ReinstallEducation    ID = "reinstall_education"
+	ReinstallGaming       ID = "reinstall_gaming"
 	// ChatStatus is plan 050's read-only display of getChat's ChatFullInfo
 	// group-status fields (join_by_request/has_visible_history/
 	// slow_mode_delay/has_aggressive_anti_spam_enabled/
@@ -493,6 +509,12 @@ var registry = []Spec{
 	{ID: SetupAI, Route: RouteCommand, Perm: permNone},
 	{ID: SetupEducation, Route: RouteCommand, Perm: permNone},
 	{ID: SetupGaming, Route: RouteCommand, Perm: permNone},
+	{ID: Reinstall, Route: RouteCommand, Perm: permNone}, // handled specially, bypasses the generic gate — see handleSetupCommand's own permission check
+	{ID: ReinstallChat, Route: RouteCommand, Perm: permNone},
+	{ID: ReinstallProgramming, Route: RouteCommand, Perm: permNone},
+	{ID: ReinstallAI, Route: RouteCommand, Perm: permNone},
+	{ID: ReinstallEducation, Route: RouteCommand, Perm: permNone},
+	{ID: ReinstallGaming, Route: RouteCommand, Perm: permNone},
 	// /panel's toggles are all group locks/on-off switches, so
 	// PermManageLocks (not the more general PermConfig) is the closest fit
 	// now that it exists.

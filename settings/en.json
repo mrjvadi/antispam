@@ -483,6 +483,8 @@
   "cmd.setgrouptitle_confirm": "› Group\n›› title changed to [ %[1]s ]!",
   "cmd.setup_footer": "{emoji:book} Help: <code>help</code>\n{emoji:settings} Settings panel: <code>panel</code>\n{emoji:reload} Change language: <code>setlanguage</code>",
   "cmd.setup_installed": "{emoji:shield_ok} <b>All set! The bot is now active and protecting this group.</b>",
+  "cmd.setup_reinstalled": "{emoji:shield_ok} <b>This group's previous settings were reset and reinstalled with this profile.</b>",
+  "cmd.setup_reinstalled": "{emoji:shield_ok} <b>This group's previous settings were reset and reinstalled with this profile.</b>",
   "cmd.setup_already_done": "{emoji:idea} <b>This group is already set up</b>\nYour existing settings are untouched.\n\n{emoji:arrow_right} <i>Use <code>/panel</code> to make changes.</i>",
   "cmd.setup_locks_block": "{emoji:setup} <b>Default protections enabled for this group:</b>\n{emoji:success} Link lock is on\n{emoji:success} File-sharing lock is on\n{emoji:success} Telegram service-message cleanup is on\n{emoji:success} Bot-join lock is on\n{emoji:success} Bot-adder lock is on\n{emoji:success} Forwarded-message lock is on\n{emoji:success} Public-command lock is on\n{emoji:success} Smart welcome message is on",
   "cmd.setup_locks_block_dev": "{emoji:setup} <b>This profile's protections enabled for this group:</b>\n{emoji:success} Links and files are open (for sharing code and docs)\n{emoji:success} Telegram service-message cleanup is on\n{emoji:success} Bot-join lock is on\n{emoji:success} Bot-adder lock is on\n{emoji:success} Forwarded-message lock is on\n{emoji:success} Public-command lock is on\n{emoji:success} Smart welcome message is on",
