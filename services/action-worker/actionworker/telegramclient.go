@@ -767,6 +767,37 @@ func (c *telegramClient) sendMessageResult(ctx context.Context, chatID int64, te
 	return c.unmarshalMessageID(result), nil
 }
 
+// sendRichMessageResult sends a real rich-formatted message (Bot API
+// 10.1's sendRichMessage — confirmed live against this project's own
+// self-hosted Bot API server, not just the hosted one) built from raw
+// HTML, and returns its message_id for auto-delete scheduling like every
+// other send*Result method here. InputRichMessage's "html" field is a
+// distinct convenience input mode alongside the "blocks"/"markdown"
+// forms this project doesn't use — it accepts real elements
+// sendMessage's own HTML parse mode never supported, most notably an
+// actual <table>...</table> (bordered/striped, <th>/<td>, colspan/
+// rowspan, align/valign). "rich_message" is sent as a JSON object
+// (`{"html": "..."}`), same convention as ReplyMarkup's own raw-JSON
+// wire shape on the other send* methods in this file.
+func (c *telegramClient) sendRichMessageResult(ctx context.Context, chatID int64, htmlContent, replyMarkup string) (int64, error) {
+	richMessage, err := json.Marshal(map[string]string{"html": htmlContent})
+	if err != nil {
+		return 0, fmt.Errorf("marshal rich_message: %w", err)
+	}
+	params := map[string]string{
+		"chat_id":      strconv.FormatInt(chatID, 10),
+		"rich_message": string(richMessage),
+	}
+	if replyMarkup != "" {
+		params["reply_markup"] = replyMarkup
+	}
+	result, err := c.callResult(ctx, "sendRichMessage", params)
+	if err != nil {
+		return 0, err
+	}
+	return c.unmarshalMessageID(result), nil
+}
+
 // sendMessageWithMarkupResult is sendMessageWithMarkup plus the sent
 // message's ID — used by scheduled posts (plan 008 §11.1), which need
 // both an inline keyboard and a message reference for auto-delete

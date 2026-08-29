@@ -771,6 +771,8 @@
   "cmd.currentsettings_section_text": "{emoji:lock} <b>قفل‌های متنی</b>",
   "cmd.currentsettings_section_service": "{emoji:lock} <b>پیام‌های سرویس</b>",
   "cmd.currentsettings_section_advanced": "{emoji:settings} <b>تنظیمات پیشرفته</b>",
+  "cmd.currentsettings_col_lock": "قفل",
+  "cmd.currentsettings_col_action": "اکشن",
   "cmd.restore_no_backup": "روی یه فایل پشتیبان معتبر ریپلای کن.",
   "cmd.restore_invalid": "فایل پشتیبان معتبر نیست: %[1]s",
   "cmd.restore_wrong_group": "این فایل پشتیبان مال یه گروه دیگه‌ست.",

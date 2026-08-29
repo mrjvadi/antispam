@@ -85,16 +85,27 @@ func TestRenderCurrentSettingsTable_NoActiveLocksShowsEmptyState(t *testing.T) {
 	}
 }
 
-func TestRenderCurrentSettingsTable_WrapsInPreBlock(t *testing.T) {
+// TestRenderCurrentSettingsTable_UsesARealTable pins the "سرچ کن تو سایت
+// پیدا کن این جدول تلگرام رو" finding: Bot API 10.1's Rich Messages
+// support a genuine <table>, confirmed live against this project's own
+// self-hosted Bot API server — so this output must be a real bordered
+// <table> with a header row, not a monospace <pre> approximation.
+func TestRenderCurrentSettingsTable_UsesARealTable(t *testing.T) {
 	text := renderCurrentSettingsTable(locale.Fa, groupsettings.Settings{BlockForwarded: true})
-	if !strings.Contains(text, "<pre>") || !strings.Contains(text, "</pre>") {
-		t.Errorf("expected a <pre> block for the table, got: %q", text)
+	if !strings.Contains(text, "<table") || !strings.Contains(text, "</table>") {
+		t.Errorf("expected a real <table>, got: %q", text)
+	}
+	if strings.Contains(text, "<pre>") {
+		t.Errorf("must not fall back to the old monospace <pre> approach: %q", text)
+	}
+	if !strings.Contains(text, "<th>") {
+		t.Errorf("expected a header row (<th>), got: %q", text)
 	}
 }
 
 func TestRenderCurrentSettingsPlainText_NoHTMLTags(t *testing.T) {
 	text := renderCurrentSettingsPlainText(locale.Fa, groupsettings.Settings{BlockForwarded: true})
-	if strings.Contains(text, "<pre>") || strings.Contains(text, "<b>") {
+	if strings.Contains(text, "<table") || strings.Contains(text, "<pre>") || strings.Contains(text, "<b>") {
 		t.Errorf("plain-text file fallback must not contain HTML tags, got: %q", text)
 	}
 }
@@ -102,7 +113,7 @@ func TestRenderCurrentSettingsPlainText_NoHTMLTags(t *testing.T) {
 // TestRenderCurrentSettingsTable_GroupsBySection is the actual point of
 // the "خیلی شیک" follow-up: a lock from lockToggles (fwd) and a lock
 // from textLockToggles (email) must land under two DIFFERENT bold
-// section headings, each with its own <pre> block, not one flat table.
+// section headings, each with its own <table>, not one flat table.
 func TestRenderCurrentSettingsTable_GroupsBySection(t *testing.T) {
 	settings := groupsettings.Settings{BlockForwarded: true, BlockEmail: true}
 	text := renderCurrentSettingsTable(locale.Fa, settings)
@@ -115,14 +126,14 @@ func TestRenderCurrentSettingsTable_GroupsBySection(t *testing.T) {
 	if !strings.Contains(text, textHeading) {
 		t.Errorf("missing text-locks section heading %q in: %q", textHeading, text)
 	}
-	if got := strings.Count(text, "<pre>"); got != 2 {
-		t.Errorf("expected 2 separate <pre> blocks (one per active section), got %d: %q", got, text)
+	if got := strings.Count(text, "<table"); got != 2 {
+		t.Errorf("expected 2 separate tables (one per active section), got %d: %q", got, text)
 	}
 }
 
 // TestRenderCurrentSettingsTable_SkipsEmptySections proves a section
-// with no active lock at all contributes no heading and no empty <pre>
-// block — only sections with something to show appear.
+// with no active lock at all contributes no heading and no empty table —
+// only sections with something to show appear.
 func TestRenderCurrentSettingsTable_SkipsEmptySections(t *testing.T) {
 	settings := nothingActiveSettings()
 	settings.BlockForwarded = true
@@ -132,8 +143,8 @@ func TestRenderCurrentSettingsTable_SkipsEmptySections(t *testing.T) {
 	if strings.Contains(text, textHeading) {
 		t.Errorf("text-locks section has nothing active and must not appear: %q", text)
 	}
-	if got := strings.Count(text, "<pre>"); got != 1 {
-		t.Errorf("expected exactly 1 <pre> block, got %d: %q", got, text)
+	if got := strings.Count(text, "<table"); got != 1 {
+		t.Errorf("expected exactly 1 table, got %d: %q", got, text)
 	}
 }
 

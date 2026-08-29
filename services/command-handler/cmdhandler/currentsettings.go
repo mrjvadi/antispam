@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/mrjvadi/antispamV2/shared/enumwords"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
@@ -33,21 +32,23 @@ func stripHTML(s string) string {
 // shows a human-readable table of only the group's currently ACTIVE
 // locks and each one's configured enforcement action.
 //
-// "جدول داخل متن تلگرام" + "خیلی شیک" (2026-08-29 follow-up, with the
-// user's own reference list of every tag Telegram's Bot API HTML parse
-// mode actually supports): the Bot API has no real <table> element in
-// that list, so the table itself is still a monospace <pre> block with
-// hand-padded columns — the standard, and only, way any Telegram bot
-// renders a table-like layout in a text message. What changed for
-// "شیک": grouped into one bold-headed <pre> block per /panel section
-// (لیست تخت یک‌جا read worse than the same rows split the way /panel
-// already splits them) plus a one-glyph action indicator per row
-// (actionEmoji) instead of a bare action word.
+// "جدول داخل متن تلگرام" + "خیلی شیک" + "سرچ کن تو سایت پیدا کن این جدول
+// تلگرام رو" (2026-08-29, three-part follow-up): the FIRST answer here —
+// that Telegram's Bot API has no table element at all — was wrong. It's
+// true for plain sendMessage's HTML parse mode, but Bot API 10.1 added
+// Rich Messages (sendRichMessage), whose InputRichMessage "html" field
+// accepts a genuine <table>/<tr>/<th>/<td> with bordered/striped/
+// colspan/rowspan/align — confirmed LIVE against this project's own
+// self-hosted Bot API server (a raw sendRichMessage call returned the
+// documented "rich message must be non-empty" validation error, not
+// "method not found"), not just assumed from documentation. See
+// models.ActionSendRichMessage and telegramClient.sendRichMessageResult
+// for the transport side. This is a REAL table now, one per /panel
+// section, not a monospace <pre> approximation.
 
 // currentSettingsSection groups one toggle table under one bold heading —
-// 2026-08-29 redesign ("باید داخل جدول باشه و همچنین خیلی شیک"): a flat
-// 60-row list read worse than the same rows split by the exact sections
-// /panel itself already uses, each as its own small table.
+// a flat 60-row list read worse than the same rows split by the exact
+// sections /panel itself already uses, each as its own small table.
 type currentSettingsSection struct {
 	labelKey string
 	toggles  []panelToggle
@@ -66,12 +67,11 @@ func currentSettingsSections() []currentSettingsSection {
 	}
 }
 
-// actionEmoji gives each enforcement action a one-glyph indicator inside
-// the monospace table — plain hardcoded Unicode, deliberately NOT this
-// project's {emoji:name} placeholder system: that can resolve to a
-// <tg-emoji> custom-emoji tag for a premium id, and Telegram's parser
-// does not honor nested entities inside <pre>/<code> — a tag landing
-// there would show up as literal angle-bracket text instead of an icon.
+// actionEmoji gives each enforcement action a one-glyph indicator next to
+// its word in the action column — plain hardcoded Unicode, deliberately
+// NOT this project's {emoji:name} placeholder system: that can resolve
+// to a <tg-emoji> custom-emoji tag for a premium id, which needs its own
+// bot-side asset registration this table has no reason to depend on.
 func actionEmoji(mode string) string {
 	switch mode {
 	case "delete":
@@ -114,19 +114,6 @@ func activeLocksInSection(lang locale.Lang, settings groupsettings.Settings, tog
 	return rows
 }
 
-// padDisplay right-pads s with spaces up to width display columns,
-// counting runes (not bytes) — good enough for the Persian/English
-// mixed labels this table actually has; Telegram's own font rendering,
-// not this function, is the real limit on how perfectly a monospace
-// block full of RTL glyphs lines up.
-func padDisplay(s string, width int) string {
-	n := utf8.RuneCountInString(s)
-	if n >= width {
-		return s
-	}
-	return s + strings.Repeat(" ", width-n)
-}
-
 // hasAnyActiveLock reports whether renderCurrentSettingsTable/
 // renderCurrentSettingsPlainText would have anything at all to show.
 func hasAnyActiveLock(lang locale.Lang, settings groupsettings.Settings) bool {
@@ -138,15 +125,28 @@ func hasAnyActiveLock(lang locale.Lang, settings groupsettings.Settings) bool {
 	return false
 }
 
-// renderCurrentSettingsTable builds the polished, per-section HTML
-// version for a normal-sized Telegram message: a bold title, a divider
-// matching this bot's own visual language elsewhere (e.g.
-// cmd.invitelinks_header's "─── ❖ ───"), then one bold section heading
-// plus one monospace <pre> table per non-empty section.
+// currentSettingsLockHeader/ActionHeader are the two-column table's
+// header-row labels — kept as locale keys so the table reads correctly
+// in every shipped language, not just Persian.
+const (
+	currentSettingsLockHeaderKey   = "cmd.currentsettings_col_lock"
+	currentSettingsActionHeaderKey = "cmd.currentsettings_col_action"
+)
+
+// renderCurrentSettingsTable builds the real, Bot-API-10.1 rich-message
+// HTML: a bold title, a divider matching this bot's own visual language
+// elsewhere (e.g. cmd.invitelinks_header's "─── ❖ ───"), then one bold
+// section heading plus one genuine bordered/striped <table> per
+// non-empty section — sent via ActionSendRichMessage, never
+// ActionSendMessage (whose plain HTML parse mode would render <table>
+// as literal text).
 func renderCurrentSettingsTable(lang locale.Lang, settings groupsettings.Settings) string {
 	if !hasAnyActiveLock(lang, settings) {
 		return locale.T(lang, "cmd.currentsettings_none_active")
 	}
+
+	lockHeader := htmlEscape(locale.TPlain(lang, currentSettingsLockHeaderKey))
+	actionHeader := htmlEscape(locale.TPlain(lang, currentSettingsActionHeaderKey))
 
 	parts := []string{locale.T(lang, "cmd.currentsettings_header")}
 	for _, sec := range currentSettingsSections() {
@@ -154,30 +154,26 @@ func renderCurrentSettingsTable(lang locale.Lang, settings groupsettings.Setting
 		if len(rows) == 0 {
 			continue
 		}
-		nameWidth := 0
-		for _, r := range rows {
-			if n := utf8.RuneCountInString(r[0]); n > nameWidth {
-				nameWidth = n
-			}
-		}
-		nameWidth += 2 // at least a two-space gutter before the action column
 
-		var lines []string
+		var tableRows []string
+		tableRows = append(tableRows, "<tr><th>"+lockHeader+"</th><th>"+actionHeader+"</th></tr>")
 		for _, r := range rows {
-			if r[2] == "" {
-				lines = append(lines, htmlEscape(r[0]))
-				continue
+			action := "—"
+			if r[2] != "" {
+				action = r[1] + " " + htmlEscape(r[2])
 			}
-			lines = append(lines, htmlEscape(padDisplay(r[0], nameWidth))+r[1]+" "+htmlEscape(r[2]))
+			tableRows = append(tableRows, "<tr><td>"+htmlEscape(r[0])+"</td><td>"+action+"</td></tr>")
 		}
-		parts = append(parts, locale.T(lang, sec.labelKey)+"\n<pre>"+strings.Join(lines, "\n")+"</pre>")
+		table := "<table bordered striped>" + strings.Join(tableRows, "") + "</table>"
+		parts = append(parts, locale.T(lang, sec.labelKey)+"\n"+table)
 	}
 	return strings.Join(parts, "\n\n")
 }
 
-// renderCurrentSettingsPlainText is the same layout with no HTML at
-// all — used for the .txt file fallback, where escaping/<pre> would
-// just show up as literal characters instead of being rendered.
+// renderCurrentSettingsPlainText is the same layout with no HTML/table
+// at all — used for the .txt file fallback (a plain padded list), where
+// a real <table> tag would just show up as literal characters instead
+// of being rendered.
 func renderCurrentSettingsPlainText(lang locale.Lang, settings groupsettings.Settings) string {
 	if !hasAnyActiveLock(lang, settings) {
 		return stripHTML(locale.T(lang, "cmd.currentsettings_none_active"))
@@ -189,31 +185,29 @@ func renderCurrentSettingsPlainText(lang locale.Lang, settings groupsettings.Set
 		if len(rows) == 0 {
 			continue
 		}
-		nameWidth := 0
-		for _, r := range rows {
-			if n := utf8.RuneCountInString(r[0]); n > nameWidth {
-				nameWidth = n
-			}
-		}
-		nameWidth += 2
-
 		var lines []string
 		for _, r := range rows {
 			if r[2] == "" {
-				lines = append(lines, r[0])
+				lines = append(lines, r[0]+": —")
 				continue
 			}
-			lines = append(lines, padDisplay(r[0], nameWidth)+r[1]+" "+r[2])
+			lines = append(lines, r[0]+": "+r[1]+" "+r[2])
 		}
 		parts = append(parts, stripHTML(locale.T(lang, sec.labelKey))+"\n"+strings.Join(lines, "\n"))
 	}
 	return strings.Join(parts, "\n\n")
 }
 
-// handleCurrentSettingsCommand sends the table as a normal text message,
+// richMessageTextLimit is Bot API 10.1's own documented cap for
+// InputRichMessage (32,768 UTF-8 characters) — 8x sendMessage's plain
+// 4,096, so the .txt-file fallback below is far less likely to ever
+// actually trigger than it was for /backup's plain-text table.
+const richMessageTextLimit = 32768
+
+// handleCurrentSettingsCommand sends the table as a real rich message,
 // falling back to an uploaded .txt file only if a genuinely huge active-
-// lock count ever pushed it past Telegram's per-message text limit — the
-// same fallback shape /backup's JSON export uses (models.ActionSendDocument),
+// lock count ever pushed it past richMessageTextLimit — the same
+// fallback shape /backup's JSON export uses (models.ActionSendDocument),
 // reused rather than duplicated.
 func (h *Handler) handleCurrentSettingsCommand(ctx context.Context, event models.CommandEvent) {
 	lang := h.langFor(ctx, event.ChatID)
@@ -223,9 +217,9 @@ func (h *Handler) handleCurrentSettingsCommand(ctx context.Context, event models
 		return
 	}
 
-	text := renderCurrentSettingsTable(lang, snap.Settings)
-	if len(text) <= telegramTextLimit {
-		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text}
+	html := renderCurrentSettingsTable(lang, snap.Settings)
+	if len(html) <= richMessageTextLimit {
+		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendRichMessage, Reason: html}
 		h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 		h.cleanupCommandMessage(ctx, event)
 		return

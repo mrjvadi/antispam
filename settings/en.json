@@ -771,6 +771,8 @@
   "cmd.currentsettings_section_text": "{emoji:lock} <b>Text locks</b>",
   "cmd.currentsettings_section_service": "{emoji:lock} <b>Service messages</b>",
   "cmd.currentsettings_section_advanced": "{emoji:settings} <b>Advanced settings</b>",
+  "cmd.currentsettings_col_lock": "Lock",
+  "cmd.currentsettings_col_action": "Action",
   "cmd.restore_no_backup": "Reply to a valid backup file.",
   "cmd.restore_invalid": "That backup file isn't valid: %[1]s",
   "cmd.restore_wrong_group": "This backup belongs to a different group.",

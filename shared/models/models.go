@@ -654,6 +654,18 @@ const (
 	// See DocumentContent's own doc comment for the size ceiling and the
 	// /backup follow-up this was built for.
 	ActionSendDocument ActionType = "send_document"
+	// ActionSendRichMessage (2026-08-29, Bot API 10.1's Rich Messages,
+	// confirmed live against this project's own self-hosted Bot API
+	// server — sendRichMessage returns the documented "rich message must
+	// be non-empty" validation error, not "method not found") sends a
+	// REAL Telegram-rendered <table> (bordered/striped, header cells,
+	// colspan/rowspan, alignment) via InputRichMessage's "html" field —
+	// unlike ActionSendMessage's plain HTML parse mode, which has no
+	// table element at all. Reason = the HTML body (a real <table>...
+	// </table>, or any other rich-message HTML), same "Reason doubles as
+	// the payload" convention as every other Action* here. First real
+	// use: "تنظیمات" (currentsettings.go).
+	ActionSendRichMessage ActionType = "send_rich_message"
 	// ActionSendMessage is a plain send — unlike ActionWarn it is never
 	// auto-delete-scheduled, so it's safe for persistent content like a
 	// /panel message. ReplyMarkup is optional.

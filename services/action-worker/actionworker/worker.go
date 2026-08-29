@@ -341,7 +341,7 @@ func idempotencyKeyFor(req models.ActionRequest) string {
 // of the generic action idempotency key: plain sends otherwise all collapse to
 // group:0:send_message, even when their texts are unrelated.
 func isBotMessageAction(action models.ActionType) bool {
-	return action == models.ActionSendMessage || action == models.ActionSendPhoto || action == models.ActionSendDocument || action == models.ActionWarn
+	return action == models.ActionSendMessage || action == models.ActionSendPhoto || action == models.ActionSendDocument || action == models.ActionSendRichMessage || action == models.ActionWarn
 }
 
 // botMessageFingerprint deliberately hashes all user-visible and routing
@@ -455,7 +455,7 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 	// Independent sends are never moderation opinions about one underlying
 	// message. Aggregating them by group:0 used to merge unrelated replies and
 	// was itself a major source of missing/garbled bot output.
-	independentSend := req.Action == models.ActionSendMessage || req.Action == models.ActionSendPhoto || req.Action == models.ActionSendDocument
+	independentSend := req.Action == models.ActionSendMessage || req.Action == models.ActionSendPhoto || req.Action == models.ActionSendDocument || req.Action == models.ActionSendRichMessage
 	if w.store != nil && w.aggregationWindow > 0 && !req.SkipAggregation && !independentSend {
 		if handled := w.aggregate(ctx, msg, req); handled {
 			return
@@ -885,6 +885,28 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 		if msgID == 0 {
 			w.releaseBotMessageClaim(ctx, fingerprint)
 			return errSendReturnedNoMessageID("sendPhoto")
+		}
+		if sentRef != nil {
+			*sentRef = TelegramMessageRef{ChatID: req.GroupID, MessageID: msgID, SenderBotID: client.botID(), SentAt: time.Now()}
+		}
+		if secs := w.deleteAfterSeconds(ctx, req); secs > 0 {
+			w.scheduleMessageDelete(ctx, client, req.GroupID, msgID, secs)
+		}
+		return nil
+
+	case models.ActionSendRichMessage:
+		fingerprint, duplicate := w.claimBotMessage(ctx, req, req.Reason)
+		if duplicate {
+			return nil
+		}
+		msgID, err := client.sendRichMessageResult(ctx, req.GroupID, req.Reason, req.ReplyMarkup)
+		if err != nil {
+			w.releaseBotMessageClaim(ctx, fingerprint)
+			return err
+		}
+		if msgID == 0 {
+			w.releaseBotMessageClaim(ctx, fingerprint)
+			return errSendReturnedNoMessageID("sendRichMessage")
 		}
 		if sentRef != nil {
 			*sentRef = TelegramMessageRef{ChatID: req.GroupID, MessageID: msgID, SenderBotID: client.botID(), SentAt: time.Now()}
