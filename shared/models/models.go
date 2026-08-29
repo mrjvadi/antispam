@@ -745,6 +745,14 @@ const (
 	ViolationBold      ViolationType = "bold_format"
 	ViolationItalic    ViolationType = "italic_format"
 
+	// ViolationHyperlink (2026-08-29, explicit user request "قفل هایپر
+	// لینک هم اضافه کن") — a text_link (masked/markdown-style) entity,
+	// same entity-presence shape as Bold/Italic/Code above but distinct
+	// from ViolationLink: this is specifically the "[visible text](url)"
+	// evasion where the shown text hides the real destination, not any
+	// pasted URL. See rules/checks_lang.go's HyperlinkRule.
+	ViolationHyperlink ViolationType = "hyperlink_format"
+
 	// spec/44-CURRENT-STATE-MAPPING.md item #2 (2026-08-25) — plain-text
 	// pattern locks, complementing NumbersRule (which only catches
 	// Telegram's own structural phone_number entity).

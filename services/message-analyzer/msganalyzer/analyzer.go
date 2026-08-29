@@ -62,6 +62,7 @@ func newRegistry(longTextThreshold int) *rules.Registry {
 		rules.CodeRule{},
 		rules.BoldRule{},
 		rules.ItalicRule{},
+		rules.HyperlinkRule{},
 		rules.PhoneRule{},
 		rules.EmailRule{},
 	)
@@ -155,15 +156,25 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, store *redisstore.Sto
 // defaults (anti-spam and cross-group checks on, no per-group filters set)
 // rather than blocking the moderation pipeline.
 func (a *Analyzer) resolveSettings(ctx context.Context, groupID int64) groupsettings.Settings {
+	return a.resolveSnapshot(ctx, groupID).Settings
+}
+
+// resolveSnapshot is resolveSettings' full-Snapshot sibling — added
+// 2026-08-29 alongside isGroupAdmin so handle()/handleMedia() can check a
+// sender's real Telegram admin status (Snapshot.Admins) without a second
+// groupsettings.Store round-trip. resolveSettings above stays as a thin
+// wrapper for the one caller (Analyze) that only ever wanted Settings.
+func (a *Analyzer) resolveSnapshot(ctx context.Context, groupID int64) *groupsettings.Snapshot {
+	defaults := &groupsettings.Snapshot{Settings: groupsettings.Settings{AntiSpamEnabled: true, CrossGroupEnabled: true}}
 	if a.settings == nil {
-		return groupsettings.Settings{AntiSpamEnabled: true, CrossGroupEnabled: true}
+		return defaults
 	}
 	snap, err := a.settings.Get(ctx, groupID)
 	if err != nil {
 		a.log.Warn("groupsettings: get failed — using defaults", logger.Int64("group_id", groupID), logger.Error(err))
-		return groupsettings.Settings{AntiSpamEnabled: true, CrossGroupEnabled: true}
+		return defaults
 	}
-	return snap.Settings
+	return snap
 }
 
 func resolveIntPtr(p *int, def int) int {
@@ -235,8 +246,9 @@ func (a *Analyzer) handleMedia(ctx context.Context, msg jetstream.Msg) {
 		_ = msg.Term()
 		return
 	}
-	settings := a.resolveSettings(ctx, event.ChatID)
-	if !settings.AntiSpamEnabled || isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || event.FileUniqueID == "" {
+	snap := a.resolveSnapshot(ctx, event.ChatID)
+	settings := snap.Settings
+	if !settings.AntiSpamEnabled || isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || isGroupAdmin(snap.Admins, event.UserID) || event.FileUniqueID == "" {
 		_ = msg.Ack()
 		return
 	}
@@ -273,18 +285,22 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	settings := a.resolveSettings(ctx, event.ChatID)
+	snap := a.resolveSnapshot(ctx, event.ChatID)
+	settings := snap.Settings
 	if !settings.AntiSpamEnabled {
 		_ = msg.Ack()
 		return
 	}
 
-	// Exempt users (Rose's Approvals / DigiAnti's معاف — phase 3G) are
-	// immune to every automated Rule Engine action, including a filter
-	// match below (deleting a message is exactly the kind of automated
-	// action exemption exists to opt a trusted user out of) — checked
-	// before filters now, not after (2026-08-13 fix, see below).
-	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) {
+	// Exempt users (Rose's Approvals / DigiAnti's معاف — phase 3G) and
+	// real Telegram admins (Snapshot.Admins — 2026-08-29 fix, "قفل فحش
+	// روی ادمین ها ... هم کار میکنه": every reference bot treats admins
+	// as always exempt from locks, this one never did) are immune to
+	// every automated Rule Engine action, including a filter match below
+	// (deleting a message is exactly the kind of automated action
+	// exemption exists to opt a trusted user out of) — checked before
+	// filters now, not after (2026-08-13 fix, see below).
+	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || isGroupAdmin(snap.Admins, event.UserID) {
 		_ = msg.Ack()
 		return
 	}

@@ -274,8 +274,11 @@ func TestRenderAIHomeShowsRealCapabilitiesOnly(t *testing.T) {
 	if strings.Contains(markup, panelTogglePrefix+"nsfw") {
 		t.Error("AI screen must not render its own nsfw toggle button — it would re-render the wrong screen on press")
 	}
-	if !strings.Contains(markup, panelRouteAdv) {
-		t.Error("AI screen should link to تنظیمات پیشرفته for changing NSFW")
+	// The AI screen used to also carry a تنظیمات پیشرفته shortcut button,
+	// removed 2026-08-29 at the user's own request as redundant with
+	// تنظیمات پیشرفته's home-menu entry.
+	if strings.Contains(markup, panelRouteAdv) {
+		t.Error("AI screen should no longer link to تنظیمات پیشرفته (removed 2026-08-29)")
 	}
 }
 

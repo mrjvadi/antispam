@@ -420,6 +420,11 @@ var textLockToggles = []panelToggle{{"hashtag", "cmd.panel_toggle_hashtag",
 	{"italic", "cmd.panel_toggle_italic",
 		func(s groupsettings.Settings) bool { return s.BlockItalic },
 		func(s *groupsettings.Settings, v bool) { s.BlockItalic = v }},
+	// هایپرلینک (2026-08-29 explicit user request) — masked/markdown-style
+	// link (text_link entity), deliberately separate from "link" above.
+	{"hyperlink", "cmd.panel_toggle_hyperlink",
+		func(s groupsettings.Settings) bool { return s.BlockHyperlink },
+		func(s *groupsettings.Settings, v bool) { s.BlockHyperlink = v }},
 
 	// spec/44-CURRENT-STATE-MAPPING.md item #2 (2026-08-25).
 	{"phone", "cmd.panel_toggle_phone",

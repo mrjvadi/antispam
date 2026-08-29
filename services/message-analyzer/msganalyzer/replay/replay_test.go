@@ -34,7 +34,7 @@ func (f *fakeSource) ListArchivedMessages(_ context.Context, q mongostore.Archiv
 func TestSupportedLocks_MatchesDocumentedSet(t *testing.T) {
 	want := []string{
 		"bold", "code", "cyrillic", "email", "emoji", "english", "hashtag",
-		"italic", "link", "mention", "numbers", "persian", "phone",
+		"hyperlink", "italic", "link", "mention", "numbers", "persian", "phone",
 		"plain_text", "profanity", "zalgo",
 	}
 	got := SupportedLocks()

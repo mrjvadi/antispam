@@ -282,6 +282,16 @@ type Settings struct {
 	BlockCode           bool `json:"block_code,omitempty"`            // کد: a code or pre (code block) entity
 	BlockBold           bool `json:"block_bold,omitempty"`            // بولد: a bold entity
 	BlockItalic         bool `json:"block_italic,omitempty"`          // ایتالیک: an italic entity
+	// BlockHyperlink (هایپرلینک, 2026-08-29 explicit user request) is
+	// deliberately separate from BlockLink/MaxLinksAllowed: a text_link
+	// entity is a markdown-style MASKED link (Telegram's "[visible
+	// text](url)" formatting, where the displayed text hides the real
+	// destination) — the evasion DigiAnti's own lock list treats as its
+	// own category, distinct from a plain pasted URL. LinkRule already
+	// counts text_link toward «قفل لینک» too, so an admin who wants both
+	// behaviors can enable either or both; this lock lets an admin block
+	// specifically the masked form while still allowing plain link text.
+	BlockHyperlink bool `json:"block_hyperlink,omitempty"` // هایپرلینک: a text_link (masked/markdown-style) entity
 
 	// spec/44-CURRENT-STATE-MAPPING.md item #2 (2026-08-25): plain-text
 	// pattern locks. BlockNumbers above only catches Telegram's own

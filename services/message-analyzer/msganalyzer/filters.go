@@ -35,6 +35,28 @@ func isVIP(settings groupsettings.Settings, userID int64) bool {
 	return ok
 }
 
+// isGroupAdmin reports whether userID is one of the group's real Telegram
+// admins (groupsettings.Snapshot.Admins, kept in sync by action-worker's
+// admin_reconcile_sweep — see adminreconcile.go). Same Rule-Engine
+// immunity as isExempt/isVIP: "قفل فحش روی ادمین ها ... هم کار میکنه"
+// (2026-08-29 live bug report) traced to this exact gap — every other
+// competing bot this project studied treats admins as always exempt from
+// locks ("Locks do not affect your admins"), but message-analyzer's
+// pipeline never had admin-roster data at all: resolveSettings only ever
+// forwarded Snapshot.Settings, dropping Snapshot.Admins on the floor.
+// Checked wherever isExempt/isVIP are (handle/handleMedia), not inside
+// AnalyzeWithSettings, since that pure function's signature is
+// settings-only and used only by its own test — the two NATS consumers
+// are the actual live enforcement path.
+func isGroupAdmin(admins []groupsettings.Admin, userID int64) bool {
+	for _, a := range admins {
+		if a.UserID == userID {
+			return true
+		}
+	}
+	return false
+}
+
 // matchFilter checks text against every blocked word/phrase configured for
 // a group (DigiAnti's کلمات فیلتر), returning the matched trigger — a
 // filter match means the message gets deleted, never replied to (see

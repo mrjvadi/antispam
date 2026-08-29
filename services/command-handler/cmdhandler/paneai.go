@@ -27,15 +27,18 @@ import (
 //     پیشنهادهای هوشمند هم باید بره تو هوش مصنوعی") — both live next to
 //     each other below.
 //   - NSFWEnabled (advToggles' "nsfw" toggle) — real image-classification
-//     gate (nsfw-scanner service). Its live status is shown here, but the
-//     toggle itself is NOT duplicated onto this screen: findToggle's
+//     gate (nsfw-scanner service). Its live status is shown here read-only.
+//     The toggle itself is NOT duplicated onto this screen: findToggle's
 //     section-based re-render (renderSectionAfterChange) always redraws
 //     whichever TABLE a toggle belongs to (advToggles → تنظیمات پیشرفته),
 //     so a second "nsfw" button rendered here would flip the setting but
 //     then silently navigate the admin to a different screen than the one
-//     they were looking at. Rather than fight that assumption for one
-//     button, this screen links to تنظیمات پیشرفته instead, where the real
-//     toggle already lives and re-renders correctly.
+//     they were looking at. This screen used to also carry a "تنظیمات
+//     پیشرفته" shortcut button for exactly that reason, but the user found
+//     it confusing/redundant with تنظیمات پیشرفته's own home-menu entry
+//     and asked to drop it (2026-08-29) — an admin who wants to flip NSFW
+//     now goes back to Home and opens تنظیمات پیشرفته directly, same as
+//     any other toggle not shown here.
 //   - BlockTabchi (ownerToggles' "tabchi") — real, but per its own doc
 //     comment a bot-owner/fleet decision, not a group admin's; shown here
 //     read-only, same as تنظیمات پیشرفته's own tabchi info screen.
@@ -46,9 +49,9 @@ import (
 //     Left out rather than wiring a screen to a setting nothing consults.
 
 // renderAIHome builds هوش مصنوعی's screen: live status for the two real
-// per-group AI/ML-adjacent settings, the live پیشنهادها count, and
-// navigation to the two real screens that actually let an admin act on
-// either.
+// per-group AI/ML-adjacent settings, and navigation to صف بازبینی and
+// پیشنهادها, the two real screens that actually let an admin act on
+// something here.
 func (h *Handler) renderAIHome(ctx context.Context, lang locale.Lang, groupID int64, settings groupsettings.Settings) (text, markup string) {
 	var recommendations, pendingReview int64
 	if h.pg != nil {
@@ -68,7 +71,6 @@ func (h *Handler) renderAIHome(ctx context.Context, lang locale.Lang, groupID in
 	rows := [][]inlineButton{
 		{{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.panel_menu_review_queue"), pendingReview), CallbackData: panelRouteReviewQueue}},
 		{{Text: locale.T(lang, "cmd.panel_menu_recommendations", recommendations), CallbackData: panelRouteRecommendations}},
-		{{Text: locale.TPlain(lang, "cmd.panel_ai_open_advanced"), CallbackData: panelRouteAdv}},
 		{{
 			Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHome,
 			Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back"),

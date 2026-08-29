@@ -108,6 +108,13 @@
   supports_mode: true
   help_key: cmd.help_lock_italic
 
+- id: hyperlink
+  category: text_script
+  enforcement: rule_engine
+  policy_key: content.hyperlink
+  supports_mode: true
+  help_key: cmd.help_lock_hyperlink
+
 - id: phone
   category: text_script
   enforcement: rule_engine

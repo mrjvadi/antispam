@@ -126,6 +126,7 @@ var supportedLockRules = map[string]rules.Rule{
 	"code":       rules.CodeRule{},
 	"bold":       rules.BoldRule{},
 	"italic":     rules.ItalicRule{},
+	"hyperlink":  rules.HyperlinkRule{},
 	"phone":      rules.PhoneRule{},
 	"email":      rules.EmailRule{},
 }

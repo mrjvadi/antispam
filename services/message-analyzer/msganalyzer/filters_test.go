@@ -23,6 +23,28 @@ func TestIsExempt(t *testing.T) {
 	}
 }
 
+// TestIsGroupAdmin pins the 2026-08-29 fix for "قفل فحش روی ادمین ها ...
+// هم کار میکنه": a real Telegram admin (Snapshot.Admins) must be
+// recognized as immune, the same shape as isExempt/isVIP above.
+func TestIsGroupAdmin(t *testing.T) {
+	admins := []groupsettings.Admin{
+		{UserID: 111, Permissions: groupsettings.FullPermissions},
+		{UserID: 222, Permissions: groupsettings.PermBan},
+	}
+	if !isGroupAdmin(admins, 111) {
+		t.Error("111 should be recognized as a group admin")
+	}
+	if !isGroupAdmin(admins, 222) {
+		t.Error("222 should be recognized as a group admin")
+	}
+	if isGroupAdmin(admins, 333) {
+		t.Error("333 is not in the admin roster and must not be reported as admin")
+	}
+	if isGroupAdmin(nil, 111) {
+		t.Error("a nil admin roster must not panic or report admin")
+	}
+}
+
 func TestMatchFilter(t *testing.T) {
 	settings := groupsettings.Settings{
 		Filters: map[string]groupsettings.FilterEntry{

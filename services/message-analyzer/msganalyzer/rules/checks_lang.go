@@ -286,6 +286,23 @@ func (r ItalicRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResu
 	return entityTypeRule(pctx, models.ViolationItalic, "content.italic", "italic"), nil
 }
 
+// HyperlinkRule (هایپرلینک, 2026-08-29 explicit user request) — same
+// entity-presence shape as Bold/Italic/Code above, but for text_link: a
+// markdown-style masked link where the visible text hides the actual
+// URL. Deliberately independent of LinkRule/«قفل لینک» — see
+// groupsettings.Settings.BlockHyperlink's own doc comment for why an
+// admin might want this on while plain link text stays allowed (or vice
+// versa).
+type HyperlinkRule struct{}
+
+func (r HyperlinkRule) Name() string                       { return "hyperlink_format" }
+func (r HyperlinkRule) Version() string                    { return "v1" }
+func (r HyperlinkRule) Priority() int                      { return 30 }
+func (r HyperlinkRule) Applies(pctx *PipelineContext) bool { return pctx.Settings.BlockHyperlink }
+func (r HyperlinkRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
+	return entityTypeRule(pctx, models.ViolationHyperlink, "content.hyperlink", "text_link"), nil
+}
+
 // ── DuplicateMessageRule ───────────────────────────────────────────────────
 // پیام تکراری: the same user reposting the same text within one group —
 // DuplicateCount is precomputed by the analyzer (RecordUserGroupHash),

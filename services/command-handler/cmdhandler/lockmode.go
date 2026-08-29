@@ -126,6 +126,7 @@ var toggleKeyToPolicyKey = map[string]models.PolicyKey{
 	"code":       "content.code",
 	"bold":       "content.bold",
 	"italic":     "content.italic",
+	"hyperlink":  "content.hyperlink",
 }
 
 // lockModeAction maps a lock_mode catalog value onto the PolicyAction the

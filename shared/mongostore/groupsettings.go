@@ -120,6 +120,7 @@ type GroupSettingsDoc struct {
 	BlockCode           bool `bson:"block_code"`
 	BlockBold           bool `bson:"block_bold"`
 	BlockItalic         bool `bson:"block_italic"`
+	BlockHyperlink      bool `bson:"block_hyperlink"`
 	BlockPhone          bool `bson:"block_phone"`
 	BlockEmail          bool `bson:"block_email"`
 
