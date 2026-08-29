@@ -70,15 +70,15 @@ services:
       memlock: -1
     command:
       - --requirepass=${REDIS_PASSWORD}
-      - --maxmemory=256mb
+      # 4 threads (explicit user request, 2026-08-29) needs ~256MiB/thread
+      # to boot at all (confirmed live: 2 threads refused to start under
+      # 512MiB) — maxmemory raised from 256mb to 1gb to satisfy that,
+      # not because this workload needs 1GB of cache. The host has ~2.3GB
+      # available (3.7GB total), so this is a real, deliberate trade of
+      # headroom for concurrency, not free.
+      - --maxmemory=1gb
       - --cache_mode=true
-      # Dragonfly refuses to start below ~256MiB per io thread (confirmed
-      # live: 2 threads demanded 512MiB against our 256mb cap and the
-      # container exited immediately). This cache's own workload never
-      # justified multiple threads anyway, so pin proactor_threads=1
-      # instead of doubling the memory budget just to satisfy the
-      # multi-threaded default.
-      - --proactor_threads=1
+      - --proactor_threads=4
     ports: ["127.0.0.1:6379:6379"]
     volumes: [redis-data:/data]
     healthcheck:
