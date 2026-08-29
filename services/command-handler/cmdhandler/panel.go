@@ -1437,6 +1437,24 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 				return
 			}
 		}
+		// "فوروارد" special case (2026-08-29, same fix as
+		// locktext.go's wantsForwardLockModePicker, root-caused after a
+		// live report — "گذاشتم رو حالت کانال بازم فوروارد کاربر پاک
+		// میشه" — traced to this exact gap: forwardlockmode.go's picker
+		// was reachable only by TYPING "قفل فوروارد", never by pressing
+		// the panel's own toggle button, so a panel-only admin could
+		// never actually set ForwardLockMode at all despite the lock
+		// showing as "on". Mirrors handleLockNameCommand's ordering
+		// exactly: show the picker INSTEAD OF writing the toggle yet
+		// (deferred until a mode is actually chosen, in
+		// handleForwardLockModeCallback), so پرس "فوروارد" from the
+		// panel never briefly goes live in unrestricted "all" mode
+		// while the admin is still picking.
+		if wantsForwardLockModePicker(toggle.Key, newVal) {
+			text, markup = renderForwardLockModePicker(lang)
+			return
+		}
+
 		after, err := h.settings.UpdateSettings(ctx, targetGroupID, func(s *groupsettings.Settings) {
 			toggle.Set(s, newVal)
 		})

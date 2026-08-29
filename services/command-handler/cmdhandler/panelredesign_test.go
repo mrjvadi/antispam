@@ -300,3 +300,41 @@ func TestPanelPermissionGateCoversNewRoutes(t *testing.T) {
 		}
 	}
 }
+
+// TestPanelToggleFwdOnShowsForwardLockModePicker pins the 2026-08-29 live
+// bug fix: "گذاشتم رو حالت کانال بازم فوروارد کاربر پاک میشه" traced to
+// forwardlockmode.go's picker being reachable only by TYPING "قفل
+// فوروارد" (locktext.go), never by pressing /panel's own "فوروارد"
+// toggle button — a panel-only admin could turn the lock on but could
+// never actually choose a mode, so ForwardLockMode stayed unset ("all",
+// blocking every origin) no matter what they thought they picked.
+// Pressing the panel toggle for "fwd" must now show the same picker
+// handleLockNameCommand shows, and — just as importantly — must NOT
+// write BlockForwarded yet: the actual enable is deferred to
+// handleForwardLockModeCallback once a real mode is chosen, exactly like
+// the text-command path, so the lock never goes live unrestricted for
+// even a moment while the admin is still picking.
+func TestPanelToggleFwdOnShowsForwardLockModePicker(t *testing.T) {
+	h := testRedesignHandler()
+	settings := groupsettings.Settings{} // BlockForwarded currently off
+	text, markup, _, handled := h.renderPanelRoute(context.Background(), locale.Fa, 1, 1, panelTogglePrefix+"fwd", settings)
+	if !handled {
+		t.Fatal("panel fwd toggle route not recognized")
+	}
+	if text == "" {
+		t.Fatal("expected the forward-lock-mode picker text, got empty")
+	}
+	for _, route := range []string{
+		forwardLockCallbackPrefix + forwardLockModeAll,
+		forwardLockCallbackPrefix + forwardLockModeChannel,
+		forwardLockCallbackPrefix + forwardLockModeUser,
+		forwardLockCallbackPrefix + forwardLockModeCancel,
+	} {
+		if !strings.Contains(markup, route) {
+			t.Errorf("picker markup missing button %q: %s", route, markup)
+		}
+	}
+	// h.settings is nil in this test handler — reaching h.settings.UpdateSettings
+	// would panic, so if the toggle write were NOT deferred, this test would
+	// already have crashed above rather than needing an explicit assertion.
+}
