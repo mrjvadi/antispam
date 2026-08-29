@@ -585,7 +585,7 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 	// mode alone regardless of what was actually built. Same bug class as
 	// SetForcedJoin above.
 	case commands.SetCaptchaType:
-		// Word list lives in settings/enums.json (shared/enumwords), not a
+		// Word list lives in config/locale/enums.yaml (shared/enumwords), not a
 		// hardcoded fa/en switch — 2026-08-18, explicit user request: a
 		// hardcoded switch here meant every future language needed a Go
 		// source edit; the word list is now a pure JSON edit instead. An
@@ -724,7 +724,7 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 // this file (SetLogChannel, SetForcedJoin, parseOptionalPositiveInt).
 // "0" is a universal numeric literal, not a translatable word, so it's
 // checked directly rather than registered in the catalog; "off"/"خاموش"/
-// "غیرفعال" come from settings/enums.json's bool_toggle entry — same
+// "غیرفعال" come from config/locale/enums.yaml's bool_toggle entry — same
 // catalog parseOnOff below uses, so the two stay in sync automatically.
 func isDisableWord(args string) bool {
 	if args == "0" {
@@ -737,7 +737,7 @@ func isDisableWord(args string) bool {
 func parseOnOff(s string) (bool, error) {
 	// "true"/"1"/"false"/"0" are universal literals (not translatable
 	// words) — checked directly; "on"/"off" and their fa equivalents come
-	// from settings/enums.json's bool_toggle entry (shared/enumwords),
+	// from config/locale/enums.yaml's bool_toggle entry (shared/enumwords),
 	// not a hardcoded switch — 2026-08-18, explicit user request: a
 	// hardcoded switch here meant every future language needed a Go
 	// source edit; the word list is now a pure JSON edit instead.

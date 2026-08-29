@@ -222,8 +222,8 @@ func TestEmojiJSONNeverTreatedAsALanguage(t *testing.T) {
 }
 
 // commands.json is shared/commands' own reserved override file, parked in
-// this same LOCALE_LANG_DIR directory (see settings/README.md) — a real
-// bug caught while wiring up settings/: the text catalog's directory scan
+// this same config/locale/ directory — a real bug caught while wiring up
+// settings/ (now config/locale/): the text catalog's directory scan
 // misread it as a language literally named "commands" before
 // isReservedLangDirFile also excluded it.
 func TestCommandsJSONNeverTreatedAsALanguage(t *testing.T) {

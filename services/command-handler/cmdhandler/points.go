@@ -59,7 +59,7 @@ func (h *Handler) handleLeaderboardCommand(ctx context.Context, event models.Com
 	if h.pg == nil {
 		return
 	}
-	// period words come from settings/enums.json (shared/enumwords), not a
+	// period words come from config/locale/enums.yaml (shared/enumwords), not a
 	// hardcoded fa/en switch — 2026-08-18, explicit user request: a
 	// hardcoded switch here meant every future language needed a Go
 	// source edit; the word list is now a pure JSON edit instead.

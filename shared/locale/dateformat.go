@@ -67,7 +67,7 @@ func FormatDate(lang Lang, t time.Time, loc *time.Location) string {
 }
 
 // FormatWeekday renders t's day-of-week name in lang, via the weekday enum
-// (settings/enums.json's "weekday.0".."weekday.6" — 0=Sunday, matching
+// (config/locale/enums.yaml's "weekday.0".."weekday.6" — 0=Sunday, matching
 // Go's time.Weekday numbering directly, so no re-mapping is needed).
 // Calendar-independent: a Thursday is a Thursday in Gregorian and Jalali
 // alike, only the name differs by language. Built 2026-08-27 for the

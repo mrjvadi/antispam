@@ -19,7 +19,7 @@
 //   - DisplayWord: an enum value -> the word to show a person in that
 //     language (e.g. rendering a Jalali month number back into "مرداد").
 //     Added the same day, same request, after month names were first put
-//     directly into settings/fa.json/en.json as ordinary locale.T() text
+//     directly into fa.yaml/en.yaml as ordinary locale.T() text
 //     ("این‌ها رو باید مثل enums می‌ذاشتی چون داخل متن‌های ربات هم از
 //     این‌ها استفاده می‌کنیم" — these are also needed for parsing, not
 //     just display, so they belong in the one catalog that already does
@@ -180,7 +180,7 @@ func Resolve(enum, word string) (value string, ok bool) {
 // DisplayWord returns the word to show a person for enum's value, in
 // lang (a plain string, e.g. "fa"/"en" — this package doesn't depend on
 // shared/locale.Lang, so callers pass string(lang)). This is the first
-// word settings/enums.json registers for (enum.value, lang) — the same
+// word config/locale/enums.yaml registers for (enum.value, lang) — the same
 // word Resolve would parse back into value, so the two directions never
 // drift out of sync with each other.
 func DisplayWord(enum, lang, value string) (string, bool) {

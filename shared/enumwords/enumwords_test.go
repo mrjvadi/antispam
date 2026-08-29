@@ -84,7 +84,7 @@ func TestResolve_KnownWords(t *testing.T) {
 		{"jalali_month", "Mordad", "5"},
 		// 2026-08-18 review findings: "سکوت" is this codebase's own
 		// established word for muting a person everywhere else (see
-		// cmd.mod_mute_done etc. in settings/fa.json) — "خاموش‌کردن"
+		// cmd.mod_mute_done etc. in config/locale/fa.yaml) — "خاموش‌کردن"
 		// ("turning off") alone was inconsistent and less intuitive to
 		// type. "multi choice"/"multichoice" are natural-language
 		// variants of the internal value string "multi_choice", which is

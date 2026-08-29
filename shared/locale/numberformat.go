@@ -14,7 +14,7 @@ import (
 
 // ToLocaleDigits renders an ASCII-digit string (typically the output of
 // strconv.Itoa/fmt's %d) in lang's native digit set, via enumwords'
-// "digit" catalog (settings/enums.json) rather than a hardcoded Go array
+// "digit" catalog (config/locale/enums.yaml) rather than a hardcoded Go array
 // — 2026-08-18, explicit user request ("1 تو فارسی میشه ۱"), same
 // treatment as this file's own doc comment already called out: Persian's
 // Extended Arabic-Indic digits (U+06F0-U+06F9) are a distinct set from

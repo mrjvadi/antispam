@@ -380,7 +380,7 @@ func (h *Handler) renderAdvInfoRoute(ctx context.Context, lang locale.Lang, grou
 		return t, m, true
 
 	case "group_cleanup":
-		// «پاکسازی» (settings/commands.json's purge trigger, moderation_
+		// «پاکسازی» (config/locale/commands.yaml's purge trigger, moderation_
 		// extra.go) is real and working — a reply-scoped bulk delete —
 		// but has no group-wide schedule/setting of its own, so this stays
 		// guidance rather than a fabricated toggle.
@@ -389,7 +389,7 @@ func (h *Handler) renderAdvInfoRoute(ctx context.Context, lang locale.Lang, grou
 		return t, m, true
 
 	case "report_violation":
-		// «گزارش» (settings/commands.json's report trigger, report.go) is
+		// «گزارش» (config/locale/commands.yaml's report trigger, report.go) is
 		// real and working — it relays a reply to every admin — but keeps
 		// no record of its own for a panel to count, so this is guidance
 		// rather than a live figure. «گزارشات» (this grid's OTHER report

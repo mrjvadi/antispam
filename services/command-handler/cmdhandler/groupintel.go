@@ -163,7 +163,7 @@ func formatPeakHour(lang locale.Lang, hours map[int]int64) string {
 	day := bestHour / 24
 	hourOfDay := bestHour % 24
 	// Weekday name comes from enumwords' "weekday" catalog
-	// (settings/enums.json), not a locale.T()-only word list — moved
+	// (config/locale/enums.yaml), not a locale.T()-only word list — moved
 	// there 2026-08-18 at explicit user request, same reasoning as
 	// calendar.go's month names: one catalog for both parsing a typed
 	// weekday and displaying one, not two lists that could drift apart.

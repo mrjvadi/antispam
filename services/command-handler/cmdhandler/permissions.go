@@ -16,7 +16,7 @@ import (
 
 // durationSuffixRE splits a compact "<digits><unit>" duration string (e.g.
 // "5دقیقه", "12h") into its number and trailing unit word — the unit
-// itself is resolved against settings/enums.json's duration_unit catalog
+// itself is resolved against config/locale/enums.yaml's duration_unit catalog
 // (shared/enumwords) rather than a hardcoded fa/en list here, 2026-08-18
 // at explicit user request ("ثانیه و دقیقه و ساعت... هر چیزی که فکر
 // می‌کنی"): this also closes a real gap, since seconds ("s"/"ثانیه") had

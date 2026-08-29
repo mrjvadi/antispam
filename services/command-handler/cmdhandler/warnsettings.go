@@ -19,7 +19,7 @@ import (
 //	تنظیم اخطار سکوت         → what happens at the limit
 //	تنظیم اخطار سکوت ۲ ساعت  → …and for how long
 //
-// The mode words come from settings/enums.json's lock_mode catalog, the
+// The mode words come from config/locale/enums.yaml's lock_mode catalog, the
 // same vocabulary "قفل لینک سکوت" already uses, so an admin learns one set
 // of words rather than one per feature.
 //

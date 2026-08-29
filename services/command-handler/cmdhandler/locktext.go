@@ -18,7 +18,7 @@ import (
 // directly in this file — replaced 2026-08-18 at explicit user request
 // ("بعد که میخوایم زبان اضافه کنیم خیلی به هم ریخته میشه"): a hardcoded
 // map here meant every future language needed a Go source edit. Both now
-// come from settings/enums.json (shared/enumwords) — "lock_scope.all" for
+// come from config/locale/enums.yaml (shared/enumwords) — "lock_scope.all" for
 // the whole-group qualifier, "lock_name.<key>" for each lockToggles entry
 // (deliberately a separate, fixed catalog rather than derived from
 // /panel's button labels — those are free to be multi-word/reformatted
