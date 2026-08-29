@@ -1,9 +1,70 @@
 package enumwords
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 )
+
+// repoRoot walks up from this package's own directory to find go.work —
+// same helper other config/ consumers' tests use (e.g.
+// services/command-handler/cmdhandler/setupprofiles_test.go).
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("could not find repo root (go.work) from " + dir)
+		}
+		dir = parent
+	}
+}
+
+// TestLoadCatalog_PrefersTheRealShippedYAML proves loadCatalog actually
+// reads config/locale/enums.yaml when COMMAND_ENGINE_CONFIG_DIR points at
+// a real config/ directory — package init() alone can't prove this, since
+// `go test` from this package's own directory never has "config" resolve
+// to anything real (see TestLoadCatalog_FallsBackOnMissingDir below for
+// that case, which init() actually exercises).
+func TestLoadCatalog_PrefersTheRealShippedYAML(t *testing.T) {
+	t.Setenv("COMMAND_ENGINE_CONFIG_DIR", filepath.Join(repoRoot(t), "config"))
+	raw := loadCatalog()
+	var catalog map[string]map[string][]string
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatalf("loadCatalog() returned undecodable bytes: %v", err)
+	}
+	if _, ok := catalog["digit.0"]; !ok {
+		t.Error(`loadCatalog() result has no "digit.0" — did not load the real config/locale/enums.yaml`)
+	}
+}
+
+// TestLoadCatalog_FallsBackOnMissingDir is the fail-open contract every
+// other config/ consumer follows (commandengine.Init,
+// setupprofiles.loadSetupProfiles): a missing/unreadable directory must
+// never panic or return an empty catalog — this is also the path
+// init() itself exercises whenever `go test` runs from a directory where
+// a relative "config" doesn't resolve to anything real, which is every
+// normal `go test ./shared/enumwords/...` invocation.
+func TestLoadCatalog_FallsBackOnMissingDir(t *testing.T) {
+	t.Setenv("COMMAND_ENGINE_CONFIG_DIR", t.TempDir())
+	raw := loadCatalog()
+	var catalog map[string]map[string][]string
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatalf("loadCatalog() fallback returned undecodable bytes: %v", err)
+	}
+	if _, ok := catalog["digit.0"]; !ok {
+		t.Error(`loadCatalog() fallback has no "digit.0" — embedded baseline is broken or empty`)
+	}
+}
 
 func TestResolve_KnownWords(t *testing.T) {
 	tests := []struct {

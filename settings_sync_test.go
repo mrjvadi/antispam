@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
+	"reflect"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestEmbeddedFilesMatchSettingsSource guards the rule settled 2026-08-12:
@@ -25,7 +29,6 @@ func TestEmbeddedFilesMatchSettingsSource(t *testing.T) {
 		{"settings/en.json", "shared/locale/lang/en.json"},
 		{"settings/emoji.json", "shared/locale/lang/emoji.json"},
 		{"settings/commands.json", "shared/commands/triggers.json"},
-		{"settings/enums.json", "shared/enumwords/enums.json"},
 	}
 
 	for _, p := range pairs {
@@ -40,5 +43,36 @@ func TestEmbeddedFilesMatchSettingsSource(t *testing.T) {
 		if !bytes.Equal(src, emb) {
 			t.Errorf("%s has drifted from %s — edit %s, then run scripts/sync-embedded-locale.sh", p.embedded, p.source, p.source)
 		}
+	}
+}
+
+// TestEnumsEmbeddedMatchesConfigSource is enums.json's own version of the
+// check above — moved 2026-08-29 from settings/enums.json into
+// config/locale/enums.yaml (explicit user request "قوانین داخل config"),
+// so the mirror comparison is semantic (decode both, deep-equal), not
+// byte-exact: the source is now YAML, the embedded mirror stays JSON (see
+// scripts/sync-embedded-locale.sh's own note on why that format didn't
+// need to change).
+func TestEnumsEmbeddedMatchesConfigSource(t *testing.T) {
+	src, err := os.ReadFile("config/locale/enums.yaml")
+	if err != nil {
+		t.Fatalf("reading config/locale/enums.yaml: %v", err)
+	}
+	var sourceDoc map[string]map[string][]string
+	if err := yaml.Unmarshal(src, &sourceDoc); err != nil {
+		t.Fatalf("parsing config/locale/enums.yaml: %v", err)
+	}
+
+	emb, err := os.ReadFile("shared/enumwords/enums.json")
+	if err != nil {
+		t.Fatalf("reading shared/enumwords/enums.json: %v", err)
+	}
+	var embeddedDoc map[string]map[string][]string
+	if err := json.Unmarshal(emb, &embeddedDoc); err != nil {
+		t.Fatalf("parsing shared/enumwords/enums.json: %v", err)
+	}
+
+	if !reflect.DeepEqual(sourceDoc, embeddedDoc) {
+		t.Error("shared/enumwords/enums.json has drifted from config/locale/enums.yaml — edit the YAML, then run scripts/sync-embedded-locale.sh")
 	}
 }

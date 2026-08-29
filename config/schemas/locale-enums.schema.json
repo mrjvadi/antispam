@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antispamv2.internal/schemas/locale-enums.schema.json",
+  "title": "Enum word catalog",
+  "description": "config/locale/enums.yaml's own schema (2026-08-29, moved from settings/enums.json, 'قوانین داخل config'). Maps an enum ARGUMENT value (captcha type, lock name, warn-limit action, ...) to the words a person types/reads for it per language — never a command trigger itself (that catalog is a separate file/phase). shared/enumwords is the only reader; a key here with no matching consumer, or a consumer expecting a key not present here, is a Go-level concern this schema does not check — see that package's own tests for that gate.",
+  "type": "object",
+  "propertyNames": {
+    "pattern": "^[a-z][a-z0-9_]*\\.[a-z0-9_]+$",
+    "description": "\"<enum>.<value>\" — the enum name (e.g. \"lock_name\", \"captcha_type\") and the specific value within it, dot-separated, matching this codebase's PolicyKey-style naming convention."
+  },
+  "additionalProperties": {
+    "type": "object",
+    "minProperties": 1,
+    "propertyNames": {
+      "pattern": "^[a-z]{2}$",
+      "description": "A language code — \"en\" and \"fa\" today, matching shared/locale's supported set. This package has no separate extra-language mechanism of its own (unlike fa.json/en.json's extra/<code>.json)."
+    },
+    "additionalProperties": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Every accepted word/phrase for this enum value in this language — the first entry is also what DisplayWord renders back to a person, so put the canonical/preferred form first."
+    },
+    "required": ["en"]
+  }
+}

@@ -1,9 +1,11 @@
 // Package enumwords is the two-way bridge between a fixed set of enum
 // values (captcha type, points period, calendar months, ...) and the
 // localized words a person types or reads for them — backed by
-// settings/enums.json (same source-of-truth convention as
-// settings/commands.json — see settings/README.md), so a word list is a
-// pure JSON edit, never a Go source change.
+// config/locale/enums.yaml (2026-08-29: moved from settings/enums.json,
+// explicit user request "قوانین داخل config" — enums.json never had
+// settings/'s live-NATS-reload layer to begin with, see below, so this
+// move is a pure relocation+reformat, not a behavior change), so a word
+// list is a pure YAML edit, never a Go source change.
 //
 // Two directions, one catalog:
 //   - Resolve: a word someone typed (a command argument like captcha
@@ -24,27 +26,33 @@
 //     both, not duplicated into locale.T()'s output-only catalog too).
 //
 // Deliberately simpler than shared/commands' own trigger catalog: no
-// LOCALE_LANG_DIR live-reload layer and no per-group custom-word
-// override — these are small, fixed enums, not something a group admin
-// ever needs to rename per-group the way a command trigger word can be.
-// If that ever becomes a real requirement, it's a natural extension of
-// this package, not a redesign.
+// live-reload layer and no per-group custom-word override — these are
+// small, fixed enums, not something a group admin ever needs to rename
+// per-group the way a command trigger word can be. If that ever becomes a
+// real requirement, it's a natural extension of this package, not a
+// redesign.
 package enumwords
 
 import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+
+	sharedcfg "github.com/mrjvadi/antispamV2/shared/config"
+	"gopkg.in/yaml.v3"
 )
 
-// enums.json is a generated mirror, not a hand-edited source —
-// settings/enums.json (repo root) is where this actually gets edited;
-// //go:embed can't reach outside this package directory, so this file
-// exists purely to satisfy that constraint. Run
-// scripts/sync-embedded-locale.sh after editing settings/, and see
-// settings_sync_test.go (repo root) for the guard that fails if the two
-// ever drift.
+// enums.json is the embedded fail-open fallback — a full mirror of
+// config/locale/enums.yaml as it stood at the last
+// scripts/sync-embedded-locale.sh run, kept purely as a safety net for a
+// process that somehow can't read its own config/ directory (a local dev
+// invocation from the wrong working directory, a corrupted deploy).
+// //go:embed can't reach outside this package directory, so a physical
+// mirror has to live right here. See settings_sync_test.go (repo root)
+// for the guard that fails if the two ever drift.
 //
 //go:embed enums.json
 var embeddedFS embed.FS
@@ -63,23 +71,58 @@ var (
 )
 
 func init() {
-	index, display = buildCatalogs()
+	index, display = buildCatalogs(loadCatalog())
 }
 
-// buildCatalogs loads the embedded catalog once and builds both Resolve's
-// and DisplayWord's lookup shapes from it. Panics on a malformed embedded
-// file — same "this is a build-time invariant, not a runtime error"
-// contract as shared/commands' own freshTriggerBaseline, since the
-// embedded file is compiled into the binary and can never fail to parse
-// in a healthy build.
-func buildCatalogs() (map[string]map[string]string, map[string]map[string]map[string]string) {
+// loadCatalog prefers config/locale/enums.yaml, read once here at process
+// start — the same "read directly off disk, no live watch" contract every
+// other config/ consumer uses (shared/commandengine.Init,
+// setupprofiles.loadSetupProfiles). Falls back to the embedded mirror
+// (enums.json below) on any error — missing directory, bad YAML — never
+// panicking: this file is imported transitively by every service via
+// shared/locale, so a bad config/ mount must degrade to the last known
+// good catalog, not take down the whole fleet's text rendering.
+func loadCatalog() []byte {
+	configRoot := sharedcfg.Env("COMMAND_ENGINE_CONFIG_DIR", "config")
+	path := filepath.Join(configRoot, "locale", "enums.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return embeddedBaseline()
+	}
+	var doc map[string]map[string][]string
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return embeddedBaseline()
+	}
+	converted, err := json.Marshal(doc)
+	if err != nil {
+		return embeddedBaseline()
+	}
+	return converted
+}
+
+// embeddedBaseline panics on a malformed embedded file — same "this is a
+// build-time invariant, not a runtime error" contract as shared/commands'
+// own freshTriggerBaseline, since the embedded file is compiled into the
+// binary and can never fail to parse in a healthy build.
+func embeddedBaseline() []byte {
 	raw, err := embeddedFS.ReadFile("enums.json")
 	if err != nil {
 		panic(fmt.Sprintf("enumwords: embedded enums.json failed to load: %v", err))
 	}
+	return raw
+}
+
+// buildCatalogs builds both Resolve's and DisplayWord's lookup shapes
+// from raw (JSON-encoded, from either loadCatalog's disk read or its
+// embedded fallback). Panics on malformed input — raw has already
+// survived one successful decode+re-encode in loadCatalog, or is the
+// embedded baseline (a build-time invariant), so a failure here would
+// mean this function's own decode target has drifted from loadCatalog's,
+// not a data-quality issue worth degrading gracefully for.
+func buildCatalogs(raw []byte) (map[string]map[string]string, map[string]map[string]map[string]string) {
 	var catalog map[string]map[string][]string
 	if err := json.Unmarshal(raw, &catalog); err != nil {
-		panic(fmt.Sprintf("enumwords: embedded enums.json failed to parse: %v", err))
+		panic(fmt.Sprintf("enumwords: catalog failed to parse: %v", err))
 	}
 
 	idx := make(map[string]map[string]string)

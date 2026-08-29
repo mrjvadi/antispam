@@ -1,4 +1,56 @@
 {
+  "bool_toggle.off": {
+    "en": [
+      "off"
+    ],
+    "fa": [
+      "خاموش",
+      "غیرفعال"
+    ]
+  },
+  "bool_toggle.on": {
+    "en": [
+      "on"
+    ],
+    "fa": [
+      "روشن",
+      "فعال"
+    ]
+  },
+  "captcha_type.button": {
+    "en": [
+      "button"
+    ],
+    "fa": [
+      "دکمه"
+    ]
+  },
+  "captcha_type.digits": {
+    "en": [
+      "digits"
+    ],
+    "fa": [
+      "اعداد"
+    ]
+  },
+  "captcha_type.math": {
+    "en": [
+      "math"
+    ],
+    "fa": [
+      "ریاضی"
+    ]
+  },
+  "captcha_type.multi_choice": {
+    "en": [
+      "multi_choice",
+      "multichoice",
+      "multi choice"
+    ],
+    "fa": [
+      "چندگزینه‌ای"
+    ]
+  },
   "digit.0": {
     "en": [
       "0"
@@ -79,67 +131,101 @@
       "۹"
     ]
   },
-  "weekday.0": {
+  "duration_unit.day": {
     "en": [
-      "Sunday",
-      "sun"
+      "d",
+      "day",
+      "days"
     ],
     "fa": [
-      "یکشنبه"
+      "روز"
     ]
   },
-  "weekday.1": {
+  "duration_unit.hour": {
     "en": [
-      "Monday",
-      "mon"
+      "h",
+      "hour",
+      "hours"
     ],
     "fa": [
-      "دوشنبه"
+      "ساعت"
     ]
   },
-  "weekday.2": {
+  "duration_unit.minute": {
     "en": [
-      "Tuesday",
-      "tue"
+      "m",
+      "min",
+      "minute",
+      "minutes"
     ],
     "fa": [
-      "سه‌شنبه"
+      "دقیقه"
     ]
   },
-  "weekday.3": {
+  "duration_unit.month": {
     "en": [
-      "Wednesday",
-      "wed"
+      "mo",
+      "month",
+      "months"
     ],
     "fa": [
-      "چهارشنبه"
+      "ماه"
     ]
   },
-  "weekday.4": {
+  "duration_unit.second": {
     "en": [
-      "Thursday",
-      "thu"
+      "s",
+      "sec",
+      "second",
+      "seconds"
     ],
     "fa": [
-      "پنجشنبه"
+      "ثانیه"
     ]
   },
-  "weekday.5": {
+  "duration_unit.week": {
     "en": [
-      "Friday",
-      "fri"
+      "w",
+      "week",
+      "weeks"
     ],
     "fa": [
-      "جمعه"
+      "هفته"
     ]
   },
-  "weekday.6": {
+  "duration_unit.year": {
     "en": [
-      "Saturday",
-      "sat"
+      "y",
+      "year",
+      "years"
     ],
     "fa": [
-      "شنبه"
+      "سال"
+    ]
+  },
+  "emergency_join_policy.kick": {
+    "en": [
+      "kick"
+    ],
+    "fa": [
+      "اخراج"
+    ]
+  },
+  "emergency_join_policy.mute": {
+    "en": [
+      "mute"
+    ],
+    "fa": [
+      "سکوت",
+      "خاموش‌کردن"
+    ]
+  },
+  "emergency_join_policy.reject": {
+    "en": [
+      "reject"
+    ],
+    "fa": [
+      "رد"
     ]
   },
   "gregorian_month.1": {
@@ -149,6 +235,33 @@
     ],
     "fa": [
       "ژانویه"
+    ]
+  },
+  "gregorian_month.10": {
+    "en": [
+      "October",
+      "oct"
+    ],
+    "fa": [
+      "اکتبر"
+    ]
+  },
+  "gregorian_month.11": {
+    "en": [
+      "November",
+      "nov"
+    ],
+    "fa": [
+      "نوامبر"
+    ]
+  },
+  "gregorian_month.12": {
+    "en": [
+      "December",
+      "dec"
+    ],
+    "fa": [
+      "دسامبر"
     ]
   },
   "gregorian_month.2": {
@@ -222,39 +335,36 @@
       "سپتامبر"
     ]
   },
-  "gregorian_month.10": {
-    "en": [
-      "October",
-      "oct"
-    ],
-    "fa": [
-      "اکتبر"
-    ]
-  },
-  "gregorian_month.11": {
-    "en": [
-      "November",
-      "nov"
-    ],
-    "fa": [
-      "نوامبر"
-    ]
-  },
-  "gregorian_month.12": {
-    "en": [
-      "December",
-      "dec"
-    ],
-    "fa": [
-      "دسامبر"
-    ]
-  },
   "jalali_month.1": {
     "en": [
       "Farvardin"
     ],
     "fa": [
       "فروردین"
+    ]
+  },
+  "jalali_month.10": {
+    "en": [
+      "Dey"
+    ],
+    "fa": [
+      "دی"
+    ]
+  },
+  "jalali_month.11": {
+    "en": [
+      "Bahman"
+    ],
+    "fa": [
+      "بهمن"
+    ]
+  },
+  "jalali_month.12": {
+    "en": [
+      "Esfand"
+    ],
+    "fa": [
+      "اسفند"
     ]
   },
   "jalali_month.2": {
@@ -321,118 +431,6 @@
       "آذر"
     ]
   },
-  "jalali_month.10": {
-    "en": [
-      "Dey"
-    ],
-    "fa": [
-      "دی"
-    ]
-  },
-  "jalali_month.11": {
-    "en": [
-      "Bahman"
-    ],
-    "fa": [
-      "بهمن"
-    ]
-  },
-  "jalali_month.12": {
-    "en": [
-      "Esfand"
-    ],
-    "fa": [
-      "اسفند"
-    ]
-  },
-  "duration_unit.second": {
-    "en": [
-      "s",
-      "sec",
-      "second",
-      "seconds"
-    ],
-    "fa": [
-      "ثانیه"
-    ]
-  },
-  "duration_unit.minute": {
-    "en": [
-      "m",
-      "min",
-      "minute",
-      "minutes"
-    ],
-    "fa": [
-      "دقیقه"
-    ]
-  },
-  "duration_unit.hour": {
-    "en": [
-      "h",
-      "hour",
-      "hours"
-    ],
-    "fa": [
-      "ساعت"
-    ]
-  },
-  "duration_unit.day": {
-    "en": [
-      "d",
-      "day",
-      "days"
-    ],
-    "fa": [
-      "روز"
-    ]
-  },
-  "duration_unit.week": {
-    "en": [
-      "w",
-      "week",
-      "weeks"
-    ],
-    "fa": [
-      "هفته"
-    ]
-  },
-  "duration_unit.month": {
-    "en": [
-      "mo",
-      "month",
-      "months"
-    ],
-    "fa": [
-      "ماه"
-    ]
-  },
-  "duration_unit.year": {
-    "en": [
-      "y",
-      "year",
-      "years"
-    ],
-    "fa": [
-      "سال"
-    ]
-  },
-  "lock_mode.warn": {
-    "en": [
-      "warn"
-    ],
-    "fa": [
-      "اخطار"
-    ]
-  },
-  "lock_mode.mute": {
-    "en": [
-      "mute"
-    ],
-    "fa": [
-      "سکوت"
-    ]
-  },
   "lock_mode.ban": {
     "en": [
       "ban"
@@ -440,14 +438,6 @@
     "fa": [
       "مسدود",
       "بن"
-    ]
-  },
-  "lock_mode.kick": {
-    "en": [
-      "kick"
-    ],
-    "fa": [
-      "اخراج"
     ]
   },
   "lock_mode.delete": {
@@ -458,14 +448,190 @@
       "حذف"
     ]
   },
-  "lock_scope.all": {
+  "lock_mode.kick": {
     "en": [
-      "group",
-      "all"
+      "kick"
     ],
     "fa": [
-      "گروه",
-      "همه"
+      "اخراج"
+    ]
+  },
+  "lock_mode.mute": {
+    "en": [
+      "mute"
+    ],
+    "fa": [
+      "سکوت"
+    ]
+  },
+  "lock_mode.warn": {
+    "en": [
+      "warn"
+    ],
+    "fa": [
+      "اخطار"
+    ]
+  },
+  "lock_name.animated_sticker": {
+    "en": [
+      "animatedsticker"
+    ],
+    "fa": [
+      "استیکر متحرک"
+    ]
+  },
+  "lock_name.anonymous_admin": {
+    "en": [
+      "anonymousadmin"
+    ],
+    "fa": [
+      "ادمین ناشناس"
+    ]
+  },
+  "lock_name.audio": {
+    "en": [
+      "audio",
+      "music"
+    ],
+    "fa": [
+      "آهنگ"
+    ]
+  },
+  "lock_name.bold": {
+    "en": [
+      "bold"
+    ],
+    "fa": [
+      "متن پررنگ"
+    ]
+  },
+  "lock_name.botadder": {
+    "en": [
+      "botadder",
+      "adding bots"
+    ],
+    "fa": [
+      "اضافه‌کننده‌ربات",
+      "ادکننده‌ربات",
+      "افزودن ربات"
+    ]
+  },
+  "lock_name.botjoin": {
+    "en": [
+      "botjoin",
+      "bot joins"
+    ],
+    "fa": [
+      "ورودربات",
+      "ورود ربات"
+    ]
+  },
+  "lock_name.checklist": {
+    "en": [
+      "checklist",
+      "checklists"
+    ],
+    "fa": [
+      "چکلیست",
+      "چک‌لیست"
+    ]
+  },
+  "lock_name.code": {
+    "en": [
+      "code"
+    ],
+    "fa": [
+      "متن کد"
+    ]
+  },
+  "lock_name.community": {
+    "en": [
+      "community"
+    ],
+    "fa": [
+      "کامیونیتی",
+      "انجمن"
+    ]
+  },
+  "lock_name.contact": {
+    "en": [
+      "contact"
+    ],
+    "fa": [
+      "مخاطب"
+    ]
+  },
+  "lock_name.cyrillic": {
+    "en": [
+      "cyrillic"
+    ],
+    "fa": [
+      "سیریلیک"
+    ]
+  },
+  "lock_name.dice": {
+    "en": [
+      "dice"
+    ],
+    "fa": [
+      "تاس"
+    ]
+  },
+  "lock_name.edited_media": {
+    "en": [
+      "editedmedia"
+    ],
+    "fa": [
+      "ویرایش رسانه"
+    ]
+  },
+  "lock_name.edited_message": {
+    "en": [
+      "editedmessage"
+    ],
+    "fa": [
+      "ویرایش پیام"
+    ]
+  },
+  "lock_name.email": {
+    "en": [
+      "email"
+    ],
+    "fa": [
+      "ایمیل"
+    ]
+  },
+  "lock_name.emoji": {
+    "en": [
+      "emoji"
+    ],
+    "fa": [
+      "ایموجی"
+    ]
+  },
+  "lock_name.english": {
+    "en": [
+      "english"
+    ],
+    "fa": [
+      "انگلیسی"
+    ]
+  },
+  "lock_name.external_reply": {
+    "en": [
+      "externalreply"
+    ],
+    "fa": [
+      "ریپلای خارجی"
+    ]
+  },
+  "lock_name.files": {
+    "en": [
+      "file",
+      "files"
+    ],
+    "fa": [
+      "فایل"
     ]
   },
   "lock_name.fwd": {
@@ -494,14 +660,37 @@
       "فوروارد از کاربر"
     ]
   },
-  "lock_name.inline": {
+  "lock_name.game": {
     "en": [
-      "inline",
-      "inline bots"
+      "game"
     ],
     "fa": [
-      "اینلاین",
-      "ربات اینلاین"
+      "بازی"
+    ]
+  },
+  "lock_name.gif": {
+    "en": [
+      "gif"
+    ],
+    "fa": [
+      "گیف"
+    ]
+  },
+  "lock_name.giveaway": {
+    "en": [
+      "giveaway"
+    ],
+    "fa": [
+      "قرعه‌کشی"
+    ]
+  },
+  "lock_name.guest_bot": {
+    "en": [
+      "guestbot"
+    ],
+    "fa": [
+      "ربات‌های دیگر",
+      "ربات مهمان"
     ]
   },
   "lock_name.hashtag": {
@@ -512,43 +701,114 @@
       "هشتگ"
     ]
   },
-  "lock_name.files": {
+  "lock_name.hyperlink": {
     "en": [
-      "file",
-      "files"
+      "hyperlink"
     ],
     "fa": [
-      "فایل"
+      "هایپرلینک",
+      "هایپر لینک"
     ]
   },
-  "lock_name.tgservice": {
+  "lock_name.inline": {
     "en": [
-      "tgservice",
-      "service"
+      "inline",
+      "inline bots"
     ],
     "fa": [
-      "سرویس"
+      "اینلاین",
+      "ربات اینلاین"
     ]
   },
-  "lock_name.botjoin": {
+  "lock_name.italic": {
     "en": [
-      "botjoin",
-      "bot joins"
+      "italic"
     ],
     "fa": [
-      "ورودربات",
-      "ورود ربات"
+      "متن کج"
     ]
   },
-  "lock_name.botadder": {
+  "lock_name.link": {
     "en": [
-      "botadder",
-      "adding bots"
+      "link"
     ],
     "fa": [
-      "اضافه‌کننده‌ربات",
-      "ادکننده‌ربات",
-      "افزودن ربات"
+      "لینک"
+    ]
+  },
+  "lock_name.location": {
+    "en": [
+      "location"
+    ],
+    "fa": [
+      "مکان"
+    ]
+  },
+  "lock_name.mention": {
+    "en": [
+      "mention"
+    ],
+    "fa": [
+      "منشن"
+    ]
+  },
+  "lock_name.numbers": {
+    "en": [
+      "numbers"
+    ],
+    "fa": [
+      "اعداد و شماره",
+      "اعداد"
+    ]
+  },
+  "lock_name.persian": {
+    "en": [
+      "persian"
+    ],
+    "fa": [
+      "فارسی"
+    ]
+  },
+  "lock_name.phone": {
+    "en": [
+      "phone"
+    ],
+    "fa": [
+      "تلفن",
+      "شماره"
+    ]
+  },
+  "lock_name.photo": {
+    "en": [
+      "photo"
+    ],
+    "fa": [
+      "عکس"
+    ]
+  },
+  "lock_name.plain_text": {
+    "en": [
+      "plaintext"
+    ],
+    "fa": [
+      "متن ساده"
+    ]
+  },
+  "lock_name.poll": {
+    "en": [
+      "poll"
+    ],
+    "fa": [
+      "نظرسنجی"
+    ]
+  },
+  "lock_name.profanity": {
+    "en": [
+      "profanity"
+    ],
+    "fa": [
+      "کلمات رکیک",
+      "فحش"
     ]
   },
   "lock_name.pubcmd": {
@@ -562,36 +822,20 @@
       "دستورات عمومی"
     ]
   },
-  "lock_name.link": {
+  "lock_name.reply": {
     "en": [
-      "link"
+      "reply"
     ],
     "fa": [
-      "لینک"
+      "ریپلای"
     ]
   },
-  "lock_name.photo": {
+  "lock_name.spoiler": {
     "en": [
-      "photo"
+      "spoiler"
     ],
     "fa": [
-      "عکس"
-    ]
-  },
-  "lock_name.video": {
-    "en": [
-      "video"
-    ],
-    "fa": [
-      "فیلم"
-    ]
-  },
-  "lock_name.gif": {
-    "en": [
-      "gif"
-    ],
-    "fa": [
-      "گیف"
+      "اسپویلر"
     ]
   },
   "lock_name.sticker": {
@@ -602,63 +846,29 @@
       "استیکر"
     ]
   },
-  "lock_name.voice": {
+  "lock_name.story": {
     "en": [
-      "voice"
+      "story"
     ],
     "fa": [
-      "ویس"
+      "استوری"
     ]
   },
-  "lock_name.audio": {
+  "lock_name.tabchi": {
     "en": [
-      "audio",
-      "music"
+      "tabchi"
     ],
     "fa": [
-      "آهنگ"
+      "تبچی"
     ]
   },
-  "lock_name.video_note": {
+  "lock_name.tgservice": {
     "en": [
-      "videonote",
-      "video notes"
+      "tgservice",
+      "service"
     ],
     "fa": [
-      "فیلمسلفی",
-      "فیلم سلفی"
-    ]
-  },
-  "lock_name.poll": {
-    "en": [
-      "poll"
-    ],
-    "fa": [
-      "نظرسنجی"
-    ]
-  },
-  "lock_name.contact": {
-    "en": [
-      "contact"
-    ],
-    "fa": [
-      "مخاطب"
-    ]
-  },
-  "lock_name.location": {
-    "en": [
-      "location"
-    ],
-    "fa": [
-      "مکان"
-    ]
-  },
-  "lock_name.dice": {
-    "en": [
-      "dice"
-    ],
-    "fa": [
-      "تاس"
+      "سرویس"
     ]
   },
   "lock_name.venue": {
@@ -671,62 +881,30 @@
       "مکان ثبت‌شده"
     ]
   },
-  "lock_name.game": {
+  "lock_name.video": {
     "en": [
-      "game"
+      "video"
     ],
     "fa": [
-      "بازی"
+      "فیلم"
     ]
   },
-  "lock_name.story": {
+  "lock_name.video_note": {
     "en": [
-      "story"
+      "videonote",
+      "video notes"
     ],
     "fa": [
-      "استوری"
+      "فیلمسلفی",
+      "فیلم سلفی"
     ]
   },
-  "lock_name.giveaway": {
+  "lock_name.voice": {
     "en": [
-      "giveaway"
+      "voice"
     ],
     "fa": [
-      "قرعه‌کشی"
-    ]
-  },
-  "lock_name.checklist": {
-    "en": [
-      "checklist",
-      "checklists"
-    ],
-    "fa": [
-      "چکلیست",
-      "چک‌لیست"
-    ]
-  },
-  "lock_name.cyrillic": {
-    "en": [
-      "cyrillic"
-    ],
-    "fa": [
-      "سیریلیک"
-    ]
-  },
-  "lock_name.english": {
-    "en": [
-      "english"
-    ],
-    "fa": [
-      "انگلیسی"
-    ]
-  },
-  "lock_name.persian": {
-    "en": [
-      "persian"
-    ],
-    "fa": [
-      "فارسی"
+      "ویس"
     ]
   },
   "lock_name.zalgo": {
@@ -737,63 +915,14 @@
       "زالگو"
     ]
   },
-  "lock_name.emoji": {
+  "lock_scope.all": {
     "en": [
-      "emoji"
+      "group",
+      "all"
     ],
     "fa": [
-      "ایموجی"
-    ]
-  },
-  "lock_name.mention": {
-    "en": [
-      "mention"
-    ],
-    "fa": [
-      "منشن"
-    ]
-  },
-  "lock_name.phone": {
-    "en": [
-      "phone"
-    ],
-    "fa": [
-      "تلفن",
-      "شماره"
-    ]
-  },
-  "lock_name.email": {
-    "en": [
-      "email"
-    ],
-    "fa": [
-      "ایمیل"
-    ]
-  },
-  "lock_name.tabchi": {
-    "en": [
-      "tabchi"
-    ],
-    "fa": [
-      "تبچی"
-    ]
-  },
-  "bool_toggle.on": {
-    "en": [
-      "on"
-    ],
-    "fa": [
-      "روشن",
-      "فعال"
-    ]
-  },
-  "bool_toggle.off": {
-    "en": [
-      "off"
-    ],
-    "fa": [
-      "خاموش",
-      "غیرفعال"
+      "گروه",
+      "همه"
     ]
   },
   "points_period.daily": {
@@ -804,14 +933,6 @@
       "روزانه"
     ]
   },
-  "points_period.weekly": {
-    "en": [
-      "weekly"
-    ],
-    "fa": [
-      "هفتگی"
-    ]
-  },
   "points_period.monthly": {
     "en": [
       "monthly"
@@ -820,196 +941,75 @@
       "ماهانه"
     ]
   },
-  "captcha_type.button": {
+  "points_period.weekly": {
     "en": [
-      "button"
+      "weekly"
     ],
     "fa": [
-      "دکمه"
+      "هفتگی"
     ]
   },
-  "captcha_type.digits": {
+  "weekday.0": {
     "en": [
-      "digits"
+      "Sunday",
+      "sun"
     ],
     "fa": [
-      "اعداد"
+      "یکشنبه"
     ]
   },
-  "captcha_type.math": {
+  "weekday.1": {
     "en": [
-      "math"
+      "Monday",
+      "mon"
     ],
     "fa": [
-      "ریاضی"
+      "دوشنبه"
     ]
   },
-  "captcha_type.multi_choice": {
+  "weekday.2": {
     "en": [
-      "multi_choice",
-      "multichoice",
-      "multi choice"
+      "Tuesday",
+      "tue"
     ],
     "fa": [
-      "چندگزینه‌ای"
+      "سه‌شنبه"
     ]
   },
-  "emergency_join_policy.mute": {
+  "weekday.3": {
     "en": [
-      "mute"
+      "Wednesday",
+      "wed"
     ],
     "fa": [
-      "سکوت",
-      "خاموش‌کردن"
+      "چهارشنبه"
     ]
   },
-  "emergency_join_policy.kick": {
+  "weekday.4": {
     "en": [
-      "kick"
+      "Thursday",
+      "thu"
     ],
     "fa": [
-      "اخراج"
+      "پنجشنبه"
     ]
   },
-  "emergency_join_policy.reject": {
+  "weekday.5": {
     "en": [
-      "reject"
+      "Friday",
+      "fri"
     ],
     "fa": [
-      "رد"
+      "جمعه"
     ]
   },
-  "lock_name.community": {
+  "weekday.6": {
     "en": [
-      "community"
+      "Saturday",
+      "sat"
     ],
     "fa": [
-      "کامیونیتی",
-      "انجمن"
-    ]
-  },
-  "lock_name.spoiler": {
-    "en": [
-      "spoiler"
-    ],
-    "fa": [
-      "اسپویلر"
-    ]
-  },
-  "lock_name.animated_sticker": {
-    "en": [
-      "animatedsticker"
-    ],
-    "fa": [
-      "استیکر متحرک"
-    ]
-  },
-  "lock_name.edited_message": {
-    "en": [
-      "editedmessage"
-    ],
-    "fa": [
-      "ویرایش پیام"
-    ]
-  },
-  "lock_name.edited_media": {
-    "en": [
-      "editedmedia"
-    ],
-    "fa": [
-      "ویرایش رسانه"
-    ]
-  },
-  "lock_name.reply": {
-    "en": [
-      "reply"
-    ],
-    "fa": [
-      "ریپلای"
-    ]
-  },
-  "lock_name.external_reply": {
-    "en": [
-      "externalreply"
-    ],
-    "fa": [
-      "ریپلای خارجی"
-    ]
-  },
-  "lock_name.guest_bot": {
-    "en": [
-      "guestbot"
-    ],
-    "fa": [
-      "ربات‌های دیگر",
-      "ربات مهمان"
-    ]
-  },
-  "lock_name.anonymous_admin": {
-    "en": [
-      "anonymousadmin"
-    ],
-    "fa": [
-      "ادمین ناشناس"
-    ]
-  },
-  "lock_name.profanity": {
-    "en": [
-      "profanity"
-    ],
-    "fa": [
-      "کلمات رکیک",
-      "فحش"
-    ]
-  },
-  "lock_name.plain_text": {
-    "en": [
-      "plaintext"
-    ],
-    "fa": [
-      "متن ساده"
-    ]
-  },
-  "lock_name.numbers": {
-    "en": [
-      "numbers"
-    ],
-    "fa": [
-      "اعداد و شماره",
-      "اعداد"
-    ]
-  },
-  "lock_name.code": {
-    "en": [
-      "code"
-    ],
-    "fa": [
-      "متن کد"
-    ]
-  },
-  "lock_name.bold": {
-    "en": [
-      "bold"
-    ],
-    "fa": [
-      "متن پررنگ"
-    ]
-  },
-  "lock_name.italic": {
-    "en": [
-      "italic"
-    ],
-    "fa": [
-      "متن کج"
-    ]
-  },
-  "lock_name.hyperlink": {
-    "en": [
-      "hyperlink"
-    ],
-    "fa": [
-      "هایپرلینک",
-      "هایپر لینک"
+      "شنبه"
     ]
   }
 }
