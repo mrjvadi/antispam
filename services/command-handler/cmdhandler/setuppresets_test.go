@@ -1,11 +1,43 @@
 package cmdhandler
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
+
+// TestMain loads the real config/profiles/setup/*.yaml catalog once
+// before any test in this package runs — the same thing handler.go's New
+// always does in production before a single /setup command can execute.
+// Without this, applySetupPreset("programming"/"ai"/"education"/"gaming")
+// would only ever see setupDefaultProfiles' built-in "chat" fail-open
+// fallback (2026-08-29: profiles moved from a compile-time Go literal to
+// a YAML catalog loaded from disk, so a plain `var setupProfiles =
+// defaultSetupProfiles` at package init no longer carries every category
+// the way the old literal did). Tests that specifically exercise the
+// fail-open fallback (setupprofiles_test.go) already set up and tear
+// down their own fixture state explicitly, so they're unaffected by
+// whatever TestMain establishes here.
+func TestMain(m *testing.M) {
+	dir, err := os.Getwd()
+	if err == nil {
+		for {
+			if _, statErr := os.Stat(filepath.Join(dir, "go.work")); statErr == nil {
+				_ = loadSetupProfiles(filepath.Join(dir, "config"))
+				break
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	os.Exit(m.Run())
+}
 
 // TestApplySetupPreset_PlainCategoryMatchesChat pins that "" (plain
 // "/setup"/"نصب", no category) applies EXACTLY the same profile as the

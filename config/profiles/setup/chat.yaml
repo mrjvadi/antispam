@@ -1,0 +1,174 @@
+# config/profiles/setup/chat.yaml — one /setup ("نصب") and /reinstall
+# ("نصب مجدد") group-type profile per file (2026-08-29). See
+# services/command-handler/cmdhandler/setupprofiles.go's own doc comment
+# for how this is loaded; config/schemas/profile.schema.json for the
+# shape. Every other file under this directory (programming.yaml,
+# ai.yaml, education.yaml, gaming.yaml) follows this exact same layout —
+# see this file for the field-by-field rationale, they don't repeat it.
+#
+# "settings" is a COMPLETE groupsettings.Settings snapshot (2026-08-29,
+# explicit user request: "هر کدوم هم باید همه ای تنظیماتی که برای گروه
+# میشه رو داخل این بیاره" — every profile must carry every setting a
+# group can have, not just the 3 lock fields this file started with).
+# Keys are that struct's own `json:"..."` tags (shared/groupsettings/
+# types.go is the authoritative field list/order this mirrors); an
+# unrecognized key is silently dropped by Go's JSON decoder, not caught
+# here — see the schema's own note on this.
+#
+# Two fields are DELIBERATELY ABSENT from every settings block below:
+#   - app_version: system-managed (always the current schema version at
+#     write time), never profile data — applySetupPreset overwrites it
+#     unconditionally right after loading this file.
+#   - policies: derived automatically from whichever block_* field below
+#     is true, via the same /panel lock-toggle tables — a profile only
+#     ever states a lock once, never a bool AND a matching PolicySpec.
+#
+# This is /setup's "chat" profile — also the DEFAULT (default: true)
+# every bare /setup (no category given) and every unrecognized category
+# resolves to, since a general-purpose chat's needs are the safest
+# baseline. Locks down forwards/links/files: none of those are core to
+# how a plain chat group is actually used, unlike programming/education.
+id: chat
+default: true
+label_key: cmd.setup_preset_chat
+locks_block_key: cmd.setup_locks_block
+
+settings:
+  # ── Core anti-spam / flood / warn ─────────────────────────────────
+  anti_spam_enabled: true
+  nsfw_scan_enabled: true
+  cross_group_enabled: true
+  flood_max_msgs: null            # null = system default
+  flood_window_secs: null         # null = system default
+  warn_limit: 3
+  warn_limit_action: mute
+  warn_limit_duration: 3600
+
+  # ── Forward / link / hashtag / bot / cleanup ──────────────────────
+  block_forwarded: true           # قفل فوروارد «همه» — the one lock that varies by category
+  block_forwarded_channel: false  # independent sub-lock, off by default even when "همه" is on
+  block_forwarded_user: false     # independent sub-lock, off by default even when "همه" is on
+  max_links_allowed: 0            # قفل لینک — 0 = locked, the other lock that varies by category
+  max_hashtags_allowed: null      # null = unlimited
+  block_inline_bots: false
+  auto_delete_secs: 0             # 0 = keep forever (2026-08-29 default, see DefaultAutoDeleteSecs)
+  bot_message_dedup_secs: 60
+  command_cleanup_secs: 180
+
+  # ── The five original /setup "install-time" locks ─────────────────
+  block_files: true               # قفل فایل — the third lock that varies by category
+  block_telegram_service: true
+  block_unknown_bots: true
+  block_bot_adder: true
+  block_public_commands: true
+  welcome_enabled: true
+
+  # ── Tabchi / global pattern sharing (opt-in, off for every profile) ─
+  block_tabchi: false
+  share_global_patterns: false
+  tabchi_honeypot: false
+
+  # ── Language / dry-run ─────────────────────────────────────────────
+  language: fa
+  dry_run_enabled: false
+  ban_revoke_messages: null        # null = legacy default (revoke = true)
+  rule_policy: null                # no dedicated Rule Engine policy yet — no consumer built
+  topic_overrides: {}              # per-forum-topic overrides start empty, built up later by admins
+
+  # ── Structural media locks (own panel sub-page) ────────────────────
+  block_photo: false
+  block_video: false
+  block_gif: false
+  block_sticker: false
+  block_voice: false
+  block_audio: false
+  block_video_note: false
+  block_poll: false
+  block_contact: false
+  block_location: false
+  block_dice: false
+  block_venue: false
+  block_game: false
+  block_story: false
+  block_giveaway: false
+  block_checklist: false
+
+  # ── Service-message locks ──────────────────────────────────────────
+  block_pin: false
+  block_join_via_link: false
+  block_member_added: false
+  block_video_chat: false
+  block_community: false
+  block_spoiler: false
+  block_animated_sticker: false
+  block_edited_message: false
+  block_edited_media: false
+  block_reply: false
+  block_external_reply: false
+  block_guest_bot: false
+  block_anonymous_admin: false
+
+  # ── Text-content locks ─────────────────────────────────────────────
+  block_plain_text: false
+  block_numbers: false
+  block_code: false
+  block_bold: false
+  block_italic: false
+  block_hyperlink: false
+  block_phone: false
+  block_email: false
+  block_cyrillic: false
+  block_english_text: false
+  block_persian_text: false
+  block_zalgo: false
+  block_emoji: false
+  block_mention: false
+  block_duplicate_msg: false
+  block_profanity: null           # null = historical default (filter active)
+  max_text_length: null           # null = system default
+
+  # ── Join gate (captcha / forced join / forced add) ─────────────────
+  captcha_enabled: false
+  captcha_kick_secs: null
+  captcha_type: ""
+  captcha_max_attempts: null
+  skip_verified_users: false
+  forced_join_channel: ""
+  forced_add_enabled: false
+  forced_add_count: 0
+
+  # ── Emergency / night mode / points (all admin-configured later) ───
+  emergency_join_policy: ""
+  emergency_default_duration_secs: null
+  night_mode_enabled: false
+  night_mode_start_hour: 0
+  night_mode_end_hour: 0
+  night_mode_timezone: ""
+  points_enabled: false
+  points_per_message: 0
+  points_cooldown_secs: 0
+  points_per_level: 0
+
+  # ── Content the group builds up itself — always starts empty ───────
+  log_channel_id: 0
+  filters: {}
+  media_filters: {}
+  exemptions: {}
+  titles: {}
+  vips: {}
+  rules_template: {}
+  welcome_template: {}
+  goodbye_enabled: false
+  goodbye_template: {}
+  disabled_commands: []
+  delete_disabled_invocations: false
+  allowed_usernames: []
+  allowed_forward_sources: []
+  allowed_domains: []
+  temp_media_secs: null
+
+  # ── Live-synced / versioned subsystems — never set by a profile ────
+  chat_status: null                       # synced live by events-manager
+  message_lifetime_schema_version: 0
+  message_lifetime_default: null
+  message_lifetime_surfaces: {}

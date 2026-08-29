@@ -1,0 +1,142 @@
+# config/profiles/setup/programming.yaml — see chat.yaml in this same
+# directory for the full field-by-field rationale (identical layout,
+# app_version/policies deliberately absent, etc.) — not repeated here.
+#
+# Links and files are core to how a coding/AI-discussion group actually
+# works (repo/package/doc/paper/model links, code snippets, dataset
+# samples, screenshots) — locking those down the way "chat" does would
+# break the group's whole purpose. Forwards/service noise/bot spam still
+# blocked, since none of that is specific to this content. Deliberately
+# identical to ai.yaml rather than inventing an artificial difference
+# between two group types with the same real access needs.
+id: programming
+label_key: cmd.setup_preset_programming
+locks_block_key: cmd.setup_locks_block_dev
+
+settings:
+  anti_spam_enabled: true
+  nsfw_scan_enabled: true
+  cross_group_enabled: true
+  flood_max_msgs: null
+  flood_window_secs: null
+  warn_limit: 3
+  warn_limit_action: mute
+  warn_limit_duration: 3600
+
+  block_forwarded: true
+  block_forwarded_channel: false
+  block_forwarded_user: false
+  max_links_allowed: null         # unlimited — repo/package/doc links are the point of this group
+  max_hashtags_allowed: null
+  block_inline_bots: false
+  auto_delete_secs: 0
+  bot_message_dedup_secs: 60
+  command_cleanup_secs: 180
+
+  block_files: false              # open — code/dataset/doc attachments are the point of this group
+  block_telegram_service: true
+  block_unknown_bots: true
+  block_bot_adder: true
+  block_public_commands: true
+  welcome_enabled: true
+
+  block_tabchi: false
+  share_global_patterns: false
+  tabchi_honeypot: false
+
+  language: fa
+  dry_run_enabled: false
+  ban_revoke_messages: null
+  rule_policy: null
+  topic_overrides: {}
+
+  block_photo: false
+  block_video: false
+  block_gif: false
+  block_sticker: false
+  block_voice: false
+  block_audio: false
+  block_video_note: false
+  block_poll: false
+  block_contact: false
+  block_location: false
+  block_dice: false
+  block_venue: false
+  block_game: false
+  block_story: false
+  block_giveaway: false
+  block_checklist: false
+
+  block_pin: false
+  block_join_via_link: false
+  block_member_added: false
+  block_video_chat: false
+  block_community: false
+  block_spoiler: false
+  block_animated_sticker: false
+  block_edited_message: false
+  block_edited_media: false
+  block_reply: false
+  block_external_reply: false
+  block_guest_bot: false
+  block_anonymous_admin: false
+
+  block_plain_text: false
+  block_numbers: false
+  block_code: false
+  block_bold: false
+  block_italic: false
+  block_hyperlink: false
+  block_phone: false
+  block_email: false
+  block_cyrillic: false
+  block_english_text: false
+  block_persian_text: false
+  block_zalgo: false
+  block_emoji: false
+  block_mention: false
+  block_duplicate_msg: false
+  block_profanity: null
+  max_text_length: null
+
+  captcha_enabled: false
+  captcha_kick_secs: null
+  captcha_type: ""
+  captcha_max_attempts: null
+  skip_verified_users: false
+  forced_join_channel: ""
+  forced_add_enabled: false
+  forced_add_count: 0
+
+  emergency_join_policy: ""
+  emergency_default_duration_secs: null
+  night_mode_enabled: false
+  night_mode_start_hour: 0
+  night_mode_end_hour: 0
+  night_mode_timezone: ""
+  points_enabled: false
+  points_per_message: 0
+  points_cooldown_secs: 0
+  points_per_level: 0
+
+  log_channel_id: 0
+  filters: {}
+  media_filters: {}
+  exemptions: {}
+  titles: {}
+  vips: {}
+  rules_template: {}
+  welcome_template: {}
+  goodbye_enabled: false
+  goodbye_template: {}
+  disabled_commands: []
+  delete_disabled_invocations: false
+  allowed_usernames: []
+  allowed_forward_sources: []
+  allowed_domains: []
+  temp_media_secs: null
+
+  chat_status: null
+  message_lifetime_schema_version: 0
+  message_lifetime_default: null
+  message_lifetime_surfaces: {}

@@ -152,23 +152,25 @@ var reinstallPresetCommands = map[commands.ID]string{
 
 // setupProfile, setupProfiles, and setupProfileFor now live in
 // setupprofiles.go (2026-08-29: moved out of this file into
-// config/profiles/setup.yaml — "بیرون از کد باشه داخل ی yaml").
+// config/profiles/setup/*.yaml — "بیرون از کد باشه داخل ی yaml", then
+// "فایل بندی کن" — one file per profile, each a complete
+// groupsettings.Settings snapshot, not just 3 hand-picked fields).
 
-// applySetupPreset applies category's starting lock/settings profile on
-// top of groupsettings.DefaultSettings() — a genuinely different starting
-// point per real group type, not the same defaults with a different
-// label. This is a STARTING POINT only: every value here is a normal
-// /panel toggle an admin can change afterward exactly like any other
-// setting, nothing about a preset is a locked-in mode.
+// applySetupPreset replaces s wholesale with category's complete starting
+// Settings document (setupProfileFor(category).settings) — a genuinely
+// different starting point per real group type, not the same defaults
+// with a different label. This is a STARTING POINT only: every value
+// here is a normal /panel toggle an admin can change afterward exactly
+// like any other setting, nothing about a preset is a locked-in mode.
 func applySetupPreset(category string, s *groupsettings.Settings) {
-	zero := 0
-	s.BlockTelegramService = true
-	s.BlockUnknownBots = true
-	s.BlockBotAdder = true
-	s.BlockPublicCommands = true
-	s.WelcomeEnabled = true
+	p := setupProfileFor(category)
+	*s = p.settings
 
-	// Every lock this function turns on is also written through
+	// AppVersion is system-managed, never profile data — always the
+	// current schema version for a document written right now.
+	s.AppVersion = groupsettings.CurrentAppVersion
+
+	// Every lock the profile turned on is also written through
 	// groupsettings.Settings.Policies — the same PolicySpec mechanism
 	// lockmode.go's own handleLockModeCommand writes ("قفل X سکوت/اخطار/
 	// مسدود") — rather than leaving it to BuildActionsFromViolations'
@@ -177,10 +179,10 @@ func applySetupPreset(category string, s *groupsettings.Settings) {
 	// default, not a real configured policy an admin's later "قفل X
 	// سکوت" can find and upgrade). Found 2026-08-28: the very first
 	// version of this preset function only touched the boolean Block*
-	// gate, the same "capability built, real config path skipped" pattern
-	// this project has hit and fixed repeatedly elsewhere this session —
-	// setLockPolicy below is the fix, applied to every lock every preset
-	// enables, including the plain/"chat" default.
+	// gate for 3 hand-picked locks — derived here for EVERY /panel lock
+	// toggle instead (2026-08-29), by reusing the exact Get funcs /panel
+	// itself reads, so a profile only ever states a Block* value once and
+	// never needs a second, separately-maintained PolicySpec entry.
 	if s.Policies == nil {
 		s.Policies = map[models.PolicyKey]models.PolicySpec{}
 	}
@@ -195,18 +197,11 @@ func applySetupPreset(category string, s *groupsettings.Settings) {
 		}
 		s.Policies[key] = models.PolicySpec{Enabled: true, Action: models.PolicyActionDeleteOnly, Delete: true}
 	}
-
-	p := setupProfileFor(category)
-	s.BlockForwarded = p.forwardLocked
-	setLockPolicy("fwd", p.forwardLocked)
-	if p.linksLocked {
-		s.MaxLinksAllowed = &zero
-	} else {
-		s.MaxLinksAllowed = nil // unlimited
+	for _, table := range [][]panelToggle{lockToggles, forwardLockToggles, mediaLockToggles, textLockToggles, serviceLockToggles} {
+		for _, t := range table {
+			setLockPolicy(t.Key, t.Get(*s))
+		}
 	}
-	setLockPolicy("link", p.linksLocked)
-	s.BlockFiles = p.filesLocked
-	setLockPolicy("files", p.filesLocked)
 }
 
 // setupLocksBlockKey names the locale key listing which locks category's

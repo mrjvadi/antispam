@@ -2,41 +2,34 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://antispamv2.internal/schemas/profile.schema.json",
   "title": "Setup profile definition",
-  "description": "config/profiles/setup.yaml's own catalog schema (2026-08-29, explicit user request: 'بیرون از کد باشه داخل ی yaml', following config/locks/*.yaml + config/schemas/lock.schema.json's own established pattern rather than a new one). One entry per /setup (\"نصب\") and /reinstall (\"نصب مجدد\") group-type profile — services/command-handler/cmdhandler/setupprofiles.go is the only current reader/loader of the YAML itself. DATA ONLY in this phase, same as lock.schema.json's own scope note: this schema documents and pins the shape a reviewer (or a future validation pass) checks against; setupprofiles.go's own loadSetupProfiles does lightweight structural checks (a non-empty list, a \"chat\" entry present) rather than full JSON-Schema validation.",
-  "type": "array",
-  "minItems": 1,
-  "items": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": ["id", "forward_locked", "links_locked", "files_locked", "label_key", "locks_block_key"],
-    "properties": {
-      "id": {
-        "type": "string",
-        "pattern": "^[a-z][a-z0-9_]*$",
-        "description": "The category string setupPresetCommands/reinstallPresetCommands (settingscommand.go) map a /setup or /reinstall command id onto, and the key setupProfileFor looks up. \"chat\" is required (see the top-level description) — it is also the fallback \"\" (bare /setup with no category) resolves to."
-      },
-      "forward_locked": {
-        "type": "boolean",
-        "description": "Starting value for groupsettings.Settings.BlockForwarded and the \"forward.any\" PolicySpec — whether this profile locks forwarded messages."
-      },
-      "links_locked": {
-        "type": "boolean",
-        "description": "Starting value for groupsettings.Settings.MaxLinksAllowed (true -> pointer to 0, false -> nil/unlimited) and the \"content.link\" PolicySpec."
-      },
-      "files_locked": {
-        "type": "boolean",
-        "description": "Starting value for groupsettings.Settings.BlockFiles and the \"media.file\" PolicySpec."
-      },
-      "label_key": {
-        "type": "string",
-        "pattern": "^cmd\\.setup_preset_[a-z0-9_]+$",
-        "description": "The settings/fa.json + settings/en.json locale key naming this profile in the setup-complete confirmation (e.g. '«گروه چت عمومی» اعمال شد!'). Must already exist in both locale files — this schema does not itself guarantee that; see settingscommand.go's own setupPresetLabelKeyFor."
-      },
-      "locks_block_key": {
-        "type": "string",
-        "pattern": "^cmd\\.setup_locks_block[a-z0-9_]*$",
-        "description": "The settings/fa.json + settings/en.json locale key listing which locks this profile actually turned on — several profiles intentionally share one key (e.g. \"programming\"/\"ai\" both point at cmd.setup_locks_block_dev) when their lock sets are identical, rather than each needing its own near-duplicate text."
-      }
+  "description": "One config/profiles/setup/<id>.yaml file (2026-08-29, explicit user request: 'بیرون از یک کد باشه داخل ی yaml' followed by 'فایل بندی کن' — one file per profile, not a single list file — and 'هر کدوم هم باید همه ای تنظیماتی که برای گروه میشه رو داخل این بیاره' — each profile carries a COMPLETE groupsettings.Settings snapshot). One object per file: this is /setup ('نصب') and /reinstall ('نصب مجدد')'s group-type profile catalog — services/command-handler/cmdhandler/setupprofiles.go is the only current reader/loader. DATA ONLY, same scope note as lock.schema.json: this schema documents and pins the top-level shape a reviewer checks against; the nested `settings` object is intentionally loosely typed here (it mirrors groupsettings.Settings' own ~90 JSON-tagged fields, which this schema does not duplicate/re-model — that struct is the authoritative shape, checked at decode time in Go, not here) rather than risking schema/struct drift.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "label_key", "locks_block_key", "settings"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "The category string setupPresetCommands/reinstallPresetCommands (settingscommand.go) map a /setup or /reinstall command id onto, and the key setupProfileFor looks up. Must match this file's own basename (e.g. chat.yaml -> id: chat) by convention, though nothing enforces that mechanically."
+    },
+    "default": {
+      "type": "boolean",
+      "description": "Marks this as the profile setupProfileFor falls back to for \"\" (bare /setup, no category) and any unrecognized category. Exactly one profile across the whole config/profiles/setup/ directory must set this to true — loadSetupProfiles rejects the catalog (fails open to the built-in \"chat\" default) if zero or more than one file sets it. Omit (defaults to false) on every non-default profile."
+    },
+    "label_key": {
+      "type": "string",
+      "pattern": "^cmd\\.setup_preset_[a-z0-9_]+$",
+      "description": "The settings/fa.json + settings/en.json locale key naming this profile in the setup-complete confirmation (e.g. '«گروه چت عمومی» اعمال شد!'). Must already exist in both locale files — this schema does not itself guarantee that; see settingscommand.go's own setupPresetLabelKeyFor."
+    },
+    "locks_block_key": {
+      "type": "string",
+      "pattern": "^cmd\\.setup_locks_block[a-z0-9_]*$",
+      "description": "The settings/fa.json + settings/en.json locale key listing which locks this profile actually turned on — several profiles intentionally share one key (e.g. \"programming\"/\"ai\" both point at cmd.setup_locks_block_dev) when their lock sets are identical, rather than each needing its own near-duplicate text."
+    },
+    "settings": {
+      "type": "object",
+      "description": "A complete groupsettings.Settings document, keyed by that struct's own json tags (block_forwarded, max_links_allowed, welcome_enabled, ...). applySetupPreset (settingscommand.go) assigns this wholesale onto the group's settings document, then overwrites two fields itself: app_version (always the current schema version, never profile data) and policies (derived automatically from whichever block_* field this object set to true, via the same /panel lock-toggle tables — so this object should never itself set a \"policies\" key). Loosely typed here (additionalProperties allowed, no per-field type pinned) since groupsettings.Settings is the authoritative shape; loadSetupProfiles bounces this object through encoding/json onto that real Go struct, so a key that doesn't match one of its json tags is silently ignored by Go's decoder rather than caught by this schema — reviewers should cross-check new keys against shared/groupsettings/types.go directly.",
+      "additionalProperties": true
     }
   }
 }

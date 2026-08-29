@@ -100,13 +100,14 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Sto
 	}
 
 	// /setup's group-type profiles (2026-08-29, "بیرون از کد باشه داخل ی
-	// yaml"): config/profiles/setup.yaml, under the exact same config/
-	// root as commandengine.Init right above — see setupprofiles.go's own
-	// doc comment. Fail-open, same discipline: a missing/broken file just
-	// means every /setup command keeps running on the one safe "chat"
-	// profile (defaultSetupProfiles), never fatal to startup.
-	if err := loadSetupProfiles(sharedcfg.Env("COMMAND_ENGINE_CONFIG_DIR", "config"), log); err != nil {
-		log.Warn("setup profiles: could not load config/profiles/setup.yaml — falling back to the built-in \"chat\" profile only", logger.Error(err))
+	// yaml", then "فایل بندی کن"): config/profiles/setup/*.yaml, one file
+	// per profile, under the exact same config/ root as commandengine.Init
+	// right above — see setupprofiles.go's own doc comment. Fail-open,
+	// same discipline: a missing/broken catalog just means every /setup
+	// command keeps running on the one safe "chat" profile
+	// (defaultSetupProfiles), never fatal to startup.
+	if err := loadSetupProfiles(sharedcfg.Env("COMMAND_ENGINE_CONFIG_DIR", "config")); err != nil {
+		log.Warn("setup profiles: could not load config/profiles/setup — falling back to the built-in \"chat\" profile only", logger.Error(err))
 	}
 
 	return &Handler{
