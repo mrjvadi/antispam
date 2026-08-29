@@ -94,7 +94,7 @@ func advNoticeCell(labelKey, key string) advGridCell {
 //	قفل خودکار | پیام رگباری
 //	اختیارات گروه
 //	پاکسازی گروه | قفل امکانات
-//	گزارشات | خداحافظی
+//	خداحافظی
 //	قفل طول متن (کارکتر)
 //	گزارش تخلف | پیام تکراری
 //
@@ -102,6 +102,12 @@ func advNoticeCell(labelKey, key string) advGridCell {
 // list never named (ضد اسپم/تصاویر نامناسب/معافیت کاربران تأییدشده) — kept
 // so the restructuring does not withdraw a live capability that simply
 // has no slot in the user's literal list.
+//
+// «گزارشات» (صف بازبینی, panelRouteReviewQueue) used to have its own row
+// here but moved to «هوش مصنوعی» (paneai.go's renderAIHome) per the
+// user's 2026-08-29 follow-up — همون‌جوری که پیشنهادهای هوشمند already
+// lived there, صف بازبینی is the same kind of admin-facing ML/heuristic
+// review surface and belongs alongside it, not here.
 var advGridRows = [][]advGridCell{
 	{advRouteCell("cmd.panel_adv_temp_media", panelRouteLifetime)},
 	{advToggleCell("captcha")},
@@ -111,7 +117,7 @@ var advGridRows = [][]advGridCell{
 	{advInfoCell("cmd.panel_adv_night_mode", "night_mode"), advInfoCell("cmd.panel_adv_status_flood", "flood")},
 	{advInfoCell("cmd.panel_adv_group_permissions", "group_permissions")},
 	{advInfoCell("cmd.panel_adv_group_cleanup", "group_cleanup"), advNoticeCell("cmd.panel_adv_feature_lock", "feature_lock")},
-	{advRouteCell("cmd.panel_adv_reports", panelRouteReviewQueue), advToggleCell("goodbye")},
+	{advToggleCell("goodbye")},
 	{advInfoCell("cmd.panel_adv_text_length", "text_length")},
 	{advInfoCell("cmd.panel_adv_report_violation", "report_violation"), advToggleCell("dup_msg")},
 	{advToggleCell("anti_spam"), advToggleCell("nsfw")},

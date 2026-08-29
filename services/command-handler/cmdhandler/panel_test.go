@@ -35,10 +35,13 @@ func TestRenderHomeHasStableRoutes(t *testing.T) {
 			routes = append(routes, button.CallbackData)
 		}
 	}
+	// صف بازبینی/پیشنهادها/طول عمر پیام‌ها moved off the home menu
+	// 2026-08-29 into هوش مصنوعی and تنظیمات پیشرفته respectively (see
+	// panelredesign_test.go's TestRenderAIHomeShowsRealCapabilitiesOnly and
+	// paneladvanced.go's advGridRows) — no longer expected here.
 	want := map[string]bool{
 		panelRouteLocks: true, panelRouteAdv: true, panelRouteLists: true,
-		panelRouteHelp: true, panelRouteReviewQueue: true,
-		panelRouteRecommendations: true, panelRouteLifetime: true, panelRouteClose: true,
+		panelRouteHelp: true, panelRouteAI: true, panelRouteClose: true,
 	}
 	for _, route := range routes {
 		delete(want, route)

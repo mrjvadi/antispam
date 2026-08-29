@@ -46,6 +46,20 @@ func TestRenderHomeSpecLayout(t *testing.T) {
 	}
 }
 
+// TestRenderHomeNoLongerHasReviewRecommendationsOrLifetime pins the
+// 2026-08-29 follow-up move: صف بازبینی/پیشنهادها now live only on هوش
+// مصنوعی (paneai.go), طول عمر پیام‌ها only on تنظیمات پیشرفته
+// (paneladvanced.go's advGridRows) — none of the three should still
+// appear as their own row on the home menu.
+func TestRenderHomeNoLongerHasReviewRecommendationsOrLifetime(t *testing.T) {
+	_, markup := renderHome(locale.Fa, 5, 5, false, nil)
+	for _, route := range []string{panelRouteReviewQueue, panelRouteRecommendations, panelRouteLifetime} {
+		if strings.Contains(markup, route) {
+			t.Errorf("home menu should no longer contain route %q", route)
+		}
+	}
+}
+
 // TestRenderHomeAIRouteHiddenWhenFeatureOff — the same "not rendered at
 // all when switched off" contract every other gated home row already has
 // (صف بازبینی/پیشنهادها).
@@ -249,6 +263,9 @@ func TestRenderAIHomeShowsRealCapabilitiesOnly(t *testing.T) {
 	}
 	if !strings.Contains(markup, panelRouteRecommendations) {
 		t.Error("AI screen should link to the real پیشنهادها (recommendations) screen")
+	}
+	if !strings.Contains(markup, panelRouteReviewQueue) {
+		t.Error("AI screen should link to صف بازبینی (review queue), moved here 2026-08-29")
 	}
 	// No fabricated toggle: pressing this screen must never mutate NSFW
 	// directly (see paneai.go's own doc comment on why it isn't duplicated

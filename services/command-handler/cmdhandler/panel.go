@@ -713,12 +713,16 @@ func renderHome(lang locale.Lang, pendingReviewCount, recommendationCount int64,
 		allow = func(string) bool { return true }
 	}
 	// Row order/pairing matches the 2026-08-29 spec exactly: قفل‌ها|لیست‌ها,
-	// راهنما|تنظیمات پیشرفته, هوش مصنوعی alone — everything below (صف
-	// بازبینی/پیشنهادها/طول عمر پیام‌ها/پایلوت تنظیمات) is real, existing,
-	// feature-gated functionality that predates this restructuring and has
-	// no place named for it in the spec; it stays, appended after هوش
-	// مصنوعی and before بستن, exactly where it already lived, so the
-	// redesign reorders the menu without withdrawing any live capability.
+	// راهنما|تنظیمات پیشرفته, هوش مصنوعی alone. صف بازبینی/پیشنهادهای
+	// هوشمند/طول عمر پیام‌ها used to be appended here too, but per the
+	// user's own follow-up ("صف بازبینی و پیشنهادهای هوشمند هم باید بره تو
+	// هوش مصنوعی، طول عمر هم داخل تنظیمات پیشرفته باید باشه") they moved
+	// OUT of the home menu entirely: صف بازبینی and پیشنهادها now live only
+	// on renderAIHome (paneai.go), طول عمر only on renderAdvancedHome's
+	// grid (paneladvanced.go's advGridRows). pendingReviewCount and
+	// recommendationCount are kept as renderHome parameters (unused here
+	// now) rather than ripped out of both call sites, since renderAIHome
+	// computes its own copies of the same two counts independently.
 	rows := [][]inlineButton{
 		{
 			{Text: locale.TPlain(lang, "cmd.panel_menu_locks"), CallbackData: panelRouteLocks},
@@ -732,17 +736,6 @@ func renderHome(lang locale.Lang, pendingReviewCount, recommendationCount int64,
 	if allow(panelRouteAI) {
 		rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_menu_ai"), CallbackData: panelRouteAI}})
 	}
-	// A switched-off feature's menu entry is not rendered at all, rather
-	// than rendered and failing when pressed — the user's own requirement
-	// ("داخل منو هم نیست"), and the same treatment the settings-UI pilot
-	// below already had.
-	if allow(panelRouteReviewQueue) {
-		rows = append(rows, []inlineButton{{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.panel_menu_review_queue"), pendingReviewCount), CallbackData: panelRouteReviewQueue}})
-	}
-	if allow(panelRouteRecommendations) {
-		rows = append(rows, []inlineButton{{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.panel_menu_recommendations"), recommendationCount), CallbackData: panelRouteRecommendations}})
-	}
-	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_menu_lifetime"), CallbackData: panelRouteLifetime}})
 	// Plan 020 Phase A pilot (settingsuipanel.go) — SETTINGSUI_PILOT_ENABLED
 	// gated: not rendered at all when off, not just non-functional if
 	// pressed.

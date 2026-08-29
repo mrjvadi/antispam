@@ -19,6 +19,13 @@ import (
 //     — already a real, live, per-group screen: pending rule-dismissal and
 //     ad-domain findings an admin approves/rejects). Real, group-scoped,
 //     genuinely ML/heuristic-driven. Reused directly below.
+//   - the moderation review queue (panelRouteReviewQueue,
+//     CountPendingReviewQueue) — flagged-but-not-yet-actioned moderation
+//     events an admin approves/dismisses, the same kind of admin-facing
+//     review surface as recommendations. Moved here from the home menu
+//     and from تنظیمات پیشرفته (2026-08-29 follow-up: "صف بازبینی و
+//     پیشنهادهای هوشمند هم باید بره تو هوش مصنوعی") — both live next to
+//     each other below.
 //   - NSFWEnabled (advToggles' "nsfw" toggle) — real image-classification
 //     gate (nsfw-scanner service). Its live status is shown here, but the
 //     toggle itself is NOT duplicated onto this screen: findToggle's
@@ -43,9 +50,10 @@ import (
 // navigation to the two real screens that actually let an admin act on
 // either.
 func (h *Handler) renderAIHome(ctx context.Context, lang locale.Lang, groupID int64, settings groupsettings.Settings) (text, markup string) {
-	var recommendations int64
+	var recommendations, pendingReview int64
 	if h.pg != nil {
 		recommendations, _ = h.pg.CountRuleRecommendations(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate)
+		pendingReview, _ = h.pg.CountPendingReviewQueue(ctx, groupID)
 	}
 
 	lines := []string{
@@ -58,6 +66,7 @@ func (h *Handler) renderAIHome(ctx context.Context, lang locale.Lang, groupID in
 	text = strings.Join(lines, "\n")
 
 	rows := [][]inlineButton{
+		{{Text: fmt.Sprintf(locale.TPlain(lang, "cmd.panel_menu_review_queue"), pendingReview), CallbackData: panelRouteReviewQueue}},
 		{{Text: locale.T(lang, "cmd.panel_menu_recommendations", recommendations), CallbackData: panelRouteRecommendations}},
 		{{Text: locale.TPlain(lang, "cmd.panel_ai_open_advanced"), CallbackData: panelRouteAdv}},
 		{{
