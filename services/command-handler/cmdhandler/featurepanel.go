@@ -124,25 +124,31 @@ func PolicyKeyForToggle(key string) (models.PolicyKey, bool) {
 	return pk, ok
 }
 
-// AllLockToggleKeys lists every key in lockToggles, textLockToggles, and
-// serviceLockToggles (panel.go) — the three tables config/locks/*.yaml's
-// catalog is meant to fully cover. Deliberately excludes advToggles/
-// ownerToggles: those are "تنظیمات پیشرفته"/root-admin settings (dry-run,
-// welcome text, captcha enable, ...), not locks in the panel's own UI
-// sense, so they're out of scope for the lock catalog. Exported so
-// tests/unit/locks can check parity in both directions against
-// config/locks/*.yaml: every cataloged id names a real toggle (via
-// ToggleExists), and every real toggle here has a catalog entry.
+// AllLockToggleKeys lists every key in lockToggles, forwardLockToggles,
+// mediaLockToggles, textLockToggles, and serviceLockToggles (panel.go) —
+// the five tables config/locks/*.yaml's catalog is meant to fully cover
+// (forwardLockToggles/mediaLockToggles added 2026-08-29 when فوروارد and
+// every media-type lock moved out of the flat lockToggles list into
+// their own sub-pages — a real coverage gap otherwise, since this
+// function is the only thing tests/unit/locks checks against).
+// Deliberately excludes advToggles/ownerToggles: those are «تنظیمات
+// پیشرفته»/root-admin settings (dry-run, welcome text, captcha enable,
+// ...), not locks in the panel's own UI sense, so they're out of scope
+// for the lock catalog. Exported so tests/unit/locks can check parity in
+// both directions against config/locks/*.yaml: every cataloged id names
+// a real toggle (via ToggleExists), and every real toggle here has a
+// catalog entry.
 func AllLockToggleKeys() []string {
-	keys := make([]string, 0, len(lockToggles)+len(textLockToggles)+len(serviceLockToggles))
-	for _, t := range lockToggles {
-		keys = append(keys, t.Key)
+	tables := [][]panelToggle{lockToggles, forwardLockToggles, mediaLockToggles, textLockToggles, serviceLockToggles}
+	total := 0
+	for _, t := range tables {
+		total += len(t)
 	}
-	for _, t := range textLockToggles {
-		keys = append(keys, t.Key)
-	}
-	for _, t := range serviceLockToggles {
-		keys = append(keys, t.Key)
+	keys := make([]string, 0, total)
+	for _, table := range tables {
+		for _, t := range table {
+			keys = append(keys, t.Key)
+		}
 	}
 	return keys
 }

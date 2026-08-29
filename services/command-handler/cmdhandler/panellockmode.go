@@ -53,6 +53,10 @@ func sectionRouting(headerKey string) (sectionName, backRoute string) {
 		return "textlocks", panelRouteLocks
 	case "cmd.panel_title_service_locks":
 		return "servicelocks", panelRouteLocks
+	case "cmd.panel_title_forward_locks":
+		return "fwdlocks", panelRouteLocks
+	case "cmd.panel_title_media_locks":
+		return "medialocks", panelRouteLocks
 	default:
 		return "advanced", ""
 	}
@@ -200,12 +204,33 @@ func (h *Handler) handleLockModeRoute(ctx context.Context, lang locale.Lang, tar
 // they were buried among media types nobody scrolling for "block Cyrillic"
 // wants to read past.
 func (h *Handler) renderLocksPage(ctx context.Context, lang locale.Lang, groupID int64, settings groupsettings.Settings, page int, expandedKey string) (text, markup string) {
-	entries := [][]inlineButton{{
-		{Text: locale.TPlain(lang, "cmd.panel_entry_text_locks"), CallbackData: panelRouteTextLocks},
-		{Text: locale.TPlain(lang, "cmd.panel_entry_service_locks"), CallbackData: panelRouteServiceLocks},
-	}}
+	entries := [][]inlineButton{
+		{
+			{Text: locale.TPlain(lang, "cmd.panel_entry_forward_locks"), CallbackData: panelRouteForwardLocks},
+			{Text: locale.TPlain(lang, "cmd.panel_entry_media_locks"), CallbackData: panelRouteMediaLocks},
+		},
+		{
+			{Text: locale.TPlain(lang, "cmd.panel_entry_text_locks"), CallbackData: panelRouteTextLocks},
+			{Text: locale.TPlain(lang, "cmd.panel_entry_service_locks"), CallbackData: panelRouteServiceLocks},
+		},
+	}
 	return renderToggleSectionPageWith(lang, settings, "cmd.panel_title_locks",
 		h.sectionToggles(ctx, groupID, lockToggles), "locks", page, expandedKey, "", entries)
+}
+
+// renderForwardLocksPage draws «فوروارد»'s dedicated sub-page (2026-08-29
+// user request): «همه»/«از کانال»/«از کاربر» together, with a dynamic
+// header hint when «همه» is on — "وقتی روی همه بزنیم دیگه پایینی‌ها عملا
+// کارایی نداره" (rules.ForwardedRule.Evaluate already makes «همه» win
+// outright over the other two; this just makes that fact visible instead
+// of leaving an admin to configure two locks that silently do nothing).
+func (h *Handler) renderForwardLocksPage(ctx context.Context, lang locale.Lang, groupID int64, settings groupsettings.Settings, expandedKey string) (text, markup string) {
+	headerKey := "cmd.panel_title_forward_locks"
+	if settings.BlockForwarded {
+		headerKey = "cmd.panel_title_forward_locks_all_active"
+	}
+	return renderToggleSectionPageWith(lang, settings, headerKey,
+		h.sectionToggles(ctx, groupID, forwardLockToggles), "fwdlocks", 0, expandedKey, panelRouteLocks, nil)
 }
 
 // renderSectionAfterChange re-renders whichever section a toggle belongs to.
@@ -216,6 +241,11 @@ func (h *Handler) renderLocksPage(ctx context.Context, lang locale.Lang, groupID
 func (h *Handler) renderSectionAfterChange(ctx context.Context, lang locale.Lang, groupID int64, settings groupsettings.Settings, headerKey string, ordered []panelToggle, sectionName, backRoute string, page int, expandedKey string) (text, markup string) {
 	if sectionName == "locks" {
 		return h.renderLocksPage(ctx, lang, groupID, settings, page, expandedKey)
+	}
+	// «فوروارد» (2026-08-29) needs the same dynamic-header treatment as
+	// «locks» itself — see renderForwardLocksPage's own doc comment.
+	if sectionName == "fwdlocks" {
+		return h.renderForwardLocksPage(ctx, lang, groupID, settings, expandedKey)
 	}
 	// «تنظیمات پیشرفته» (2026-08-29 redesign) has its own live-status-header
 	// + spec-grid renderer (paneladvanced.go) instead of the generic

@@ -62,6 +62,16 @@ const (
 	// than toggling anything (2026-08-22 user request).
 	panelRouteTextLocks    = "pnl:locks:text"
 	panelRouteServiceLocks = "pnl:locks:svc"
+	// مدیا/فوروارد (2026-08-29 user request) — same "category, not a
+	// switch" shape as text/service above: مدیا groups every media-type
+	// lock (photo/video/gif/...) that used to clutter the flat locks
+	// list; فوروارد groups «فوروارد (همه)»/«از کانال»/«از کاربر» —
+	// pressing «فوروارد» on the flat list itself used to just toggle
+	// BlockForwarded directly, which is why the user asked for it to
+	// become a real sub-page ("منو فروارد وقتی روش میزنیم ی صفحه جدید
+	// باید باز بشه").
+	panelRouteMediaLocks   = "pnl:locks:media"
+	panelRouteForwardLocks = "pnl:locks:fwd"
 	panelPagePrefix        = "pnl:pg:"
 	panelRouteLocks        = "pnl:locks"
 	panelRouteLocksPage2   = "pnl:locks:2"
@@ -228,28 +238,14 @@ var panelHelpTopics = map[string][]panelHelpTopic{
 }
 
 // lockToggles backs /panel's "قفل‌ها" (Locks) submenu — every boolean lock
-// /setup also initializes.
+// /setup also initializes. فوروارد and every media-type lock moved out to
+// their own sub-pages (forwardLockToggles/mediaLockToggles below,
+// 2026-08-29 user request); profanity moved IN from textLockToggles the
+// same day ("قفل کلمات رکیک هم بیا تو صفحه اصلی").
 var lockToggles = []panelToggle{
-	{"fwd", "cmd.panel_toggle_fwd",
-		func(s groupsettings.Settings) bool { return s.BlockForwarded },
-		func(s *groupsettings.Settings, v bool) { s.BlockForwarded = v }},
-	// فوروارد از کانال/کاربر (2026-08-29 redesign) — two independent
-	// locks alongside «فوروارد» (همه), each with its own PolicyKey (see
-	// groupsettings.Settings.BlockForwardedChannel's own doc comment for
-	// why these had to become ordinary independent toggles rather than
-	// one shared mode field).
-	{"fwd_channel", "cmd.panel_toggle_fwd_channel",
-		func(s groupsettings.Settings) bool { return s.BlockForwardedChannel },
-		func(s *groupsettings.Settings, v bool) { s.BlockForwardedChannel = v }},
-	{"fwd_user", "cmd.panel_toggle_fwd_user",
-		func(s groupsettings.Settings) bool { return s.BlockForwardedUser },
-		func(s *groupsettings.Settings, v bool) { s.BlockForwardedUser = v }},
 	{"inline", "cmd.panel_toggle_inline",
 		func(s groupsettings.Settings) bool { return s.BlockInlineBots },
 		func(s *groupsettings.Settings, v bool) { s.BlockInlineBots = v }},
-	{"files", "cmd.panel_toggle_files",
-		func(s groupsettings.Settings) bool { return s.BlockFiles },
-		func(s *groupsettings.Settings, v bool) { s.BlockFiles = v }},
 	{"botjoin", "cmd.panel_toggle_botjoin",
 		func(s groupsettings.Settings) bool { return s.BlockUnknownBots },
 		func(s *groupsettings.Settings, v bool) { s.BlockUnknownBots = v }},
@@ -259,17 +255,84 @@ var lockToggles = []panelToggle{
 	{"pubcmd", "cmd.panel_toggle_pubcmd",
 		func(s groupsettings.Settings) bool { return s.BlockPublicCommands },
 		func(s *groupsettings.Settings, v bool) { s.BlockPublicCommands = v }},
-	// Link lock — was set by /setup (MaxLinksAllowed: &0) from day one but
-	// had no panel toggle at all, so an admin could never see or change it
-	// after initial setup (found via live-test bug report). "On" = block
-	// every link (0 allowed, matching /setup's own default); "off" reverts
-	// to nil, i.e. the system default threshold (message-analyzer's
-	// MAX_LINKS_ALLOWED env, default 3) — same "unset = system default"
-	// convention already used for MaxHashtagsAllowed/FloodMaxMsgs. A
-	// group previously configured to a custom non-zero/non-nil threshold
-	// (no UI sets one today, but future code might) reads as "off" here —
-	// this toggle only exposes the boolean on/off Rose/DigiAnti both use,
-	// not arbitrary count tuning.
+	// profanity (plan 089 Phase 0, moved here from textLockToggles
+	// 2026-08-29): BlockProfanity is *bool (nil = enabled, see that
+	// field's own doc comment), so Get resolves through
+	// ProfanityEnabled() rather than reading the pointer directly, and
+	// Set always writes an explicit pointer so a deliberate admin toggle
+	// is never confused with "unset."
+	{"profanity", "cmd.panel_toggle_profanity",
+		func(s groupsettings.Settings) bool { return s.ProfanityEnabled() },
+		func(s *groupsettings.Settings, v bool) { s.BlockProfanity = &v }},
+
+	// Plan 017 Phase E / plan 031's newest structural locks — fully
+	// enforced by dispatcher (services/dispatcher/dispatcher/dispatcher.go)
+	// and round-tripped through storage since they were built, but never
+	// wired into any panel at all — the exact same class of bug as the
+	// link lock (plan 068): a working, enforced feature with no way for
+	// an admin to ever see or toggle it, permanently off. Found while
+	// closing out the rest of Plan 020 Phase B's domain list (plan 072).
+	{"story", "cmd.panel_toggle_story",
+		func(s groupsettings.Settings) bool { return s.BlockStory },
+		func(s *groupsettings.Settings, v bool) { s.BlockStory = v }},
+	{"giveaway", "cmd.panel_toggle_giveaway",
+		func(s groupsettings.Settings) bool { return s.BlockGiveaway },
+		func(s *groupsettings.Settings, v bool) { s.BlockGiveaway = v }},
+	{"checklist", "cmd.panel_toggle_checklist",
+		func(s groupsettings.Settings) bool { return s.BlockChecklist },
+		func(s *groupsettings.Settings, v bool) { s.BlockChecklist = v }},
+
+	// Content (Rule Engine-enforced) locks.
+	{"spoiler", "cmd.panel_toggle_spoiler",
+		func(s groupsettings.Settings) bool { return s.BlockSpoiler },
+		func(s *groupsettings.Settings, v bool) { s.BlockSpoiler = v }},
+	{"edited_message", "cmd.panel_toggle_edited_message",
+		func(s groupsettings.Settings) bool { return s.BlockEditedMessage },
+		func(s *groupsettings.Settings, v bool) { s.BlockEditedMessage = v }},
+	{"edited_media", "cmd.panel_toggle_edited_media",
+		func(s groupsettings.Settings) bool { return s.BlockEditedMedia },
+		func(s *groupsettings.Settings, v bool) { s.BlockEditedMedia = v }},
+	{"reply", "cmd.panel_toggle_reply",
+		func(s groupsettings.Settings) bool { return s.BlockReply },
+		func(s *groupsettings.Settings, v bool) { s.BlockReply = v }},
+	{"external_reply", "cmd.panel_toggle_external_reply",
+		func(s groupsettings.Settings) bool { return s.BlockExternalReply },
+		func(s *groupsettings.Settings, v bool) { s.BlockExternalReply = v }},
+
+	// Plan 089 Phase 2 (2026-08-16) — same shape as Phase 1 above.
+	{"guest_bot", "cmd.panel_toggle_guest_bot",
+		func(s groupsettings.Settings) bool { return s.BlockGuestBot },
+		func(s *groupsettings.Settings, v bool) { s.BlockGuestBot = v }},
+	{"anonymous_admin", "cmd.panel_toggle_anonymous_admin",
+		func(s groupsettings.Settings) bool { return s.BlockAnonymousAdmin },
+		func(s *groupsettings.Settings, v bool) { s.BlockAnonymousAdmin = v }},
+}
+
+// forwardLockToggles backs /panel's «فوروارد» sub-page (2026-08-29 user
+// request — pressing «فوروارد» on the flat locks list used to just
+// toggle BlockForwarded straight on; now it opens this dedicated page
+// with all three independent forward locks together). «همه» winning
+// over «کانال»/«کاربر» is enforced in rules.ForwardedRule.Evaluate — see
+// renderForwardLocksPage for the page-level hint shown when «همه» is on.
+var forwardLockToggles = []panelToggle{
+	{"fwd", "cmd.panel_toggle_fwd",
+		func(s groupsettings.Settings) bool { return s.BlockForwarded },
+		func(s *groupsettings.Settings, v bool) { s.BlockForwarded = v }},
+	{"fwd_channel", "cmd.panel_toggle_fwd_channel",
+		func(s groupsettings.Settings) bool { return s.BlockForwardedChannel },
+		func(s *groupsettings.Settings, v bool) { s.BlockForwardedChannel = v }},
+	{"fwd_user", "cmd.panel_toggle_fwd_user",
+		func(s groupsettings.Settings) bool { return s.BlockForwardedUser },
+		func(s *groupsettings.Settings, v bool) { s.BlockForwardedUser = v }},
+}
+
+// mediaLockToggles backs /panel's «مدیا» sub-page (2026-08-29 user
+// request — "دکمه های که مربوط به مدیا هستن رو داخل ی صفحه ای دیگه بزار
+// و همشون اونجا باشن"): every lock whose PolicyKey is "media.*"
+// (lockmode.go's toggleKeyToPolicyKey), moved out of the flat locks list
+// for the same "too many buttons to scan for one thing" reason
+// textLockToggles was split out on 2026-08-22.
+var mediaLockToggles = []panelToggle{
 	{"photo", "cmd.panel_toggle_photo",
 		func(s groupsettings.Settings) bool { return s.BlockPhoto },
 		func(s *groupsettings.Settings, v bool) { s.BlockPhoto = v }},
@@ -300,14 +363,9 @@ var lockToggles = []panelToggle{
 	{"location", "cmd.panel_toggle_location",
 		func(s groupsettings.Settings) bool { return s.BlockLocation },
 		func(s *groupsettings.Settings, v bool) { s.BlockLocation = v }},
-
-	// Plan 017 Phase E / plan 031's newest structural locks — fully
-	// enforced by dispatcher (services/dispatcher/dispatcher/dispatcher.go)
-	// and round-tripped through storage since they were built, but never
-	// wired into any panel at all — the exact same class of bug as the
-	// link lock (plan 068): a working, enforced feature with no way for
-	// an admin to ever see or toggle it, permanently off. Found while
-	// closing out the rest of Plan 020 Phase B's domain list (plan 072).
+	{"files", "cmd.panel_toggle_files",
+		func(s groupsettings.Settings) bool { return s.BlockFiles },
+		func(s *groupsettings.Settings, v bool) { s.BlockFiles = v }},
 	{"dice", "cmd.panel_toggle_dice",
 		func(s groupsettings.Settings) bool { return s.BlockDice },
 		func(s *groupsettings.Settings, v bool) { s.BlockDice = v }},
@@ -317,43 +375,9 @@ var lockToggles = []panelToggle{
 	{"game", "cmd.panel_toggle_game",
 		func(s groupsettings.Settings) bool { return s.BlockGame },
 		func(s *groupsettings.Settings, v bool) { s.BlockGame = v }},
-	{"story", "cmd.panel_toggle_story",
-		func(s groupsettings.Settings) bool { return s.BlockStory },
-		func(s *groupsettings.Settings, v bool) { s.BlockStory = v }},
-	{"giveaway", "cmd.panel_toggle_giveaway",
-		func(s groupsettings.Settings) bool { return s.BlockGiveaway },
-		func(s *groupsettings.Settings, v bool) { s.BlockGiveaway = v }},
-	{"checklist", "cmd.panel_toggle_checklist",
-		func(s groupsettings.Settings) bool { return s.BlockChecklist },
-		func(s *groupsettings.Settings, v bool) { s.BlockChecklist = v }},
-
-	// Content (Rule Engine-enforced) locks.
-	{"spoiler", "cmd.panel_toggle_spoiler",
-		func(s groupsettings.Settings) bool { return s.BlockSpoiler },
-		func(s *groupsettings.Settings, v bool) { s.BlockSpoiler = v }},
 	{"animated_sticker", "cmd.panel_toggle_animated_sticker",
 		func(s groupsettings.Settings) bool { return s.BlockAnimatedSticker },
 		func(s *groupsettings.Settings, v bool) { s.BlockAnimatedSticker = v }},
-	{"edited_message", "cmd.panel_toggle_edited_message",
-		func(s groupsettings.Settings) bool { return s.BlockEditedMessage },
-		func(s *groupsettings.Settings, v bool) { s.BlockEditedMessage = v }},
-	{"edited_media", "cmd.panel_toggle_edited_media",
-		func(s groupsettings.Settings) bool { return s.BlockEditedMedia },
-		func(s *groupsettings.Settings, v bool) { s.BlockEditedMedia = v }},
-	{"reply", "cmd.panel_toggle_reply",
-		func(s groupsettings.Settings) bool { return s.BlockReply },
-		func(s *groupsettings.Settings, v bool) { s.BlockReply = v }},
-	{"external_reply", "cmd.panel_toggle_external_reply",
-		func(s groupsettings.Settings) bool { return s.BlockExternalReply },
-		func(s *groupsettings.Settings, v bool) { s.BlockExternalReply = v }},
-
-	// Plan 089 Phase 2 (2026-08-16) — same shape as Phase 1 above.
-	{"guest_bot", "cmd.panel_toggle_guest_bot",
-		func(s groupsettings.Settings) bool { return s.BlockGuestBot },
-		func(s *groupsettings.Settings, v bool) { s.BlockGuestBot = v }},
-	{"anonymous_admin", "cmd.panel_toggle_anonymous_admin",
-		func(s groupsettings.Settings) bool { return s.BlockAnonymousAdmin },
-		func(s *groupsettings.Settings, v bool) { s.BlockAnonymousAdmin = v }},
 }
 
 // textLockToggles are the locks that inspect a message's TEXT — its script,
@@ -405,15 +429,6 @@ var textLockToggles = []panelToggle{{"hashtag", "cmd.panel_toggle_hashtag",
 	{"mention", "cmd.panel_toggle_mention",
 		func(s groupsettings.Settings) bool { return s.BlockMention },
 		func(s *groupsettings.Settings, v bool) { s.BlockMention = v }},
-	// profanity (plan 089 Phase 0): BlockProfanity is *bool (nil = enabled,
-	// see that field's own doc comment), so Get resolves through
-	// ProfanityEnabled() rather than reading the pointer directly, and Set
-	// always writes an explicit pointer so a deliberate admin toggle is
-	// never confused with "unset."
-	{"profanity", "cmd.panel_toggle_profanity",
-		func(s groupsettings.Settings) bool { return s.ProfanityEnabled() },
-		func(s *groupsettings.Settings, v bool) { s.BlockProfanity = &v }},
-
 	// Plan 089 Phase 1 (DigiAnti lock-parity batch) — structural locks,
 	// same shape as the dice/venue/game block above.
 	{"plain_text", "cmd.panel_toggle_plain_text",
@@ -559,6 +574,16 @@ func findToggle(key string) (toggle *panelToggle, section []panelToggle, headerK
 	for i := range lockToggles {
 		if lockToggles[i].Key == key {
 			return &lockToggles[i], lockToggles, "cmd.panel_title_locks"
+		}
+	}
+	for i := range forwardLockToggles {
+		if forwardLockToggles[i].Key == key {
+			return &forwardLockToggles[i], forwardLockToggles, "cmd.panel_title_forward_locks"
+		}
+	}
+	for i := range mediaLockToggles {
+		if mediaLockToggles[i].Key == key {
+			return &mediaLockToggles[i], mediaLockToggles, "cmd.panel_title_media_locks"
 		}
 	}
 	for i := range textLockToggles {
@@ -1325,6 +1350,13 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 	case data == panelRouteServiceLocks:
 		text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_service_locks",
 			h.sectionToggles(ctx, targetGroupID, serviceLockToggles), "servicelocks", 0, "", panelRouteLocks, nil)
+
+	case data == panelRouteForwardLocks:
+		text, markup = h.renderForwardLocksPage(ctx, lang, targetGroupID, settings, "")
+
+	case data == panelRouteMediaLocks:
+		text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_media_locks",
+			h.sectionToggles(ctx, targetGroupID, mediaLockToggles), "medialocks", 0, "", panelRouteLocks, nil)
 
 	case data == panelRouteLocksPage2:
 		text, markup = h.renderLocksPage(ctx, lang, targetGroupID, settings, 1, "")

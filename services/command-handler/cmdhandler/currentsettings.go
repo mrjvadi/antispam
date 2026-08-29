@@ -14,13 +14,20 @@ import (
 
 // htmlTagPattern strips any HTML tag for the plain-text/file rendering
 // below — cmd.currentsettings_header/none_active are authored for
-// HTML-parse-mode Telegram messages (a <b> around the title) and reused
-// here rather than duplicated as a second locale key per language; a
-// generic tag-strip is more robust than special-casing "<b>"/"</b>"
-// literally if that header's markup ever changes.
+// rich-message HTML (a <b> around the title, <br> line breaks) and
+// reused here rather than duplicated as a second locale key per
+// language; a generic tag-strip is more robust than special-casing
+// "<b>"/"</b>" literally if that header's markup ever changes.
 var htmlTagPattern = regexp.MustCompile(`<[^>]+>`)
 
+// htmlBRPattern matches every "<br>" spelling (with/without the closing
+// slash, with/without a space before it) so stripHTML can turn each one
+// into a real newline before the generic tag-strip below would
+// otherwise just delete it and silently glue two lines together.
+var htmlBRPattern = regexp.MustCompile(`(?i)<br\s*/?>`)
+
 func stripHTML(s string) string {
+	s = htmlBRPattern.ReplaceAllString(s, "\n")
 	return htmlUnescape(htmlTagPattern.ReplaceAllString(s, ""))
 }
 
@@ -61,6 +68,8 @@ type currentSettingsSection struct {
 func currentSettingsSections() []currentSettingsSection {
 	return []currentSettingsSection{
 		{"cmd.currentsettings_section_locks", lockToggles},
+		{"cmd.currentsettings_section_forward", forwardLockToggles},
+		{"cmd.currentsettings_section_media", mediaLockToggles},
 		{"cmd.currentsettings_section_text", textLockToggles},
 		{"cmd.currentsettings_section_service", serviceLockToggles},
 		{"cmd.currentsettings_section_advanced", advToggles},
@@ -148,7 +157,13 @@ func renderCurrentSettingsTable(lang locale.Lang, settings groupsettings.Setting
 	lockHeader := htmlEscape(locale.TPlain(lang, currentSettingsLockHeaderKey))
 	actionHeader := htmlEscape(locale.TPlain(lang, currentSettingsActionHeaderKey))
 
-	parts := []string{locale.T(lang, "cmd.currentsettings_header")}
+	// Each logical line-group is its own <p> — confirmed live against
+	// this project's own self-hosted Bot API server that a bare "\n"
+	// between two chunks of HTML does NOT start a new paragraph block
+	// (everything merges into one run of text); only real <p> boundaries
+	// do. A <table> needs no wrapping <p> — it's already its own block
+	// type.
+	parts := []string{"<p>" + locale.T(lang, "cmd.currentsettings_header") + "</p>"}
 	for _, sec := range currentSettingsSections() {
 		rows := activeLocksInSection(lang, settings, sec.toggles)
 		if len(rows) == 0 {
@@ -165,9 +180,9 @@ func renderCurrentSettingsTable(lang locale.Lang, settings groupsettings.Setting
 			tableRows = append(tableRows, "<tr><td>"+htmlEscape(r[0])+"</td><td>"+action+"</td></tr>")
 		}
 		table := "<table bordered striped>" + strings.Join(tableRows, "") + "</table>"
-		parts = append(parts, locale.T(lang, sec.labelKey)+"\n"+table)
+		parts = append(parts, "<p>"+locale.T(lang, sec.labelKey)+"</p>"+table)
 	}
-	return strings.Join(parts, "\n\n")
+	return strings.Join(parts, "")
 }
 
 // renderCurrentSettingsPlainText is the same layout with no HTML/table
