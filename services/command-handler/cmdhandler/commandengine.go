@@ -36,6 +36,7 @@ func (h *Handler) engineDeps() executor.Deps {
 	return executor.Deps{
 		ResolveTarget:     h.resolveTarget,
 		IsProtectedTarget: h.isProtectedTarget,
+		IsFleetAccount:    h.isFleetAccountCached,
 		// h.pub.Publish/h.publishBestEffort both take `any` (they're
 		// shared across every request shape this service publishes, not
 		// just models.ActionRequest) — thin signature adapters, no
@@ -102,9 +103,9 @@ func (h *Handler) engineHandleLockNameCommand(ctx context.Context, event models.
 	}
 }
 
-func (h *Handler) engineHandleLockModeCommand(ctx context.Context, event models.CommandEvent, toggleKey string, mode string) {
+func (h *Handler) engineHandleLockModeCommand(ctx context.Context, event models.CommandEvent, toggleKey string, mode string, durationSeconds int) {
 	if toggle, _, _ := findToggle(toggleKey); toggle != nil {
-		h.handleLockModeCommand(ctx, event, toggle, mode)
+		h.handleLockModeCommand(ctx, event, toggle, mode, durationSeconds)
 	}
 }
 

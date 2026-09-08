@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
+	"github.com/mrjvadi/antispamV2/shared/redisstore"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -88,6 +89,9 @@ type Server struct {
 	srv           *http.Server
 }
 
+// NewServer builds a Server whose image classifier has no result cache —
+// used by tests, which have no Redis handle. Production wiring should
+// prefer NewServerWithRedis.
 func NewServer(
 	onnxEndpoint string,
 	nsfwThreshold float64,
@@ -97,8 +101,37 @@ func NewServer(
 	addr string,
 	log *logger.Logger,
 ) *Server {
+	return newServer(onnxEndpoint, nsfwThreshold, profileThreshold, botToken, maxFileMB, addr, log, nil)
+}
+
+// NewServerWithRedis builds a Server whose image classifier shares its
+// result cache fleet-wide via Redis (see classifier.go's
+// NewImageClassifierWithRedis) — the production path.
+func NewServerWithRedis(
+	onnxEndpoint string,
+	nsfwThreshold float64,
+	profileThreshold float64,
+	botToken string,
+	maxFileMB int,
+	addr string,
+	log *logger.Logger,
+	redisCache *redisstore.Store,
+) *Server {
+	return newServer(onnxEndpoint, nsfwThreshold, profileThreshold, botToken, maxFileMB, addr, log, redisCache)
+}
+
+func newServer(
+	onnxEndpoint string,
+	nsfwThreshold float64,
+	profileThreshold float64,
+	botToken string,
+	maxFileMB int,
+	addr string,
+	log *logger.Logger,
+	redisCache *redisstore.Store,
+) *Server {
 	s := &Server{
-		imgClassifier: NewImageClassifier(onnxEndpoint, nsfwThreshold, log),
+		imgClassifier: NewImageClassifierWithRedis(onnxEndpoint, nsfwThreshold, log, redisCache),
 		txtClassifier: NewProfileClassifier(profileThreshold),
 		downloader:    NewTelegramDownloader(botToken, maxFileMB),
 		log:           log,

@@ -33,7 +33,11 @@ func (h *Handler) renderReviewQueue(ctx context.Context, lang locale.Lang, group
 		}
 	}
 
-	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHome}})
+	// Reached only from هوش مصنوعی (panelRouteAI) — Back returns there, not
+	// to the home menu, matching every other sub-screen's convention of
+	// returning to its real immediate parent (bug found by a structural
+	// audit: this used to hardcode panelRouteHome).
+	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteAI, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}})
 	return locale.T(lang, "cmd.rq_header", body), marshalKeyboard(rows)
 }
 

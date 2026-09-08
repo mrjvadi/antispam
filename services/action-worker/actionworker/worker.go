@@ -2,10 +2,12 @@ package actionworker
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +27,7 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/redisstore"
 	"github.com/mrjvadi/antispamV2/shared/scheduler"
 	"github.com/mrjvadi/antispamV2/shared/tracer"
+	"github.com/mrjvadi/antispamV2/shared/userbotagent"
 )
 
 // Durable scheduled task types (prog.md §22) this worker knows how to run.
@@ -82,8 +85,21 @@ type Worker struct {
 	bots   map[int64]*telegramClient
 	botsMu sync.RWMutex
 	// pending tracks in-flight count per bot — reported to the Bot Registry
-	// as one of the Health Score factors (prog.md §8).
-	pending        map[int64]*atomic.Int64
+	// as one of the Health Score factors (prog.md §8). This is only ever
+	// THIS instance's own share of a bot's in-flight actions: under
+	// horizontal scaling several action-worker instances can hold the same
+	// bot's token at once, each with its own pending map, so the true
+	// fleet-wide count is the sum across instances — see reportHealth's own
+	// doc comment and instanceID below for how that sum is now kept
+	// correct instead of one instance's report clobbering another's.
+	pending map[int64]*atomic.Int64
+	// instanceID identifies this specific process to the Bot Registry
+	// (shared/redisstore keys each instance's health contribution by
+	// (botID, instanceID), see reportBotHealthScript's doc comment for the
+	// bug this fixes) — generated once per process start, never persisted,
+	// never expected to be stable across a restart: every Redis record
+	// keyed by it carries its own short TTL and ages out on its own.
+	instanceID     string
 	idempotencyTTL time.Duration
 	// aggregationWindow is how long the Action Aggregator (prog.md §18)
 	// buffers requests for the same decision before coalescing and
@@ -94,22 +110,25 @@ type Worker struct {
 	// reconciliation sweep — disabled by default, see New().
 	adminReconcileEnabled  bool
 	adminReconcileInterval time.Duration
-	// reconcileCursor rotates across pg.GetAllGroupIDs, one group per
-	// sweep tick — safe without a mutex because taskTypeAdminReconcile's
-	// fixed dedup key guarantees at most one instance of the handler ever
-	// runs at a time (see adminreconcile.go).
-	reconcileCursor int
 	// chatStatusSweepEnabled/chatStatusSweepInterval back plan 050's
 	// ChatFullInfo group-status sweep (Plan 017 Phase B, sub-step 2) —
 	// disabled by default, same reasoning and same shape as
 	// adminReconcileEnabled/adminReconcileInterval above.
 	chatStatusSweepEnabled  bool
 	chatStatusSweepInterval time.Duration
-	// chatStatusCursor rotates across pg.GetAllGroupIDs independently of
-	// reconcileCursor — the two sweeps run as separate scheduled tasks with
-	// separate dedup keys, so each needs its own cursor (see
-	// chatstatussweep.go).
-	chatStatusCursor int
+	// Each sweep's round-robin position into pg.GetAllGroupIDs used to live
+	// here as in-process int fields (reconcileCursor/chatStatusCursor). That
+	// was a real bug under horizontal scaling (found 2026-09-07): the
+	// per-task dedup key (adminReconcileDedupKey/chatStatusSweepDedupKey)
+	// already guarantees at most one instance's tick executes a given run,
+	// but WHICH instance wins a given tick isn't fixed, and each instance
+	// had its own, independently-progressing counter — an instance that
+	// rarely won ticks sat stuck near cursor 0 forever while another raced
+	// ahead, so fleet-wide sweep coverage was uneven instead of a clean
+	// rotation. The position itself now lives in Redis
+	// (redisstore.Store.GetAndAdvanceCursor, see adminreconcile.go/
+	// chatstatussweep.go's own call sites) so every tick advances the one
+	// shared position regardless of which instance wins it.
 	// messageLifecycleReceiptsEnabled backs plan 015 Phase D items 4-5's
 	// first live-wiring step (plans 057-063 built the pure policy/storage
 	// layer with zero call sites; this is the first real one) — disabled
@@ -128,7 +147,24 @@ type Worker struct {
 	// same explicit-opt-in treatment as every other autonomous sweep.
 	messageCleanupMetricsSweepEnabled  bool
 	messageCleanupMetricsSweepInterval time.Duration
-	log                                *logger.Logger
+	// messageReceiptBatch* are the batch consumer's
+	// (messagereceiptbatch.go) thresholds/knobs — same shape and same
+	// reasoning as dispatcher's groupMemberBatch* fields (see
+	// services/dispatcher/dispatcher/dispatcher.go's own doc comments),
+	// just for message-receipt Postgres writes instead of group-member
+	// ones. Defaults are deliberately smaller/slower than the group-member
+	// consumer's 200/300ms: a receipt only exists for a bot-authored send
+	// carrying an auto-delete lifetime (warn/welcome messages etc.), a
+	// smaller slice of traffic than every raw update, so a smaller batch
+	// size (50) drains comfortably, and a longer max-wait (2s) is
+	// acceptable given message_cleanup_jobs has no live consumer today
+	// (see recordMessageReceipt's own doc comment for the full
+	// staleness/gap analysis).
+	messageReceiptBatchSize          int
+	messageReceiptBatchMaxWait       time.Duration
+	messageReceiptBatchAckWait       time.Duration
+	messageReceiptBatchMaxAckPending int
+	log                              *logger.Logger
 }
 
 func New(
@@ -170,6 +206,19 @@ func New(
 		log.Fatal("no valid BOT_TOKENS configured")
 	}
 
+	// messageReceiptBatchMaxAckPending is clamped to at least
+	// messageReceiptBatchSize — same JetStream constraint dispatcher's
+	// groupMemberBatchMaxAckPending guards against (see its own doc
+	// comment).
+	messageReceiptBatchSize := sharedcfg.Int("MESSAGE_RECEIPT_BATCH_SIZE", 50)
+	if messageReceiptBatchSize < 1 {
+		messageReceiptBatchSize = 1
+	}
+	messageReceiptBatchMaxAckPending := sharedcfg.Int("MESSAGE_RECEIPT_BATCH_MAX_ACK_PENDING", 500)
+	if messageReceiptBatchMaxAckPending < messageReceiptBatchSize {
+		messageReceiptBatchMaxAckPending = messageReceiptBatchSize
+	}
+
 	return &Worker{
 		js:                js,
 		pub:               pub,
@@ -182,6 +231,7 @@ func New(
 		cfg:               cfg,
 		bots:              bots,
 		pending:           pending,
+		instanceID:        newInstanceID(),
 		idempotencyTTL:    sharedcfg.Duration("ACTION_IDEMPOTENCY_TTL", 5*time.Minute),
 		aggregationWindow: sharedcfg.Duration("ACTION_AGGREGATION_WINDOW", 300*time.Millisecond),
 		// Disabled by default (plan 037): a real fleet-wide autonomous
@@ -210,8 +260,32 @@ func New(
 		// other autonomous sweep above.
 		messageCleanupMetricsSweepEnabled:  sharedcfg.Bool("MESSAGE_CLEANUP_METRICS_SWEEP_ENABLED", false),
 		messageCleanupMetricsSweepInterval: sharedcfg.Duration("MESSAGE_CLEANUP_METRICS_SWEEP_INTERVAL", 60*time.Second),
+		messageReceiptBatchSize:            messageReceiptBatchSize,
+		messageReceiptBatchMaxWait:         sharedcfg.Duration("MESSAGE_RECEIPT_BATCH_MAX_WAIT", 2*time.Second),
+		messageReceiptBatchAckWait:         sharedcfg.Duration("MESSAGE_RECEIPT_BATCH_ACK_WAIT", 60*time.Second),
+		messageReceiptBatchMaxAckPending:   messageReceiptBatchMaxAckPending,
 		log:                                log,
 	}
+}
+
+// newInstanceID returns an identifier distinct enough to tell this
+// action-worker process's own Bot Registry health reports apart from
+// another instance's — see the Worker.instanceID field's own doc comment
+// for why that distinction matters. Hostname alone would already be
+// unique for the common case (each container gets its own hostname), but
+// a random suffix is added so two instances can never collide even when
+// hostnames are shared or overridden (e.g. running two instances on one
+// bare host outside a container). Not required to be stable across a
+// restart — every Redis record keyed by it carries its own short TTL — so
+// there is no need to persist or derive it from anything more durable.
+func newInstanceID() string {
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "unknown"
+	}
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:])
+	return fmt.Sprintf("%s-%x", host, suffix)
 }
 
 func (w *Worker) Name() string { return "action-worker" }
@@ -270,6 +344,17 @@ func (w *Worker) Start(ctx context.Context) error {
 	// Start health reporter — updates the Bot Registry every 5s
 	go w.reportHealth(ctx)
 
+	// Independent JetStream consumer (Lever 2 batching, Bucket C item 3) —
+	// same "one Consume/Fetch loop per data path" shape as dispatcher's own
+	// raw-update/group-member-batch pair. Runs in its own goroutine so a
+	// slow or stalled Postgres batch write never blocks action execution.
+	messageReceiptBatchDone := make(chan struct{})
+	go func() {
+		defer close(messageReceiptBatchDone)
+		w.runMessageReceiptBatchConsumer(ctx)
+	}()
+	defer func() { <-messageReceiptBatchDone }()
+
 	// Register and run the durable scheduler (prog.md §22) — this worker
 	// holds the Telegram clients every registered handler needs.
 	if w.scheduler != nil {
@@ -282,6 +367,12 @@ func (w *Worker) Start(ctx context.Context) error {
 		w.scheduler.Register(models.TaskTypeEmergencyExpire, w.handleEmergencyExpireTask)
 		w.scheduler.Register(models.TaskTypeScheduledPost, w.handleScheduledPostTask)
 		w.scheduler.Register(models.TaskTypeNightModeCheck, w.handleNightModeCheckTask)
+		// Registered unconditionally, same as TaskTypeNightModeCheck/
+		// TaskTypeScheduledPost above — this task is inert for any group
+		// that never configures a slot (GroupCleanupHours empty), so it
+		// needs no fleet-wide ENV kill switch the way an autonomous sweep
+		// touching every group (adminReconcileEnabled) would.
+		w.scheduler.Register(models.TaskTypeGroupCleanup, w.handleGroupCleanupTask)
 		w.scheduler.Register(models.TaskTypeLotteryDraw, w.handleLotteryDrawTask)
 		w.scheduler.Register(models.TaskTypeVIPExpire, w.handleVIPExpireTask)
 		if w.adminReconcileEnabled && w.pg != nil && w.settings != nil && w.registry != nil {
@@ -474,7 +565,7 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 	// /warn, etc. (RuleName == ""). Dropped with a plain Ack, not a Nak —
 	// this is a deliberate skip, not a transient failure to retry.
 	if req.RuleName != "" && w.pg != nil {
-		if paused, err := w.pg.GetSystemFlag(ctx, pgstore.FlagGlobalAutomationPause); err == nil && paused {
+		if paused := w.globalAutomationPaused(ctx); paused { // Redis cache-aside — see globalpausecache.go
 			w.log.Info("automated action skipped — global automation pause is on",
 				logger.String("action", string(req.Action)), logger.Int64("group_id", req.GroupID), logger.String("rule", req.RuleName))
 			_ = msg.Ack()
@@ -546,6 +637,10 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 			// request). Publishing it as its own queued ActionRequest, as
 			// command-handler used to, raced the action it described.
 			w.sendConfirmText(ctx, client, req)
+			// Anti-Betrayal (plan 090): counted only now, after the ban/mute
+			// has actually executed against Telegram — see checkAntiBetrayal's
+			// own doc comment for why this must never run on mere receipt.
+			w.checkAntiBetrayal(ctx, req)
 			w.finish(ctx, msg, req, botID, "ok", sentRef)
 			return
 		}
@@ -709,6 +804,50 @@ func (w *Worker) restorePermissionsFor(ctx context.Context, groupID int64) *grou
 	return snap.Settings.ChatStatus.Permissions
 }
 
+// setPermissionFlag writes value onto the one field of snap named by flag —
+// the exact JSON tag names groupsettings.ChatPermissionsSnapshot already
+// uses (and permFlagLines/renderGroupPermissionsEditScreen in command-
+// handler already render), so the panel button and this dispatcher can
+// never disagree on what a flag name means. Reports false for an
+// unrecognized flag rather than silently doing nothing.
+func setPermissionFlag(snap *groupsettings.ChatPermissionsSnapshot, flag string, value bool) bool {
+	switch flag {
+	case "can_send_messages":
+		snap.CanSendMessages = value
+	case "can_send_audios":
+		snap.CanSendAudios = value
+	case "can_send_documents":
+		snap.CanSendDocuments = value
+	case "can_send_photos":
+		snap.CanSendPhotos = value
+	case "can_send_videos":
+		snap.CanSendVideos = value
+	case "can_send_video_notes":
+		snap.CanSendVideoNotes = value
+	case "can_send_voice_notes":
+		snap.CanSendVoiceNotes = value
+	case "can_send_polls":
+		snap.CanSendPolls = value
+	case "can_send_other_messages":
+		snap.CanSendOtherMessages = value
+	case "can_add_web_page_previews":
+		snap.CanAddWebPagePreviews = value
+	case "can_change_info":
+		snap.CanChangeInfo = value
+	case "can_invite_users":
+		snap.CanInviteUsers = value
+	case "can_pin_messages":
+		snap.CanPinMessages = value
+	case "can_manage_topics":
+		snap.CanManageTopics = value
+	case "can_react_to_messages":
+		snap.CanReactToMessages = value
+	default:
+		return false
+	}
+	return true
+}
+
 func (w *Worker) execute(ctx context.Context, client *telegramClient, req models.ActionRequest, sentRef *TelegramMessageRef) error {
 	w.log.Info("executing action",
 		logger.String("action", string(req.Action)),
@@ -836,6 +975,25 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 	case models.ActionReopenGroup:
 		return client.setChatPermissions(ctx, req.GroupID, true, w.restorePermissionsFor(ctx, req.GroupID))
 
+	case models.ActionSetChatPermission:
+		// Seed from the group's own last-captured snapshot (same lookup
+		// ActionReopenGroup already uses) so flipping one flag never resets
+		// the other 15 to Telegram's/allChatPermissionsJSON's defaults. A
+		// group with no captured snapshot yet (sweep hasn't run) starts
+		// from the zero-value snapshot (everything false) rather than
+		// silently no-op'ing — command-handler's panel already refuses to
+		// offer this action until a snapshot exists (see
+		// renderGroupPermissionsEditScreen), so reaching here with no
+		// snapshot would only happen from a stale/replayed request.
+		updated := groupsettings.ChatPermissionsSnapshot{}
+		if snap := w.restorePermissionsFor(ctx, req.GroupID); snap != nil {
+			updated = *snap
+		}
+		if !setPermissionFlag(&updated, req.PermissionFlag, req.PermissionValue) {
+			return fmt.Errorf("set_chat_permission: unknown permission flag %q", req.PermissionFlag)
+		}
+		return client.setChatPermissions(ctx, req.GroupID, false, &updated)
+
 	case models.ActionPromote:
 		if err := client.promoteUser(ctx, req.GroupID, req.UserID, true); err != nil {
 			return err
@@ -845,8 +1003,13 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 			// already succeeded. Telegram rejects a title over 16 chars or
 			// containing emoji, and a promoted admin with no title is a far
 			// better outcome than an admin who was never promoted because
-			// their title was invalid.
-			if err := client.setChatAdministratorCustomTitle(ctx, req.GroupID, req.UserID, req.CustomTitle); err != nil {
+			// their title was invalid. setCustomTitleWithRetry additionally
+			// absorbs a real, live-confirmed Telegram quirk (2026-09-02, via
+			// /joinallbots): promoteChatMember can return success before
+			// Telegram's own admin list has actually propagated, so the
+			// very next call rejects with "user is not an administrator"
+			// even though the promotion did succeed.
+			if err := w.setCustomTitleWithRetry(ctx, client, req.GroupID, req.UserID, req.CustomTitle); err != nil {
 				w.log.Warn("promote: custom title rejected — user is promoted without one",
 					logger.Error(err), logger.Int64("group_id", req.GroupID),
 					logger.Int64("user_id", req.UserID), logger.String("title", req.CustomTitle))
@@ -949,8 +1112,19 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 		// below: every /ping is a fresh, deliberate diagnostic request, not
 		// interchangeable bot-authored content that should ever be
 		// suppressed as a duplicate.
+		// lang resolved before the ack send (not after, as this used to
+		// be) so the ack itself — previously a hardcoded "🏓 …" literal,
+		// a plan.md §53 violation ("all user-facing text must come from
+		// localization resources") caught in the 2026-08-30 message/UI
+		// redesign — goes through cmd.ping_ack like every other reply.
+		lang := locale.DefaultLang
+		if w.settings != nil {
+			if snap, err := w.settings.Get(ctx, req.GroupID); err == nil && snap.Settings.Language != "" {
+				lang = locale.Lang(snap.Settings.Language)
+			}
+		}
 		sendStart := time.Now()
-		msgID, err := client.sendMessageResult(ctx, req.GroupID, "🏓 …")
+		msgID, err := client.sendMessageResult(ctx, req.GroupID, locale.T(lang, "cmd.ping_ack"))
 		sendLatency := time.Since(sendStart)
 		if err != nil {
 			return err
@@ -965,12 +1139,6 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 		queueMS := float64(req.QueueLatencyUS) / 1000
 		processMS := float64(req.ProcessingLatencyUS) / 1000
 		sendMS := float64(sendLatency.Microseconds()) / 1000
-		lang := locale.DefaultLang
-		if w.settings != nil {
-			if snap, err := w.settings.Get(ctx, req.GroupID); err == nil && snap.Settings.Language != "" {
-				lang = locale.Lang(snap.Settings.Language)
-			}
-		}
 		// Two forms. The short one answers "is it alive and how quick" and
 		// is what everyone from a group's owner downwards sees. The full
 		// breakdown is an operator's diagnostic — it exists to say WHICH
@@ -989,7 +1157,11 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 			final = locale.T(lang, "cmd.ping_result",
 				queueMS, processMS, sendMS, totalMS, receiveMS)
 		}
-		return client.editMessageText(ctx, req.GroupID, msgID, final, "")
+		editErr := client.editMessageText(ctx, req.GroupID, msgID, final, "")
+		if editErr == nil && req.PingDetailed {
+			w.relayPingToUserbot(ctx, req.GroupID)
+		}
+		return editErr
 
 	case models.ActionSendMessage:
 		fingerprint, duplicate := w.claimBotMessage(ctx, req, req.Reason)
@@ -1070,6 +1242,111 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 	}
 }
 
+// customTitleRetryDelay/customTitleMaxRetries back setCustomTitleWithRetry —
+// found live 2026-09-02 (via /joinallbots's own promote-then-tag flow):
+// promoteChatMember can return success before Telegram's own admin list has
+// actually propagated internally, so the very next setChatAdministratorCustomTitle
+// call rejects with "user is not an administrator" even though the promotion
+// genuinely succeeded moments earlier. A few hundred milliseconds is enough
+// margin in practice; capped at 3 attempts so a genuinely different failure
+// (or a persistently slow Telegram) doesn't hang this action indefinitely.
+const customTitleMaxRetries = 3
+
+// customTitleRetryDelay is a var, not a const, solely so tests can shrink it
+// (promotecustomtitle_test.go) instead of paying the real production delay
+// on every retry-path test run.
+var customTitleRetryDelay = 700 * time.Millisecond
+
+// setCustomTitleWithRetry calls setChatAdministratorCustomTitle, retrying
+// only the specific "not an administrator yet" propagation-lag error above —
+// a genuinely invalid title (over 16 chars, contains emoji) fails identically
+// on every attempt, so retrying that would just waste time before the same
+// best-effort "log and move on" the caller already does either way.
+func (w *Worker) setCustomTitleWithRetry(ctx context.Context, client *telegramClient, groupID, userID int64, title string) error {
+	var lastErr error
+	for attempt := range customTitleMaxRetries {
+		if attempt > 0 {
+			select {
+			case <-time.After(customTitleRetryDelay):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		err := client.setChatAdministratorCustomTitle(ctx, groupID, userID, title)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		var tgErr *telegramError
+		if !errors.As(err, &tgErr) || !strings.Contains(strings.ToLower(tgErr.Description), "not an administrator") {
+			return err // a different failure — retrying won't help, don't waste time
+		}
+	}
+	return lastErr
+}
+
+// relayPingToUserbot is ActionPing's optional fourth leg (2026-08-31,
+// explicit user request: "دستور ping اگه از طرف ادمین ربات بود اگه
+// userbot داخل اون گروه هم بود باید مثل همون جواب api bot بیاد جواب بده" —
+// if /ping came from the bot's [root] admin and a userbot is also in that
+// group, the userbot should reply too, the same way the Bot-API bot's
+// reply does). Best-effort and silent on failure: a real MTProto account
+// not answering is worth a log line for an operator, never a reason to
+// fail the /ping the Bot API already answered successfully.
+//
+// Deliberately does not pass this leg's own already-measured text through
+// — a same-day follow-up correction from the user: "ping رو باید براساس
+// همون سرویس خودش بده نه سرویس api روبات" (the userbot's ping must be its
+// own measurement, not the Bot API's). userbot-pool's own "ping_reply" op
+// measures its own real MTProto send round trip and composes its own
+// reply text — this call only tells it which group to do that in.
+//
+// 2026-09-01 explicit user follow-up: "اول اینکه وقتی پینگ میزنم هر
+// یوزرباتی که تو اون گروهه باید جواب بده" — every userbot account that is
+// actually a member of THIS group should reply, not just one resolved by
+// type. FindUserbotSlotsInGroup replaces the old
+// "presence check + resolveHelperSlot" pair below: it answers both
+// questions (is any userbot present, and if so which ones) in the one
+// query, and an empty result is already exactly the old "no userbot
+// present, do nothing" case — no separate presence check needed. Each
+// slot is relayed to independently and best-effort: one account's
+// failure (e.g. it fell out of the group, or is offline) must not stop
+// the others from being tried, matching this function's own pre-existing
+// silent-failure-per-account posture.
+//
+// 2026-09-02 real-incident fix ("چرا سرعت کم شده"): this call's own return
+// value was never used for anything (each userbot posts its ping reply as
+// a side effect via MTProto — the caller has nothing to build from the
+// response), yet the original loop still awaited every userbotagent.Call
+// synchronously, one slot after another, each with its own 15s timeout.
+// This function runs INSIDE w.handle — one of action-worker's limited
+// concurrent JetStream processing slots (MaxAckPending) — so a single
+// stale/offline registration (a leftover DB row for an account that no
+// longer runs, or one that fell out of the group) blocked that whole
+// slot for up to 15s per broken account on every /ping in that group,
+// measurably degrading the queue's overall throughput. Firing each call
+// in its own goroutine instead makes this function return immediately —
+// the fire-and-forget semantics this always had, just no longer paid for
+// synchronously.
+func (w *Worker) relayPingToUserbot(ctx context.Context, groupID int64) {
+	if w.pg == nil || w.js == nil {
+		return
+	}
+	slots, err := w.pg.FindUserbotSlotsInGroup(ctx, groupID)
+	if err != nil {
+		w.log.Warn("ping: userbot presence lookup failed", logger.Int64("group_id", groupID), logger.Error(err))
+		return
+	}
+	payload := map[string]any{"chat_id": groupID}
+	for _, slot := range slots {
+		go func() {
+			if _, err := userbotagent.Call(ctx, w.js, slot, "ping_reply", payload, 15*time.Second); err != nil {
+				w.log.Warn("ping: userbot relay failed", logger.Int64("group_id", groupID), logger.String("slot", slot), logger.Error(err))
+			}
+		}()
+	}
+}
+
 // NewWithConfig creates a Worker driven by a typed Config.
 func NewWithConfig(
 	js jetstream.JetStream,
@@ -1115,6 +1392,7 @@ func NewWithConfig(
 		cfg:               cfg,
 		bots:              bots,
 		pending:           pending,
+		instanceID:        newInstanceID(),
 		idempotencyTTL:    sharedcfg.Duration("ACTION_IDEMPOTENCY_TTL", 5*time.Minute),
 		aggregationWindow: sharedcfg.Duration("ACTION_AGGREGATION_WINDOW", 300*time.Millisecond),
 		log:               log,

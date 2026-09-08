@@ -3,6 +3,7 @@ package msganalyzer
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
@@ -10,6 +11,34 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/models"
 	"github.com/mrjvadi/antispamV2/shared/pgstore"
 )
+
+// tabchiStatusCache is the narrow slice of *redisstore.Store TabchiShouldBan
+// and recordTabchiEvidence need for their read-through/invalidated cache in
+// front of pgstore.TabchiStatus — kept as its own optional interface,
+// matching recentFeaturesPusher's own pattern in recentfeatures.go, so the
+// existing storeIface test mocks (which have no reason to model this cache)
+// keep satisfying storeIface unchanged.
+type tabchiStatusCache interface {
+	GetTabchiStatusCache(ctx context.Context, userID int64) (status string, found bool, err error)
+	SetTabchiStatusCache(ctx context.Context, userID int64, status string, ttl time.Duration) error
+	ClearTabchiStatusCache(ctx context.Context, userID int64) error
+}
+
+// tabchiStatusCacheTTL: TabchiShouldBan runs on every single message in
+// every group with BlockTabchi on, so this is a genuine per-message hot
+// path — but it also gates an automated ban, which makes it
+// security-relevant in a way most of this codebase's read caches are not:
+// a stale "not confirmed" answer lets a few more ad messages through
+// before the ban catches up. Kept short (seconds, not minutes) for that
+// reason, even though every write path that can actually change a user's
+// status (SetTabchiStatus's admin override, RecordTabchiEvidence's
+// auto-confirm/clear transition — see recordTabchiEvidence below) already
+// invalidates this cache directly; the TTL only bounds the damage from
+// whichever future write path forgets to. 10 seconds is enough to absorb
+// a burst of messages from the same user in the same group — the actual
+// hot-path benefit — without letting a missed invalidation stay wrong for
+// long.
+const tabchiStatusCacheTTL = 10 * time.Second
 
 // tabchi.go decides which Rule Engine violations count as evidence that a
 // user is a تبچی (Tabchi — an automated advertising account; see
@@ -95,6 +124,18 @@ func (a *Analyzer) recordTabchiEvidence(ctx context.Context, event models.TextEv
 				logger.Int64("user_id", event.UserID), logger.String("kind", kind))
 			continue
 		}
+		// Invalidate TabchiShouldBan's cache whenever this call could have
+		// changed the persisted status — the early-return no-op for an
+		// already-terminal (confirmed/cleared) user in
+		// pgstore.RecordTabchiEvidence means this is occasionally a no-op
+		// clear too, but that costs one cheap Redis DEL and is far simpler
+		// than threading "did status actually change" back out of pgstore.
+		if cache, ok := a.store.(tabchiStatusCache); ok && cache != nil {
+			if err := cache.ClearTabchiStatusCache(ctx, event.UserID); err != nil {
+				a.log.Debug("tabchi: status cache invalidation failed", logger.Error(err),
+					logger.Int64("user_id", event.UserID))
+			}
+		}
 		if newlyConfirmed {
 			a.log.Warn("tabchi: user confirmed",
 				logger.Int64("user_id", event.UserID),
@@ -157,13 +198,32 @@ func (a *Analyzer) publishBestEffort(ctx context.Context, req models.ActionReque
 // group has opted into acting on. Used by the two enforcement entry
 // points a user hits after being confirmed elsewhere — joining a group
 // (events-manager) and speaking in one.
-func TabchiShouldBan(ctx context.Context, pg *pgstore.Store, settings groupsettings.Settings, userID int64) bool {
+//
+// cache is optional (nil-safe): a caller with no Redis-backed cache
+// available (e.g. a test's fake store) simply always reads through to
+// Postgres, exactly like this function's pre-cache behavior. On a cache
+// hit or miss/error, this fails open toward Postgres — a Redis outage
+// must never make this run any less correctly than it did before caching
+// existed, only slower.
+func TabchiShouldBan(ctx context.Context, pg *pgstore.Store, cache tabchiStatusCache, settings groupsettings.Settings, userID int64) bool {
 	if pg == nil || !settings.BlockTabchi || userID == 0 {
 		return false
+	}
+	if cache != nil {
+		if status, found, err := cache.GetTabchiStatusCache(ctx, userID); err == nil && found {
+			return status == pgstore.TabchiConfirmed
+		}
 	}
 	status, err := pg.TabchiStatus(ctx, userID)
 	if err != nil {
 		return false // fail open — never block traffic on a bookkeeping lookup
+	}
+	if cache != nil {
+		if err := cache.SetTabchiStatusCache(ctx, userID, status, tabchiStatusCacheTTL); err != nil {
+			// Best-effort: this cache only ever smooths the hot path, so a
+			// failed write here must never affect the ban decision itself.
+			_ = err
+		}
 	}
 	return status == pgstore.TabchiConfirmed
 }

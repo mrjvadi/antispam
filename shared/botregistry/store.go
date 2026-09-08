@@ -154,12 +154,24 @@ func (s *Store) candidatesForGroup(ctx context.Context, groupID int64) ([]Candid
 
 // ── Health (prog.md §8) ────────────────────────────────────────────────────────
 
-func (s *Store) ReportHealth(ctx context.Context, h redisstore.BotHealth) error {
-	return s.redis.ReportBotHealth(ctx, h)
+// ReportHealth records instanceID's own pending/latency/success/error/
+// assigned-groups snapshot for h.BotID — see redisstore.ReportBotHealth's
+// doc comment for why this is keyed per-instance (fleet-wide horizontal
+// scaling means several instances can report for the same bot) and why it
+// never touches h.FloodUntil (use ReportFlood for that instead).
+func (s *Store) ReportHealth(ctx context.Context, instanceID string, h redisstore.BotHealth) error {
+	return s.redis.ReportBotHealth(ctx, instanceID, h)
 }
 
-func (s *Store) Heartbeat(ctx context.Context, botID int64) error {
-	return s.redis.Heartbeat(ctx, botID)
+// ReportFlood records that botID is in a Telegram FloodWait until "until" —
+// a fact about the bot's TOKEN, so it applies fleet-wide regardless of
+// which instance observed the 429.
+func (s *Store) ReportFlood(ctx context.Context, botID int64, until time.Time) error {
+	return s.redis.ReportBotFlood(ctx, botID, until)
+}
+
+func (s *Store) Heartbeat(ctx context.Context, instanceID string, botID int64) error {
+	return s.redis.Heartbeat(ctx, instanceID, botID)
 }
 
 // ── Action Bot selection (prog.md §9) ─────────────────────────────────────────

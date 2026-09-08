@@ -43,7 +43,13 @@ import (
 // positionally instead, and factored out to its own pure function so
 // this exact grammar is unit-testable without a live Handler/settings
 // store.
-func parseWarnSettingsArgs(args string) (limit int, mode string, durationSecs int) {
+// invalidDuration reports true only when a trailing duration was
+// EXPLICITLY given and it was zero or negative — found live 2026-09-06,
+// same bug class as /mute's own now-fixed one: durationSecs's own
+// zero-means-"leave unchanged" convention (see applyWarnSettings' doc
+// comment) meant "تنظیم اخطار 5 سکوت 0" silently left the duration exactly
+// as it already was, reporting success with no hint the "0" did nothing.
+func parseWarnSettingsArgs(args string) (limit int, mode string, durationSecs int, invalidDuration bool) {
 	fields := strings.Fields(commands.NormalizeDecimalDigits(args))
 	if len(fields) > 0 {
 		if n, err := commands.Atoi(fields[0]); err == nil && n > 0 {
@@ -58,11 +64,15 @@ func parseWarnSettingsArgs(args string) (limit int, mode string, durationSecs in
 		}
 	}
 	if mode != "" && len(fields) > 0 {
-		if d := parseDuration(strings.Join(fields, " ")); d > 0 {
+		rest := strings.Join(fields, " ")
+		if explicitNonPositiveDuration(rest) {
+			return limit, mode, 0, true
+		}
+		if d := parseDuration(rest); d > 0 {
 			durationSecs = d
 		}
 	}
-	return limit, mode, durationSecs
+	return limit, mode, durationSecs, false
 }
 
 // handleWarnSettingsCommand parses and applies «تنظیم اخطار …».
@@ -73,14 +83,41 @@ func (h *Handler) handleWarnSettingsCommand(ctx context.Context, event models.Co
 		return
 	}
 
-	limit, mode, durationSecs := parseWarnSettingsArgs(args)
+	limit, mode, durationSecs, invalidDuration := parseWarnSettingsArgs(args)
+	if invalidDuration {
+		h.replyAndCleanup(ctx, event, locale.T(h.langFor(ctx, event.ChatID), "cmd.invalid_duration"))
+		return
+	}
 
 	if limit == 0 && mode == "" {
 		h.replyAndCleanup(ctx, event, locale.T(h.langFor(ctx, event.ChatID), "cmd.warnset_usage"))
 		return
 	}
 
-	after, err := h.settings.UpdateSettings(ctx, event.ChatID, func(s *groupsettings.Settings) {
+	after, err := h.applyWarnSettings(ctx, event.ChatID, event.UserID, limit, mode, durationSecs)
+	if err != nil {
+		h.log.Error("warn settings update failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
+		return
+	}
+
+	lang := locale.Lang(after.Settings.Language)
+	action, secs := after.Settings.EffectiveWarnLimitAction()
+	actionLabel, _ := enumwords.DisplayWord("lock_mode", string(lang), string(action))
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.warnset_done",
+		after.Settings.WarnLimit, actionLabel, humanDuration(lang, secs)))
+}
+
+// applyWarnSettings writes the warn-limit escalation fields — limit>0 sets
+// WarnLimit, mode (a lock_mode catalog value) sets WarnLimitAction when
+// non-empty, durationSecs>0 sets WarnLimitDuration — the exact zero-means-
+// "leave unchanged" convention parseWarnSettingsArgs already established
+// for «تنظیم اخطار»'s own partial-argument grammar ("تنظیم اخطار سکوت" only
+// changes the mode, keeping whatever limit/duration the group already
+// had). Shared by handleWarnSettingsCommand (the typed command, above) and
+// paneladvwarn.go's panel controls (2026-09-03) so the two can never write
+// this field differently.
+func (h *Handler) applyWarnSettings(ctx context.Context, groupID, actorID int64, limit int, mode string, durationSecs int) (*groupsettings.Snapshot, error) {
+	after, err := h.settings.UpdateSettings(ctx, groupID, func(s *groupsettings.Settings) {
 		if limit > 0 {
 			s.WarnLimit = limit
 		}
@@ -94,24 +131,19 @@ func (h *Handler) handleWarnSettingsCommand(ctx context.Context, event models.Co
 		}
 	})
 	if err != nil {
-		h.log.Error("warn settings update failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
-		return
+		return nil, err
 	}
 
-	lang := locale.Lang(after.Settings.Language)
 	action, secs := after.Settings.EffectiveWarnLimitAction()
-	actionLabel, _ := enumwords.DisplayWord("lock_mode", string(lang), string(action))
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.warnset_done",
-		after.Settings.WarnLimit, actionLabel, humanDuration(lang, secs)))
-
 	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-		GroupID: event.ChatID, ActorID: event.UserID, Action: "warn_settings",
+		GroupID: groupID, ActorID: actorID, Action: "warn_settings",
 		Metadata: map[string]any{
 			"warn_limit": after.Settings.WarnLimit,
 			"escalation": string(action),
 			"duration":   secs,
 		},
 	})
+	return after, nil
 }
 
 // showWarnSettings reports the current configuration when «تنظیم اخطار» is

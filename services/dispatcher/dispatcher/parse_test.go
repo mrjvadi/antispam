@@ -75,3 +75,32 @@ func TestParseCommandDoesNotTreatOrdinaryTextAsCommand(t *testing.T) {
 		t.Fatalf("ordinary text parsed as command: (%q, %q)", cmd, args)
 	}
 }
+
+// TestSplitFirstToken pins the tokenizer routeText's unprefixed
+// custom-alias fallback relies on (see routeText's own doc comment on the
+// live bug this closed 2026-09-05: a bare, unprefixed «/setcommandword»
+// alias like «تست‌پینگ» silently never fired — only its "/"-prefixed form
+// did — because isCommandCandidate has no way to know about a per-group
+// alias and used to gate this whole path out before it ever reached
+// commands.ResolveForGroupLanguages). The redis-backed resolution itself
+// can't be unit-tested from this package (no fake *redisstore.Store — see
+// blacklist_test.go's own documented boundary); it was verified live
+// against the real fleet instead.
+func TestSplitFirstToken(t *testing.T) {
+	tests := []struct {
+		text      string
+		wantFirst string
+		wantRest  string
+	}{
+		{"تست‌پینگ", "تست‌پینگ", ""},
+		{"تست‌پینگ 123", "تست‌پینگ", "123"},
+		{"تست‌پینگ   دلیل هم اینجاست", "تست‌پینگ", "دلیل هم اینجاست"},
+		{"", "", ""},
+	}
+	for _, tt := range tests {
+		first, rest := splitFirstToken(tt.text)
+		if first != tt.wantFirst || rest != tt.wantRest {
+			t.Errorf("splitFirstToken(%q) = (%q, %q), want (%q, %q)", tt.text, first, rest, tt.wantFirst, tt.wantRest)
+		}
+	}
+}

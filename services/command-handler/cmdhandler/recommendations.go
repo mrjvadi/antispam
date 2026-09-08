@@ -35,7 +35,7 @@ func (h *Handler) renderRecommendations(ctx context.Context, lang locale.Lang, g
 	body := locale.T(lang, "cmd.rec_empty")
 
 	if h.pg != nil {
-		if stats, err := h.pg.GetRuleFalsePositiveStats(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate); err == nil && len(stats) > 0 {
+		if stats, err := h.getRuleFalsePositiveStatsCached(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate); err == nil && len(stats) > 0 {
 			lines := make([]string, 0, len(stats))
 			for _, s := range stats {
 				lines = append(lines, locale.TSafeHTML(lang, "cmd.rec_entry_line", s.RuleName, s.Dismissed, s.Total, s.DismissalRate*100))
@@ -95,7 +95,11 @@ func (h *Handler) renderRecommendations(ctx context.Context, lang locale.Lang, g
 		}
 	}
 
-	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHome}})
+	// Reached only from هوش مصنوعی (panelRouteAI) — Back returns there, not
+	// to the home menu, matching every other sub-screen's convention of
+	// returning to its real immediate parent (bug found by a structural
+	// audit: this used to hardcode panelRouteHome).
+	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteAI, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}})
 	return locale.T(lang, "cmd.rec_header", body), marshalKeyboard(rows)
 }
 

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -46,6 +47,7 @@ func newRegistry(longTextThreshold int) *rules.Registry {
 		rules.LinkRule{},
 		rules.FloodRule{},
 		rules.LongTextRule{Threshold: longTextThreshold},
+		rules.ShortTextRule{},
 		rules.ForwardedRule{},
 		rules.HashtagRule{},
 		rules.ProfanityRule{},
@@ -78,12 +80,20 @@ type storeIface interface {
 }
 
 type Analyzer struct {
-	js       jetstream.JetStream
-	pub      *publisher.Publisher
-	store    storeIface
-	mongo    *mongostore.Store
-	pg       *pgstore.Store
-	settings *groupsettings.Store
+	js    jetstream.JetStream
+	pub   *publisher.Publisher
+	store storeIface
+	mongo *mongostore.Store
+	pg    *pgstore.Store
+	// settings is groupsettings.SettingsGetter rather than the concrete
+	// *Store — every caller today (services/message-analyzer/cmd/main.go,
+	// work.go) hands this the real *groupsettings.Store; the interface
+	// exists so a test can inject a fake with no real Mongo/Redis behind
+	// it. (Plan 091 phase 3 item 2 briefly wrapped this in an in-process
+	// *groupsettings.LocalCache decorator; removed 2026-09-07 as redundant
+	// with the Redis cache-aside already inside Store.Get itself — see
+	// SettingsGetter's own doc comment in shared/groupsettings/store.go.)
+	settings groupsettings.SettingsGetter
 	registry *rules.Registry
 	cfg      sharedcfg.NATSConfig
 	// profanityByLang holds one word set per embedded language file (see
@@ -115,32 +125,187 @@ type Analyzer struct {
 	// later.
 	duplicateTTL time.Duration
 	log          *logger.Logger
+	// userbotIDs caches every services/userbot-pool account's Telegram user
+	// id (pgstore.ListUserbotAccountIDs, bots rows with mode='userbot') —
+	// this project's own MTProto infrastructure, never a real spammer, so
+	// it must be immune to every automated Rule Engine action fleet-wide
+	// (2026-08-31, "نه بن بشن نه چیزی"). Refreshed periodically by
+	// refreshUserbotAccounts (started from Start()) rather than queried per
+	// message: this runs on every single text/media event the whole fleet
+	// processes, so a Postgres round trip here is not acceptable. An
+	// atomic.Pointer (not a mutex, unlike profanityMu above) since this is
+	// a pure read-mostly swap — one background writer, many concurrent
+	// readers on the hot per-message path — with no lazy per-key
+	// compute-on-miss step the way profanityUnions has.
+	//
+	// isUserbotAccount itself (the hot-path reader below) stays a pure
+	// local read with zero Redis calls — deliberately, see
+	// refreshUserbotAccounts' own doc comment for why this is a soft
+	// cross-instance-state case (every replica already converges to an
+	// identical set from the same Postgres source of truth) handled by
+	// syncing the periodic *refresh*, not the per-message *read*.
+	userbotIDs atomic.Pointer[map[int64]struct{}]
+	// redisCache is the same *redisstore.Store handed to New() as `store`
+	// (storeIface only exposes a handful of dedup/flood/cross-group
+	// methods; this concrete field exists so refreshUserbotAccounts can
+	// reach the userbot-accounts cache-aside helpers — see
+	// shared/redisstore/userbotaccountscache.go — without widening
+	// storeIface or its test doubles). Nil is a safe, handled fallback
+	// (NewWithStore/NewWithConfig's test paths, or a caller built without
+	// Redis): refreshUserbotAccounts just queries Postgres directly, same
+	// as before this cache existed.
+	redisCache *redisstore.Store
+	// violationEvidenceBatch* are the batch consumer's
+	// (violationevidencebatch.go) thresholds/knobs — same shape and same
+	// reasoning as dispatcher's groupMemberBatch* fields (see
+	// services/dispatcher/dispatcher/dispatcher.go's own doc comments),
+	// just for violation-evidence Mongo writes instead of group-member
+	// Postgres writes. Defaults are deliberately smaller/slower than the
+	// group-member consumer's 200/300ms: a violation only exists for
+	// messages the Rule Engine actually flagged, a small minority of all
+	// traffic, so a much smaller batch size (50) comfortably drains under
+	// normal load, and a longer max-wait (2s) is fine because nothing reads
+	// violation_evidence live (see archiveViolations' own doc comment) — a
+	// couple of extra seconds of staleness for a write-only audit trail
+	// costs nothing.
+	violationEvidenceBatchSize          int
+	violationEvidenceBatchMaxWait       time.Duration
+	violationEvidenceBatchAckWait       time.Duration
+	violationEvidenceBatchMaxAckPending int
 }
 
-func New(js jetstream.JetStream, pub *publisher.Publisher, store *redisstore.Store, mongo *mongostore.Store, pg *pgstore.Store, settings *groupsettings.Store, cfg sharedcfg.NATSConfig, log *logger.Logger) *Analyzer {
+// isUserbotAccount reports whether userID is one of this fleet's own
+// services/userbot-pool accounts (see userbotIDs' own doc comment) — the
+// same Rule-Engine immunity tier as isExempt/isVIP/isGroupAdmin, checked
+// alongside them at every call site. A nil cache (never refreshed yet —
+// e.g. NewWithStore's test-only construction, which has no pg store at
+// all) safely reports false rather than panicking.
+func (a *Analyzer) isUserbotAccount(userID int64) bool {
+	m := a.userbotIDs.Load()
+	if m == nil {
+		return false
+	}
+	_, ok := (*m)[userID]
+	return ok
+}
+
+// refreshUserbotAccounts reloads userbotIDs and swaps it in atomically.
+// Best-effort throughout: any failure logs (where a.log is available) and
+// leaves the previous cache in place rather than clearing it — losing the
+// immunity list on a transient hiccup would be far worse than serving one
+// slightly-stale copy.
+//
+// Prefers the shared Redis cache (shared/redisstore/userbotaccountscache.go)
+// over a direct Postgres query — NOT for the per-message hot path (see
+// userbotIDs' own doc comment: isUserbotAccount never touches Redis), but
+// so that across this fleet's replicas, only the one whose local refresh
+// happens to land on an expired/missing Redis key actually queries
+// Postgres; every other replica's own independent-schedule tick then
+// adopts that same published snapshot via a cheap Redis read instead of
+// running its own separate Postgres query. This converges every replica
+// on one identical snapshot per cache window instead of N
+// independently-timed (if usually similar) ones, and cuts Postgres load
+// roughly by a factor of the fleet size in the process.
+func (a *Analyzer) refreshUserbotAccounts(ctx context.Context) {
+	if a.redisCache != nil {
+		if ids, found, err := a.redisCache.GetUserbotAccountsCache(ctx); err == nil && found {
+			a.storeUserbotIDs(ids)
+			return
+		}
+	}
+	if a.pg == nil {
+		return
+	}
+	ids, err := a.pg.ListUserbotAccountIDs(ctx)
+	if err != nil {
+		if a.log != nil {
+			a.log.Warn("userbot account refresh failed — keeping previous cache", logger.Error(err))
+		}
+		return
+	}
+	a.storeUserbotIDs(ids)
+	if a.redisCache != nil {
+		if err := a.redisCache.SetUserbotAccountsCache(ctx, ids, userbotAccountsCacheTTL); err != nil && a.log != nil {
+			a.log.Debug("userbot accounts cache: write-through failed", logger.Error(err))
+		}
+	}
+}
+
+// storeUserbotIDs builds the lookup set and swaps it into userbotIDs —
+// shared by both of refreshUserbotAccounts' sources (a Redis hit, or a
+// fresh Postgres fetch).
+func (a *Analyzer) storeUserbotIDs(ids []int64) {
+	set := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	a.userbotIDs.Store(&set)
+}
+
+// userbotRefreshInterval is how often refreshUserbotAccounts re-polls
+// (Redis first, Postgres on a miss) from Start()'s background loop —
+// frequent enough that a newly provisioned userbot account
+// (services/userbot-pool/userbotpool/service.go's own UpsertBotRegistry
+// call) gains immunity within a minute of registering, without adding a
+// per-message database round trip.
+const userbotRefreshInterval = 60 * time.Second
+
+// userbotAccountsCacheTTL is deliberately longer than userbotRefreshInterval
+// itself: replicas' own refresh tickers are not synchronized with each
+// other, so a value written by whichever replica's tick happened to miss
+// the cache must still be there when every other replica's own,
+// differently-offset tick comes around up to one full
+// userbotRefreshInterval later. Doubling the interval comfortably covers
+// that worst-case offset without the cache going stale enough to matter —
+// this is a read-mostly reflection of Postgres that changes on the order
+// of weeks/months (an operator provisioning or retiring a userbot
+// account), not something that needs sub-minute precision.
+const userbotAccountsCacheTTL = 2 * userbotRefreshInterval
+
+func New(js jetstream.JetStream, pub *publisher.Publisher, store *redisstore.Store, mongo *mongostore.Store, pg *pgstore.Store, settings groupsettings.SettingsGetter, cfg sharedcfg.NATSConfig, log *logger.Logger) *Analyzer {
 	longTextThreshold := sharedcfg.Int("LONG_TEXT_THRESHOLD", 4000)
+
+	// violationEvidenceBatchMaxAckPending is clamped to at least
+	// violationEvidenceBatchSize — same JetStream constraint dispatcher's
+	// groupMemberBatchMaxAckPending guards against (see its own doc
+	// comment): a value smaller than the batch size would silently shrink
+	// every Fetch below what violationEvidenceBatchSize asks for.
+	violationEvidenceBatchSize := sharedcfg.Int("VIOLATION_EVIDENCE_BATCH_SIZE", 50)
+	if violationEvidenceBatchSize < 1 {
+		violationEvidenceBatchSize = 1
+	}
+	violationEvidenceBatchMaxAckPending := sharedcfg.Int("VIOLATION_EVIDENCE_BATCH_MAX_ACK_PENDING", 500)
+	if violationEvidenceBatchMaxAckPending < violationEvidenceBatchSize {
+		violationEvidenceBatchMaxAckPending = violationEvidenceBatchSize
+	}
+
 	a := &Analyzer{
-		js:                        js,
-		pub:                       pub,
-		store:                     store,
-		mongo:                     mongo,
-		pg:                        pg,
-		settings:                  settings,
-		registry:                  newRegistry(longTextThreshold),
-		cfg:                       cfg,
-		profanityByLang:           profanity.Load(),
-		profanityUnions:           map[string]map[string]struct{}{},
-		crossGroupThreshold:       sharedcfg.Int("CROSS_GROUP_THRESHOLD", 3),
-		crossGroupTTL:             sharedcfg.Duration("CROSS_GROUP_TTL", 120*time.Second),
-		longTextThreshold:         longTextThreshold,
-		maxLinks:                  sharedcfg.Int("MAX_LINKS_ALLOWED", 3),
-		maxHashtagsAllowed:        sharedcfg.Int("MAX_HASHTAGS_ALLOWED", 5),
-		floodMax:                  sharedcfg.Int("FLOOD_MAX_MSGS", 10),
-		floodWindow:               sharedcfg.Duration("FLOOD_WINDOW", 10*time.Second),
-		dedupTTL:                  sharedcfg.Duration("REDIS_DEDUP_TTL", 120*time.Second),
-		duplicateTTL:              sharedcfg.Duration("DUPLICATE_MSG_TTL", 10*time.Minute),
-		reviewConfidenceThreshold: sharedcfg.Float("REVIEW_CONFIDENCE_THRESHOLD", 0.7),
-		log:                       log,
+		js:                                  js,
+		pub:                                 pub,
+		store:                               store,
+		redisCache:                          store,
+		mongo:                               mongo,
+		pg:                                  pg,
+		settings:                            settings,
+		registry:                            newRegistry(longTextThreshold),
+		cfg:                                 cfg,
+		profanityByLang:                     profanity.Load(),
+		profanityUnions:                     map[string]map[string]struct{}{},
+		crossGroupThreshold:                 sharedcfg.Int("CROSS_GROUP_THRESHOLD", 3),
+		crossGroupTTL:                       sharedcfg.Duration("CROSS_GROUP_TTL", 120*time.Second),
+		longTextThreshold:                   longTextThreshold,
+		maxLinks:                            sharedcfg.Int("MAX_LINKS_ALLOWED", 3),
+		maxHashtagsAllowed:                  sharedcfg.Int("MAX_HASHTAGS_ALLOWED", 5),
+		floodMax:                            sharedcfg.Int("FLOOD_MAX_MSGS", 10),
+		floodWindow:                         sharedcfg.Duration("FLOOD_WINDOW", 10*time.Second),
+		dedupTTL:                            sharedcfg.Duration("REDIS_DEDUP_TTL", 120*time.Second),
+		duplicateTTL:                        sharedcfg.Duration("DUPLICATE_MSG_TTL", 10*time.Minute),
+		reviewConfidenceThreshold:           sharedcfg.Float("REVIEW_CONFIDENCE_THRESHOLD", 0.7),
+		violationEvidenceBatchSize:          violationEvidenceBatchSize,
+		violationEvidenceBatchMaxWait:       sharedcfg.Duration("VIOLATION_EVIDENCE_BATCH_MAX_WAIT", 2*time.Second),
+		violationEvidenceBatchAckWait:       sharedcfg.Duration("VIOLATION_EVIDENCE_BATCH_ACK_WAIT", 60*time.Second),
+		violationEvidenceBatchMaxAckPending: violationEvidenceBatchMaxAckPending,
+		log:                                 log,
 	}
 	// Optional supplement on top of the embedded "en" list — see
 	// profanity.go's own doc comment on why an external file is no longer
@@ -148,6 +313,12 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, store *redisstore.Sto
 	if path := sharedcfg.Env("PROFANITY_LIST_PATH", ""); path != "" {
 		_ = a.loadProfanity(path)
 	}
+	// Seed userbotIDs synchronously so the very first messages handled
+	// after startup already have the immunity list, rather than waiting up
+	// to userbotRefreshInterval for Start()'s background loop to populate
+	// it. Best-effort like every other refresh — see the function's own
+	// doc comment.
+	a.refreshUserbotAccounts(context.Background())
 	return a
 }
 
@@ -207,7 +378,19 @@ func (a *Analyzer) Start(ctx context.Context) error {
 	}
 
 	a.log.Info("message-analyzer started")
-	textCC, err := textConsumer.Consume(func(msg jetstream.Msg) { a.handle(ctx, msg) })
+
+	// Bounded worker pools per Consume() callback (plan 091, Phase 2): each
+	// pool's N goroutines run the exact existing a.handle/a.handleMedia body
+	// off a small buffered channel instead of the Consume callback running
+	// it inline. Both default to 1, which is behaviorally identical to the
+	// pre-pool code (one goroutine, one message at a time) — see
+	// msgWorkerPool's own doc comment and plan 091's Migration Plan for why
+	// this ships as a no-op until an operator deliberately raises either.
+	textWorkerCount := sharedcfg.Int("MSGANALYZER_TEXT_WORKER_COUNT", 1)
+	textPool := newMsgWorkerPool("text", textWorkerCount, func(msg jetstream.Msg) { a.handle(ctx, msg) }, a.log)
+	defer textPool.close()
+
+	textCC, err := textConsumer.Consume(func(msg jetstream.Msg) { textPool.submit(msg) })
 	if err != nil {
 		return fmt.Errorf("consume: %w", err)
 	}
@@ -224,12 +407,54 @@ func (a *Analyzer) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("media consumer: %w", err)
 	}
-	mediaCC, err := mediaConsumer.Consume(func(msg jetstream.Msg) { a.handleMedia(ctx, msg) })
+
+	mediaWorkerCount := sharedcfg.Int("MSGANALYZER_MEDIA_WORKER_COUNT", 1)
+	mediaPool := newMsgWorkerPool("media", mediaWorkerCount, func(msg jetstream.Msg) { a.handleMedia(ctx, msg) }, a.log)
+	defer mediaPool.close()
+
+	mediaCC, err := mediaConsumer.Consume(func(msg jetstream.Msg) { mediaPool.submit(msg) })
 	if err != nil {
 		return fmt.Errorf("consume media: %w", err)
 	}
 	defer mediaCC.Stop()
+
+	// Third, independent JetStream consumer (Lever 2 batching, Bucket C
+	// item 1) — same "one Consume/Fetch loop per data path" shape as the
+	// text/media pair above and as dispatcher's own raw-update/
+	// group-member-batch pair. Runs in its own goroutine so a slow or
+	// stalled Mongo batch write never blocks text/media analysis, and vice
+	// versa.
+	violationEvidenceBatchDone := make(chan struct{})
+	go func() {
+		defer close(violationEvidenceBatchDone)
+		a.runViolationEvidenceBatchConsumer(ctx)
+	}()
+
+	// Periodic userbot-account refresh (see userbotIDs' own doc comment) —
+	// keeps the fleet-wide userbot immunity list current (new accounts
+	// registering, retired ones removed) without a per-message Postgres
+	// round trip. New() already seeded it once synchronously at startup;
+	// this loop is what keeps it from ever going stale for a long-running
+	// process.
+	go func() {
+		ticker := time.NewTicker(userbotRefreshInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				a.refreshUserbotAccounts(ctx)
+			}
+		}
+	}()
+
 	<-ctx.Done()
+	// Wait for the batch consumer's own loop to notice ctx.Done() (bounded
+	// by violationEvidenceBatchMaxWait between checks) and finish any
+	// in-flight Ack/Nak calls before returning — same reasoning as
+	// dispatcher's own <-groupMemberBatchDone wait.
+	<-violationEvidenceBatchDone
 	return nil
 }
 
@@ -248,7 +473,7 @@ func (a *Analyzer) handleMedia(ctx context.Context, msg jetstream.Msg) {
 	}
 	snap := a.resolveSnapshot(ctx, event.ChatID)
 	settings := snap.Settings
-	if !settings.AntiSpamEnabled || isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || isGroupAdmin(snap.Admins, event.UserID) || event.FileUniqueID == "" {
+	if !settings.AntiSpamEnabled || isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || isGroupAdmin(snap.Admins, event.UserID) || a.isUserbotAccount(event.UserID) || event.FileUniqueID == "" {
 		_ = msg.Ack()
 		return
 	}
@@ -300,7 +525,7 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	// (deleting a message is exactly the kind of automated action
 	// exemption exists to opt a trusted user out of) — checked before
 	// filters now, not after (2026-08-13 fix, see below).
-	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || isGroupAdmin(snap.Admins, event.UserID) {
+	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || isGroupAdmin(snap.Admins, event.UserID) || a.isUserbotAccount(event.UserID) {
 		_ = msg.Ack()
 		return
 	}
@@ -311,7 +536,8 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	// an explicitly trusted user outranks a shared detection verdict — and
 	// before any rule evaluation, since nothing about this message's
 	// content changes the outcome.
-	if TabchiShouldBan(ctx, a.pg, settings, event.UserID) {
+	tabchiCache, _ := a.store.(tabchiStatusCache)
+	if TabchiShouldBan(ctx, a.pg, tabchiCache, settings, event.UserID) {
 		ban := models.ActionRequest{
 			GroupID: event.ChatID, UserID: event.UserID, Action: models.ActionBan,
 			Reason: "tabchi: confirmed advertising account", RuleName: "tabchi",
@@ -493,27 +719,42 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	}
 }
 
-// archiveViolations writes the flagged message and its evidence to Mongo.
-// Clean messages (no violations) are never archived. Mongo is best-effort —
-// a write failure here must never block the moderation pipeline.
+// archiveViolations writes the flagged message to Mongo and publishes its
+// evidence for the batch consumer to persist. Clean messages (no
+// violations) are never archived.
+//
+// Lever 2 batching (Bucket C, this task): ArchiveMessage below is
+// deliberately UNCHANGED — still a synchronous, inline a.mongo call, still
+// best-effort (a write failure here must never block the moderation
+// pipeline) — because it has a real read path (GetArchivedMessageText,
+// behind command-handler's profanity-reveal button) that needs
+// near-immediate durability. Only the SaveViolationEvidence half below was
+// decoupled: a repo-wide audit confirmed violation_evidence has no read
+// path anywhere (Review Queue reads Postgres, not Mongo), so it is
+// genuinely write-only telemetry, safe to batch. See
+// models.ViolationEvidenceRecordedEvent's own doc comment and this
+// package's violationevidencebatch.go consumer for the full mechanism.
 func (a *Analyzer) archiveViolations(ctx context.Context, event models.TextEvent, hash string, violations []models.Violation, normalizerVersion string) {
-	if a.mongo == nil || len(violations) == 0 {
+	if len(violations) == 0 {
 		return
 	}
 
-	if err := a.mongo.ArchiveMessage(ctx, mongostore.MessageArchiveDoc{
-		GroupID:        event.ChatID,
-		UserID:         event.UserID,
-		MessageID:      event.MessageID,
-		Text:           event.Text,
-		NormalizedHash: hash,
-		Entities:       event.Entities,
-	}); err != nil {
-		a.log.Warn("mongo archive message failed", logger.Error(err))
+	if a.mongo != nil {
+		if err := a.mongo.ArchiveMessage(ctx, mongostore.MessageArchiveDoc{
+			GroupID:        event.ChatID,
+			UserID:         event.UserID,
+			MessageID:      event.MessageID,
+			Text:           event.Text,
+			NormalizedHash: hash,
+			Entities:       event.Entities,
+		}); err != nil {
+			a.log.Warn("mongo archive message failed", logger.Error(err))
+		}
 	}
 
 	for _, v := range violations {
-		if err := a.mongo.SaveViolationEvidence(ctx, mongostore.ViolationEvidenceDoc{
+		a.publishViolationEvidence(ctx, models.ViolationEvidenceRecordedEvent{
+			Envelope:          models.NewEventEnvelope("message-analyzer", event.UpdateID, 0),
 			GroupID:           event.ChatID,
 			UserID:            event.UserID,
 			ViolationType:     string(v.Type),
@@ -523,9 +764,25 @@ func (a *Analyzer) archiveViolations(ctx context.Context, event models.TextEvent
 			SourceService:     "message-analyzer",
 			RefMessageID:      event.MessageID,
 			NormalizerVersion: normalizerVersion,
-		}); err != nil {
-			a.log.Warn("mongo save violation evidence failed", logger.Error(err))
-		}
+		})
+	}
+}
+
+// publishViolationEvidence replaces the old synchronous
+// a.mongo.SaveViolationEvidence call archiveViolations used to make inline
+// — see that function's own doc comment. Best-effort and non-blocking,
+// matching this whole pipeline's pre-existing "Mongo is best-effort"
+// contract exactly: a publish failure here must never block moderation.
+// Guarded on a.pub, not a.mongo — publishing does not itself need Mongo to
+// be configured on THIS process; the batch consumer that eventually writes
+// the event is what needs Mongo, and that is its own, independent concern
+// (see violationevidencebatch.go).
+func (a *Analyzer) publishViolationEvidence(ctx context.Context, evt models.ViolationEvidenceRecordedEvent) {
+	if a.pub == nil {
+		return
+	}
+	if err := a.pub.Publish(ctx, models.SubjectViolationEvidenceRecorded, evt); err != nil {
+		a.log.Warn("violation evidence publish failed", logger.Error(err))
 	}
 }
 
@@ -579,6 +836,7 @@ func (a *Analyzer) buildPipelineContext(ctx context.Context, event models.TextEv
 		FloodMax:                resolveIntPtr(settings.FloodMaxMsgs, a.floodMax),
 		CrossGroupThreshold:     a.crossGroupThreshold,
 		MaxTextLength:           resolveIntPtr(settings.MaxTextLength, 0),
+		MinTextLength:           resolveIntPtr(settings.MinTextLength, 0),
 		Profanity:               a.profanityFor(settings.Language),
 		DryRun:                  settings.DryRunEnabled,
 		ShadowNormalizerVersion: normalizer.Version,
@@ -751,7 +1009,7 @@ func (a *Analyzer) AnalyzeWithSettings(ctx context.Context, event models.TextEve
 	// match below; short-circuit before any rule runs, same shape as the
 	// normalized=="" early return below. Checked before filters now, not
 	// after (2026-08-13 fix, see handle()'s own matching comment).
-	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) {
+	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || a.isUserbotAccount(event.UserID) {
 		return &AnalysisResult{}, nil
 	}
 
@@ -812,7 +1070,7 @@ func NewWithConfig(
 	store storeIface,
 	mongo *mongostore.Store,
 	pg *pgstore.Store,
-	settings *groupsettings.Store,
+	settings groupsettings.SettingsGetter,
 	cfg sharedcfg.NATSConfig,
 	acfg Config,
 	log *logger.Logger,

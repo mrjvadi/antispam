@@ -131,6 +131,25 @@ func (h *Handler) fanOutModerationAction(ctx context.Context, action models.Acti
 	return len(groupIDs)
 }
 
+// refuseIfFleetAccount is /globalban's and /globalmute's own guard against
+// targeting one of this fleet's own accounts (pgstore.IsFleetAccount — a
+// userbot account or one of this fleet's own Bot-API bots) — same reasoning
+// as handler.go's identical check ahead of its own single-group harmful
+// actions: refuse before ever publishing anything, not after. Returns true
+// (and has already replied) when the command must stop here.
+func (h *Handler) refuseIfFleetAccount(ctx context.Context, chatID, botID int64, lang locale.Lang, targetID int64) bool {
+	isFleet, err := h.isFleetAccountCached(ctx, targetID)
+	if err != nil {
+		h.log.Warn("global action: fleet-account target check failed — allowing (fail-open)", logger.Error(err), logger.Int64("target_id", targetID))
+		return false
+	}
+	if !isFleet {
+		return false
+	}
+	h.replyDM(ctx, chatID, botID, locale.T(lang, "cmd.mod_target_protected_fleet"))
+	return true
+}
+
 func (h *Handler) handleGlobalBanCommand(ctx context.Context, event models.CommandEvent) {
 	botID, lang, ok := h.globalCommandPreamble(ctx, event)
 	if !ok {
@@ -139,6 +158,9 @@ func (h *Handler) handleGlobalBanCommand(ctx context.Context, event models.Comma
 	targetID, rest, ok := parseGlobalTargetArgs(event.Args)
 	if !ok {
 		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_global_usage"))
+		return
+	}
+	if h.refuseIfFleetAccount(ctx, event.ChatID, botID, lang, targetID) {
 		return
 	}
 	reason := rest
@@ -223,9 +245,21 @@ func (h *Handler) handleGlobalMuteCommand(ctx context.Context, event models.Comm
 		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_global_usage"))
 		return
 	}
+	if h.refuseIfFleetAccount(ctx, event.ChatID, botID, lang, targetID) {
+		return
+	}
+	// Found live 2026-09-06 (same bug as the now-fixed single-group /mute):
+	// an explicit "0" or negative duration is indistinguishable from "none
+	// given" once parseDuration returns it, and the very next line used to
+	// default THAT straight into a real 1-hour mute — fleet-wide, across
+	// every group this bot manages, from a typo. Reject it outright instead.
+	if explicitNonPositiveDuration(rest) {
+		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.invalid_duration"))
+		return
+	}
 	duration := parseDuration(rest)
 	if duration == 0 {
-		duration = 3600 // same default handler.go's single-group /mute falls back to
+		duration = 3600 // no duration given at all — same default handler.go's single-group /mute used to fall back to
 	}
 	n := h.fanOutModerationAction(ctx, models.ActionMute, targetID, duration, fmt.Sprintf("global mute by super-admin %d", event.UserID))
 	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalmute_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), n))
@@ -263,13 +297,30 @@ func (h *Handler) handleGlobalExemptCommand(ctx context.Context, event models.Co
 		h.log.Warn("global exempt: failed to list groups", logger.Error(err))
 		return
 	}
-	for _, targetID := range targetIDs {
-		for _, groupID := range groupIDs {
+	// Parallel across GROUPS, sequential across targets within each group —
+	// and that nesting is load-bearing, not incidental. AddExemption is a
+	// groupsettings.UpdateSettings call, i.e. a read-modify-write of that
+	// one group's settings document, so two goroutines exempting two
+	// different users in the SAME group would race and silently lose one of
+	// the two exemptions. Different groups are different documents and
+	// never conflict, which is exactly the axis parallelised here. The
+	// loops were nested the other way round before (targets outer, groups
+	// inner); swapping them changes only the order the writes are issued
+	// in, never the final state or the reply below, since every
+	// (group, target) write is independent of every other.
+	//
+	// The win: this used to be up to maxGlobalBulkTargets (50) × every
+	// group in the fleet strictly-sequential datastore round trips on one
+	// JetStream processing slot, which passes CMD_ACK_WAIT long before it
+	// finishes and gets the whole command redelivered mid-fan-out.
+	parallelDo(len(groupIDs), storeFanoutConcurrency, func(i int) {
+		groupID := groupIDs[i]
+		for _, targetID := range targetIDs {
 			if _, err := h.settings.AddExemption(ctx, groupID, targetID, event.UserID, rest); err != nil {
 				h.log.Warn("global exempt: failed for group", logger.Int64("group_id", groupID), logger.Error(err))
 			}
 		}
-	}
+	})
 	if len(targetIDs) == 1 {
 		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalexempt_done", locale.Mention(targetIDs[0], h.userLabel(ctx, 0, targetIDs[0])), len(groupIDs)))
 		return
@@ -300,6 +351,15 @@ func (h *Handler) handleGlobalTitleCommand(ctx context.Context, event models.Com
 		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.panel_error"))
 		return
 	}
+	if h.redis != nil {
+		// globalTitle (titles.go) caches GetGlobalTitle for up to
+		// globalTitleCacheTTL; invalidate here so /info and /id show the
+		// new title immediately instead of a stale one for the rest of
+		// that window.
+		if err := h.redis.ClearGlobalTitleCache(ctx, targetID); err != nil {
+			h.log.Warn("global title: clear cache failed", logger.Error(err), logger.Int64("user_id", targetID))
+		}
+	}
 	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globaltitle_done",
 		locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), title))
 }
@@ -323,11 +383,16 @@ func (h *Handler) handleGlobalUnexemptCommand(ctx context.Context, event models.
 		h.log.Warn("global unexempt: failed to list groups", logger.Error(err))
 		return
 	}
-	for _, groupID := range groupIDs {
+	// One write per group, fanned out concurrently — same reasoning as
+	// handleGlobalExemptCommand's own loop above, and safe for the same
+	// reason: each iteration read-modify-writes a different group's own
+	// settings document, so no two goroutines ever touch the same one.
+	parallelDo(len(groupIDs), storeFanoutConcurrency, func(i int) {
+		groupID := groupIDs[i]
 		if _, err := h.settings.RemoveExemption(ctx, groupID, targetID); err != nil {
 			h.log.Warn("global unexempt: failed for group", logger.Int64("group_id", groupID), logger.Error(err))
 		}
-	}
+	})
 	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalunexempt_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), len(groupIDs)))
 }
 
@@ -383,6 +448,15 @@ func (h *Handler) handleGlobalPauseCommand(ctx context.Context, event models.Com
 		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.panel_error"))
 		return
 	}
+	// action-worker's per-instance reads all go through a shared Redis
+	// cache-aside (shared/redisstore's System Flag cache) — invalidate it
+	// so every instance's very next automated action sees the pause
+	// immediately instead of up to systemFlagCacheTTL later.
+	if h.redis != nil {
+		if err := h.redis.ClearSystemFlagCache(ctx, pgstore.FlagGlobalAutomationPause); err != nil {
+			h.log.Warn("global pause: cache invalidation failed", logger.Error(err))
+		}
+	}
 	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalpause_done"))
 }
 
@@ -406,6 +480,13 @@ func (h *Handler) handleGlobalResumeCommand(ctx context.Context, event models.Co
 		h.log.Error("global resume: failed to clear flag", logger.Error(err))
 		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.panel_error"))
 		return
+	}
+	// Same reasoning as handleGlobalPauseCommand above: make the resume
+	// visible to every action-worker instance's cache immediately.
+	if h.redis != nil {
+		if err := h.redis.ClearSystemFlagCache(ctx, pgstore.FlagGlobalAutomationPause); err != nil {
+			h.log.Warn("global resume: cache invalidation failed", logger.Error(err))
+		}
 	}
 	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalresume_done"))
 }

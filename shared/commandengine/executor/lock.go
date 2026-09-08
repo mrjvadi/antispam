@@ -52,10 +52,12 @@ type LockDeps struct {
 	// unconditional call site.
 	SplitTopicQualifier func(args string) (remainder string, topicScoped bool)
 	// SplitLockMode matches cmdhandler's own splitLockMode (lockmode.go)
-	// — strips a trailing اخطار/سکوت/مسدود/اخراج/حذف mode word. Only ever
-	// consulted when def.SupportsLockMode() is true (the "lock"
-	// direction; "unlock" never parses one).
-	SplitLockMode func(args string) (remainder, mode string)
+	// — strips a trailing اخطار/سکوت/مسدود/اخراج/حذف mode word, plus (plan
+	// 090) an optional trailing custom duration after the mute mode word
+	// specifically ("قفل لینک سکوت 30"). Only ever consulted when
+	// def.SupportsLockMode() is true (the "lock" direction; "unlock" never
+	// parses one).
+	SplitLockMode func(args string) (remainder, mode string, durationSeconds int)
 	// ResolveLockCommand matches cmdhandler's own resolveLockCommand
 	// (isLockAllWord + resolveLockToggleWord + findToggle), reduced to a
 	// plain string key so this package never needs cmdhandler's
@@ -73,11 +75,11 @@ type LockDeps struct {
 	// locked reports which direction (true = enable this lock).
 	HandleLockNameCommand func(ctx context.Context, event models.CommandEvent, toggleKey string, locked bool)
 	// HandleLockModeCommand matches cmdhandler's own handleLockModeCommand
-	// (lockmode.go) — "قفل <name> <mode>", writing both the toggle and
-	// its PolicySpec (Action/Delete/Duration). Only ever called on the
-	// "lock" direction (see SplitLockMode's own doc comment: "unlock"
-	// never produces a non-empty mode to trigger this).
-	HandleLockModeCommand func(ctx context.Context, event models.CommandEvent, toggleKey string, mode string)
+	// (lockmode.go) — "قفل <name> <mode> [duration]", writing both the
+	// toggle and its PolicySpec (Action/Delete/Duration). Only ever called
+	// on the "lock" direction (see SplitLockMode's own doc comment:
+	// "unlock" never produces a non-empty mode to trigger this).
+	HandleLockModeCommand func(ctx context.Context, event models.CommandEvent, toggleKey string, mode string, durationSeconds int)
 	// HandleLockNameCommandForTopic matches cmdhandler's own
 	// handleLockNameCommandForTopic (locktext.go) — "قفل <name> این
 	// تاپیک" / "unlock <name> topic", writing
@@ -129,8 +131,9 @@ func ExecuteLock(ctx context.Context, deps LockDeps, def *registry.Definition, e
 	// would be contradictory, matching handler.go's own
 	// `if action == models.ActionLockGroup` gate around this call.
 	var mode string
+	var modeDurationSecs int
 	if def.SupportsLockMode() && deps.SplitLockMode != nil {
-		lockArgs, mode = deps.SplitLockMode(lockArgs)
+		lockArgs, mode, modeDurationSecs = deps.SplitLockMode(lockArgs)
 	}
 
 	toggleKey, groupWide, ok := deps.ResolveLockCommand(lockArgs)
@@ -169,7 +172,7 @@ func ExecuteLock(ctx context.Context, deps LockDeps, def *registry.Definition, e
 
 	if mode != "" {
 		if deps.HandleLockModeCommand != nil {
-			deps.HandleLockModeCommand(ctx, event, toggleKey, mode)
+			deps.HandleLockModeCommand(ctx, event, toggleKey, mode, modeDurationSecs)
 		}
 		return Result{}, nil
 	}

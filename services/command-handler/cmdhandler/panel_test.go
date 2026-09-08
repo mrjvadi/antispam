@@ -2,6 +2,7 @@ package cmdhandler
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,16 +53,20 @@ func TestRenderHomeHasStableRoutes(t *testing.T) {
 }
 
 func TestRenderToggleSectionReflectsStateAndBackRoute(t *testing.T) {
-	settings := groupsettings.Settings{BlockPhoto: true, AntiSpamEnabled: false}
+	// BlockInlineBots/"inline", not BlockPhoto/"photo" — photo (and every
+	// other media-type lock) moved out of lockToggles into its own
+	// sub-page (mediaLockToggles, 2026-08-29); inline is a lockToggles
+	// entry that's still there today.
+	settings := groupsettings.Settings{BlockInlineBots: true, AntiSpamEnabled: false}
 	_, markup := renderToggleSection(locale.DefaultLang, settings, "cmd.panel_menu_locks", lockToggles)
 	keyboard := decodePanelMarkup(t, markup)
 
-	seenPhoto := false
+	seenInline := false
 	seenBack := false
 	for _, row := range keyboard.InlineKeyboard {
 		for _, button := range row {
-			if button.CallbackData == panelTogglePrefix+"photo" {
-				seenPhoto = true
+			if button.CallbackData == panelTogglePrefix+"inline" {
+				seenInline = true
 				if button.Style != "success" {
 					t.Errorf("enabled toggle should have Bot API 9.4 style \"success\", got %q", button.Style)
 				}
@@ -74,8 +79,8 @@ func TestRenderToggleSectionReflectsStateAndBackRoute(t *testing.T) {
 			}
 		}
 	}
-	if !seenPhoto || !seenBack {
-		t.Fatalf("toggle section missing photo or back button: %+v", keyboard)
+	if !seenInline || !seenBack {
+		t.Fatalf("toggle section missing inline or back button: %+v", keyboard)
 	}
 }
 
@@ -109,10 +114,14 @@ func TestRenderToggleSectionPageSetsStylePerToggle(t *testing.T) {
 				if button.Style != "success" {
 					t.Errorf("inline (on) style = %q, want \"success\"", button.Style)
 				}
-			case panelTogglePrefix + "fwd": // disabled (default false)
+			// botjoin (BlockUnknownBots), not fwd — فوروارد moved out of
+			// lockToggles into its own sub-page (forwardLockToggles,
+			// 2026-08-29); botjoin is a lockToggles entry that's still
+			// off by default (settings above never touches it).
+			case panelTogglePrefix + "botjoin":
 				seenOff = true
 				if button.Style != "" {
-					t.Errorf("fwd (off) style = %q, want \"\" (no style)", button.Style)
+					t.Errorf("botjoin (off) style = %q, want \"\" (no style)", button.Style)
 				}
 			}
 		}
@@ -179,8 +188,32 @@ func TestFindToggleCoversEveryPanelToggle(t *testing.T) {
 	}
 }
 
+// syntheticToggles builds n panelToggle entries with distinct keys and a
+// no-op Get/Set — used where a test needs a list GUARANTEED to be longer
+// than one page (panelTogglePageSize), rather than depending on a real
+// production list's current length staying above that threshold. Found
+// live 2026-09-06: lockToggles itself used to be long enough for this,
+// but shrank to 15 entries once فوروارد/media locks moved out to their
+// own sub-pages (2026-08-29) — and every OTHER real toggle list today
+// (mediaLockToggles 15, textLockToggles 22, advToggles 8, ...) is also
+// under panelTogglePageSize (24), so no single real list can be trusted
+// to still exercise pagination as the panel keeps evolving.
+func syntheticToggles(n int) []panelToggle {
+	out := make([]panelToggle, n)
+	for i := range out {
+		out[i] = panelToggle{
+			Key:      fmt.Sprintf("synthetic%d", i),
+			LabelKey: fmt.Sprintf("cmd.panel_toggle_synthetic%d", i),
+			Get:      func(groupsettings.Settings) bool { return false },
+			Set:      func(*groupsettings.Settings, bool) {},
+		}
+	}
+	return out
+}
+
 func TestRenderToggleSectionPageExposesNavigation(t *testing.T) {
-	_, markup := renderToggleSectionPage(locale.DefaultLang, groupsettings.Settings{}, "cmd.panel_menu_locks", lockToggles, "locks", 0, "")
+	toggles := syntheticToggles(panelTogglePageSize + 1)
+	_, markup := renderToggleSectionPage(locale.DefaultLang, groupsettings.Settings{}, "cmd.panel_menu_locks", toggles, "locks", 0, "")
 	keyboard := decodePanelMarkup(t, markup)
 	seenNext := false
 	seenBack := false

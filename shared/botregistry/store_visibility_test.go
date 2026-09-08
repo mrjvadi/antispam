@@ -23,7 +23,7 @@ func realRedisStore(t *testing.T) *redisstore.Store {
 		t.Skipf("Redis not available: %v", err)
 	}
 	client.Close()
-	return redisstore.New(addr, "", 0)
+	return redisstore.New(addr, "", 0, 0, 0)
 }
 
 func TestStore_GetVisibilityCoverage_UnrecordedPairNotFound(t *testing.T) {

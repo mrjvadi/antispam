@@ -15,10 +15,10 @@ import (
 	"math"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
+	"github.com/mrjvadi/antispamV2/shared/redisstore"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -55,55 +55,40 @@ type TextResult struct {
 }
 
 // ── Cache ─────────────────────────────────────────────────────────────────────
+//
+// Classification results are cached in Redis (shared/redisstore/
+// nsfwresultcache.go), not in this process's own memory — see that file's
+// doc comment for why (a pure cost optimization, not a correctness fix,
+// since Classify is a deterministic function of the image bytes alone).
+// redisCache is optional: a nil value (NewImageClassifier, used by every
+// existing unit test) simply classifies fresh every call, same as if no
+// cache existed at all — production wiring goes through
+// NewImageClassifierWithRedis instead (see server.go's NewServerWithRedis).
 
-type cacheEntry struct {
-	result  ImageResult
-	expires time.Time
-}
+// resultCacheTTL is unchanged from the in-process cache this replaced —
+// long enough that a viral image forwarded across many groups in a short
+// window is classified once, short enough that a stale result doesn't
+// linger indefinitely.
+const resultCacheTTL = 5 * time.Minute
 
-type resultCache struct {
-	mu      sync.RWMutex
-	entries map[string]cacheEntry
-	ttl     time.Duration
-}
-
-func newCache(ttl time.Duration) *resultCache {
-	c := &resultCache{
-		entries: make(map[string]cacheEntry),
-		ttl:     ttl,
+// toRedisResult/fromRedisResult convert between this package's ImageResult
+// and shared/redisstore's NSFWImageResult — kept as two small pure
+// functions rather than inline at each call site since Classify uses both
+// directions.
+func toRedisResult(r ImageResult) redisstore.NSFWImageResult {
+	cats := make([]redisstore.NSFWCategory, len(r.Categories))
+	for i, c := range r.Categories {
+		cats[i] = redisstore.NSFWCategory{Label: c.Label, Score: c.Score}
 	}
-	go c.evict()
-	return c
+	return redisstore.NSFWImageResult{NSFW: r.NSFW, Confidence: r.Confidence, Categories: cats}
 }
 
-func (c *resultCache) get(key string) (ImageResult, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if e, ok := c.entries[key]; ok && time.Now().Before(e.expires) {
-		return e.result, true
+func fromRedisResult(r redisstore.NSFWImageResult) ImageResult {
+	cats := make([]Category, len(r.Categories))
+	for i, c := range r.Categories {
+		cats[i] = Category{Label: c.Label, Score: c.Score}
 	}
-	return ImageResult{}, false
-}
-
-func (c *resultCache) set(key string, r ImageResult) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.entries[key] = cacheEntry{result: r, expires: time.Now().Add(c.ttl)}
-}
-
-func (c *resultCache) evict() {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	for range ticker.C {
-		now := time.Now()
-		c.mu.Lock()
-		for k, e := range c.entries {
-			if now.After(e.expires) {
-				delete(c.entries, k)
-			}
-		}
-		c.mu.Unlock()
-	}
+	return ImageResult{NSFW: r.NSFW, Confidence: r.Confidence, Categories: cats}
 }
 
 // ── Image Classifier ──────────────────────────────────────────────────────────
@@ -119,18 +104,37 @@ type ImageClassifier struct {
 	onnxEndpoint string
 	threshold    float64
 	httpClient   *http.Client
-	cache        *resultCache
-	log          *logger.Logger
+	// redisCache is optional — see this file's "── Cache ──" section doc
+	// comment above. Nil means "classify fresh every call, no caching",
+	// which is exactly this struct's original zero-Redis-dependency
+	// behavior before this cache existed, minus the in-process map.
+	redisCache *redisstore.Store
+	log        *logger.Logger
 }
 
+// NewImageClassifier builds a classifier with no result cache — every
+// Classify call runs fresh. Kept for callers/tests that have no Redis
+// handle; production wiring should prefer NewImageClassifierWithRedis
+// (see server.go's NewServerWithRedis).
 func NewImageClassifier(onnxEndpoint string, threshold float64, log *logger.Logger) *ImageClassifier {
 	return &ImageClassifier{
 		onnxEndpoint: onnxEndpoint,
 		threshold:    threshold,
 		httpClient:   &http.Client{Timeout: 10 * time.Second},
-		cache:        newCache(5 * time.Minute),
 		log:          log,
 	}
+}
+
+// NewImageClassifierWithRedis builds a classifier backed by the shared
+// Redis result cache (shared/redisstore's GetNSFWResultCache/
+// SetNSFWResultCache) — the production path, so the same image classified
+// by one instance is served from cache by every other instance instead of
+// each independently re-running heuristic scoring and, when configured, a
+// real ONNX inference call.
+func NewImageClassifierWithRedis(onnxEndpoint string, threshold float64, log *logger.Logger, redisCache *redisstore.Store) *ImageClassifier {
+	c := NewImageClassifier(onnxEndpoint, threshold, log)
+	c.redisCache = redisCache
+	return c
 }
 
 // Classify takes raw image bytes and returns an ImageResult.
@@ -140,8 +144,10 @@ func (c *ImageClassifier) Classify(ctx context.Context, imgBytes []byte) (ImageR
 
 	// Cache key = SHA-256 of raw bytes
 	cacheKey := fmt.Sprintf("%x", sha256.Sum256(imgBytes))
-	if cached, ok := c.cache.get(cacheKey); ok {
-		return cached, nil
+	if c.redisCache != nil {
+		if cached, found, err := c.redisCache.GetNSFWResultCache(ctx, cacheKey); err == nil && found {
+			return fromRedisResult(cached), nil
+		}
 	}
 
 	img, _, err := image.Decode(bytes.NewReader(imgBytes))
@@ -169,7 +175,11 @@ func (c *ImageClassifier) Classify(ctx context.Context, imgBytes []byte) (ImageR
 		result = c.buildResult(heuristicScore, "heuristic")
 	}
 
-	c.cache.set(cacheKey, result)
+	if c.redisCache != nil {
+		if err := c.redisCache.SetNSFWResultCache(ctx, cacheKey, toRedisResult(result), resultCacheTTL); err != nil && c.log != nil {
+			c.log.Debug("nsfw result cache: write-through failed", logger.Error(err))
+		}
+	}
 
 	label := "clean"
 	if result.NSFW {

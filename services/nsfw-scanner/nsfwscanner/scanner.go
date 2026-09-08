@@ -292,23 +292,43 @@ func resolveNSFWEnforcementPlan(settings groupsettings.Settings) nsfwEnforcement
 	return plan
 }
 
+// publishViolationEvidence replaces this file's two former synchronous
+// s.mongo.SaveViolationEvidence calls (takeAction below and handleProfile's
+// scam/porn branch) with a best-effort publish to
+// models.SubjectViolationEvidenceRecorded — the SAME subject
+// message-analyzer's own archiveViolations publishes to (see
+// models.ViolationEvidenceRecordedEvent's own doc comment for why one
+// shared subject/consumer, hosted in message-analyzer, was chosen over a
+// second independent consumer here). Best-effort and non-blocking, matching
+// this file's own pre-existing "Mongo is best-effort" contract exactly: a
+// publish failure here must never block NSFW/profile enforcement, which
+// already runs independently of this call either way. Guarded on s.pub, not
+// s.mongo — same reasoning as message-analyzer's own
+// publishViolationEvidence: this process's own Mongo configuration is no
+// longer this call's concern, only the (message-analyzer) consumer's.
+func (s *Scanner) publishViolationEvidence(ctx context.Context, evt models.ViolationEvidenceRecordedEvent) {
+	if s.pub == nil {
+		return
+	}
+	if err := s.pub.Publish(ctx, models.SubjectViolationEvidenceRecorded, evt); err != nil {
+		s.log.Warn("violation evidence publish failed", logger.Error(err))
+	}
+}
+
 func (s *Scanner) takeAction(ctx context.Context, event models.MediaEvent, resp *inferenceResponse, settings groupsettings.Settings) error {
 	reason := fmt.Sprintf("nsfw %s (%.0f%% confidence)", event.MediaType, resp.Confidence*100)
 
-	if s.mongo != nil {
-		confidence := resp.Confidence
-		if err := s.mongo.SaveViolationEvidence(ctx, mongostore.ViolationEvidenceDoc{
-			GroupID:       event.ChatID,
-			UserID:        event.UserID,
-			ViolationType: string(models.ViolationNSFW),
-			Detail:        fmt.Sprintf("media_type=%s", event.MediaType),
-			Confidence:    &confidence,
-			SourceService: "nsfw-scanner",
-			RefMessageID:  event.MessageID,
-		}); err != nil {
-			s.log.Warn("mongo save violation evidence failed", logger.Error(err))
-		}
-	}
+	nsfwConfidence := resp.Confidence
+	s.publishViolationEvidence(ctx, models.ViolationEvidenceRecordedEvent{
+		Envelope:      models.NewEventEnvelope("nsfw-scanner", 0, 0),
+		GroupID:       event.ChatID,
+		UserID:        event.UserID,
+		ViolationType: string(models.ViolationNSFW),
+		Detail:        fmt.Sprintf("media_type=%s", event.MediaType),
+		Confidence:    &nsfwConfidence,
+		SourceService: "nsfw-scanner",
+		RefMessageID:  event.MessageID,
+	})
 
 	confidence := resp.Confidence
 	plan := resolveNSFWEnforcementPlan(settings)
@@ -403,29 +423,25 @@ func (s *Scanner) handleProfile(ctx context.Context, msg jetstream.Msg) {
 			logger.Float64("confidence", resp.Confidence),
 		)
 
-		if s.mongo != nil {
-			violationType := models.ViolationProfanity
-			if resp.IsPorn {
-				violationType = models.ViolationNSFW
-			}
-			confidence := resp.Confidence
-			if err := s.mongo.SaveViolationEvidence(ctx, mongostore.ViolationEvidenceDoc{
-				UserID:        event.UserID,
-				ViolationType: string(violationType),
-				Detail:        fmt.Sprintf("%v %v", safeobs.SafeString("username", event.Username).Val, safeobs.SafeString("reason", resp.Reason).Val),
-				Confidence:    &confidence,
-				SourceService: "nsfw-scanner",
-			}); err != nil {
-				s.log.Warn("mongo save violation evidence failed", logger.Error(err))
-			}
+		violationType := models.ViolationProfanity
+		if resp.IsPorn {
+			violationType = models.ViolationNSFW
 		}
+		profileConfidence := resp.Confidence
+		s.publishViolationEvidence(ctx, models.ViolationEvidenceRecordedEvent{
+			Envelope:      models.NewEventEnvelope("nsfw-scanner", 0, 0),
+			UserID:        event.UserID,
+			ViolationType: string(violationType),
+			Detail:        fmt.Sprintf("%v %v", safeobs.SafeString("username", event.Username).Val, safeobs.SafeString("reason", resp.Reason).Val),
+			Confidence:    &profileConfidence,
+			SourceService: "nsfw-scanner",
+		})
 
 		// Global ban event — will be fanned out to all groups
 		// (action-worker handles fan-out via PostgreSQL group list). No
 		// group_id applies here, so GroupID stays 0 — executeGlobalBan
 		// ignores req.GroupID and re-derives every group from Postgres.
 		// ActionSubject() classifies GlobalBan as critical regardless.
-		profileConfidence := resp.Confidence
 		globalBan := models.ActionRequest{
 			UserID:     event.UserID,
 			Action:     models.ActionGlobalBan,

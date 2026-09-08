@@ -43,7 +43,10 @@ import (
 	"github.com/mrjvadi/antispamV2/services/message-analyzer/msganalyzer"
 	nsfwmodel "github.com/mrjvadi/antispamV2/services/nsfw-model/nsfwmodel"
 	"github.com/mrjvadi/antispamV2/services/nsfw-scanner/nsfwscanner"
+	"github.com/mrjvadi/antispamV2/services/orchestrator/orchestratorsvc"
 	"github.com/mrjvadi/antispamV2/services/sybil-detection/sybil"
+	"github.com/mrjvadi/antispamV2/services/userbot-login/loginsvc"
+	"github.com/mrjvadi/antispamV2/services/userbot-pool/userbotpool"
 	"github.com/mrjvadi/antispamV2/services/utility-market/utilitymarket"
 )
 
@@ -99,7 +102,7 @@ func main() {
 	locale.WatchEmoji(ctx, js, log)
 	commands.Watch(ctx, js, log)
 
-	redis := redisstore.New(base.Redis.Addr, base.Redis.Password, base.Redis.DB)
+	redis := redisstore.New(base.Redis.Addr, base.Redis.Password, base.Redis.DB, base.Redis.PoolSize, base.Redis.MinIdleConns)
 	if err := redis.Ping(ctx); err != nil {
 		log.Fatal("redis ping", logger.Error(err))
 	}
@@ -129,7 +132,7 @@ func main() {
 
 	settingsTTL := sharedcfg.Duration("GROUP_SETTINGS_CACHE_TTL", 30*time.Minute)
 	settings := groupsettings.New(mongo, redis, settingsTTL, log)
-	featureStore := features.NewStore(mongo)
+	featureStore := features.NewStoreWithRedis(mongo, redis, log)
 
 	candidatesTTL := sharedcfg.Duration("BOT_CANDIDATES_CACHE_TTL", 5*time.Minute)
 	bots := botregistry.New(pg, redis, pub, candidatesTTL, log)
@@ -150,6 +153,17 @@ func main() {
 		log.Fatal("group-intelligence config invalid", logger.Error(err))
 	}
 
+	// orchestratorsvc.NewService constructs a Docker Engine API client —
+	// safe to do unconditionally for every service in this monolith
+	// (unlike giCfg above) because client.NewClientWithOpts never dials
+	// anything at construction time; API-version negotiation and every
+	// real call happen lazily, on first actual use. A service that never
+	// gets SERVICE=orchestrator never touches this value at all.
+	orchestrator, err := orchestratorsvc.NewService(js, log)
+	if err != nil {
+		log.Fatal("orchestrator client init failed", logger.Error(err))
+	}
+
 	// ── Wire all services ─────────────────────────────────────────────────────
 	all := map[string]Service{
 		"gateway":            gateway.NewManager(pub, pg, bots, log),
@@ -159,7 +173,7 @@ func main() {
 		"events-manager":     eventsmanager.New(js, pub, redis, pg, settings, bots, sched, base.NATS, log),
 		"sybil-detection":    sybil.New(js, pub, redis, sched, pg, base.NATS, log),
 		"nsfw-scanner":       nsfwscanner.New(js, pub, mongo, settings, dl, base.NATS, log),
-		"nsfw-model":         nsfwmodel.NewService(log),
+		"nsfw-model":         nsfwmodel.NewService(log, redis),
 		"utility-market":     utilitymarket.New(js, pub, redis, settings, base.NATS, log),
 		"data-fetcher":       datafetcher.New(pub, redis, log),
 		"action-worker":      actionworker.New(js, pub, redis, pg, settings, bots, dl, sched, base.NATS, log),
@@ -167,6 +181,24 @@ func main() {
 		"behavior-analyzer":  behavioranalyzer.New(js, pg, base.NATS, log),
 		"learning-worker":    learningworker.New(pg, settings, log),
 		"group-intelligence": giservice.New(js, redis, bots, giCfg, base.NATS, log),
+		// userbot-pool's own Config is loaded lazily inside Start (not
+		// here) — see userbotpool.Service's own doc comment for why:
+		// unlike group-intelligence, this must not make USERBOT_* env
+		// vars required for every other service in this monolith.
+		"userbot-pool": userbotpool.NewService(bots, pg, js, pub, settings, log),
+		// userbot-login (2026-08-30 explicit user request): a service
+		// whose only job is running one account's interactive login and
+		// saving the session — see loginsvc's own package doc comment for
+		// why this is a separate service from userbot-pool rather than a
+		// mode of it. Same lazy-config reasoning as userbot-pool above.
+		"userbot-login": loginsvc.NewLoginService(pg, js, pub, log),
+		// orchestrator (2026-08-30 explicit user request): the ONLY
+		// service in this fleet with /var/run/docker.sock mounted in —
+		// see orchestratorsvc's own package doc comment for why that
+		// access lives here and nowhere else (a socket mount is
+		// host-root-equivalent; this service can only do the one narrow
+		// thing it's asked, launch a userbot-login container for a slot).
+		"orchestrator": orchestrator,
 	}
 
 	// ── Metrics + health/readiness server ────────────────────────────────────

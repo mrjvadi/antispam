@@ -27,7 +27,7 @@ func realPanelTimeoutTestRedis(t *testing.T) *redisstore.Store {
 		t.Skipf("Redis not available: %v", err)
 	}
 	client.Close()
-	return redisstore.New(addr, "", 0)
+	return redisstore.New(addr, "", 0, 0, 0)
 }
 
 // telegramErrorTestServer returns a Telegram-shaped error response for
@@ -163,6 +163,48 @@ func TestHandlePanelTimeoutTask_RealFailureStillPropagates(t *testing.T) {
 	}
 
 	if err := w.handlePanelTimeoutTask(ctx, payload); err == nil {
+		t.Fatal("a genuinely retryable Telegram failure must still be returned, not swallowed")
+	}
+}
+
+// TestHandleDeleteMessageTask_AlreadyDeletedIsSuccess is the regression test
+// for the same bug class as TestHandlePanelTimeoutTask_AlreadyDeletedIsSuccess
+// above, found live 2026-09-05 testing /تنظیمات: taskTypeDeleteMessage backs
+// the delayed command-cleanup delete (command_cleanup_secs) plus
+// mutetracking.go/scheduledposts.go's own scheduled deletes, and an admin
+// manually deleting their own command message before the delay elapses —
+// completely ordinary — used to come back as a raw "message to delete not
+// found" and get retried with backoff until it dead-lettered, unlike
+// handlePanelTimeoutTask which already got this exact fix a session earlier.
+func TestHandleDeleteMessageTask_AlreadyDeletedIsSuccess(t *testing.T) {
+	ctx := context.Background()
+	const botID = int64(997)
+	client := telegramErrorTestServer(t, 400, "Bad Request: message to delete not found")
+	w := &Worker{log: logger.Nop(), bots: map[int64]*telegramClient{botID: client}}
+
+	payload, err := json.Marshal(deleteMessageTask{BotID: botID, ChatID: 1, MessageID: 2})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if err := w.handleDeleteMessageTask(ctx, payload); err != nil {
+		t.Fatalf("handleDeleteMessageTask must treat an already-deleted message as success, got error: %v", err)
+	}
+}
+
+// TestHandleDeleteMessageTask_RealFailureStillPropagates mirrors
+// TestHandlePanelTimeoutTask_RealFailureStillPropagates — the fix above
+// must not swallow a genuinely retryable failure.
+func TestHandleDeleteMessageTask_RealFailureStillPropagates(t *testing.T) {
+	ctx := context.Background()
+	const botID = int64(996)
+	client := telegramErrorTestServer(t, 500, "Internal Server Error")
+	w := &Worker{log: logger.Nop(), bots: map[int64]*telegramClient{botID: client}}
+
+	payload, err := json.Marshal(deleteMessageTask{BotID: botID, ChatID: 1, MessageID: 2})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if err := w.handleDeleteMessageTask(ctx, payload); err == nil {
 		t.Fatal("a genuinely retryable Telegram failure must still be returned, not swallowed")
 	}
 }

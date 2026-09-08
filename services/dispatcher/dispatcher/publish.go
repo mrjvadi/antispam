@@ -267,10 +267,24 @@ func mediaTypeToPolicyKey(mediaType string) models.PolicyKey {
 // never start deleting a legitimate Action Bot's own messages, e.g. its
 // /panel responses).
 func (d *Dispatcher) isRegisteredBot(ctx context.Context, groupID, botID int64) bool {
-	if d.pg == nil {
+	// d.botPerms == nil covers every existing test that constructs a bare
+	// &Dispatcher{} (or via a helper that doesn't call New()) — the exact
+	// same "not every caller goes through New()" gap groupsettings.Store.Get
+	// itself was fixed for on 2026-08-16 (see that function's own doc
+	// comment). d.pg == nil alone already implies this today (nothing but
+	// New() ever sets either), but checking both directly means this stays
+	// correct even if that stops being true later.
+	if d.pg == nil || d.botPerms == nil {
 		return true
 	}
-	perms, err := d.pg.GetBotGroupPermissions(ctx, groupID)
+	// Plan 091 phase 3 item 3: was a bare d.pg.GetBotGroupPermissions call
+	// with no cache at all — under the worker pool (phases 1-2), a burst of
+	// guest-bot messages in one group meant N simultaneous uncached
+	// Postgres round trips instead of N sequential ones. d.botPerms is
+	// never nil (New always constructs one; DISPATCHER_BOT_PERMS_CACHE_TTL=0
+	// makes it pass straight through, same behavior as before this cache
+	// existed).
+	perms, err := d.botPerms.get(ctx, groupID)
 	if err != nil {
 		return true
 	}
@@ -293,21 +307,25 @@ func (d *Dispatcher) groupSettings(ctx context.Context, groupID int64) (groupset
 	return snap.Settings, true
 }
 
-// commandLanguages returns the only global trigger languages accepted in a
-// group: English is the stable fallback/API language, plus that group's chosen
-// output language. Empty/unconfigured groups remain Persian-first; persisted
-// language values are validated by /setlanguage against the live locale set.
+// commandLanguages returns the global trigger languages accepted in a
+// group. "en" and "fa" are always both accepted — they're this project's
+// only two shipped catalogs (config/locale/{en,fa}.yaml), not just a
+// fallback/default pair — so an admin typing a bare Persian trigger word
+// like «حذف» keeps working even in a group whose /setlanguage output
+// language is set to English, and vice versa. Found live (2026-08-31):
+// this used to collapse to English-only the moment a group's configured
+// language was "en", silently dropping every Persian trigger word with no
+// error and no log trace. A group's configured output language only ever
+// adds a third language on top, for whenever one is registered beyond
+// these two; it never removes one of these two.
 func (d *Dispatcher) commandLanguages(ctx context.Context, groupID int64) []string {
-	lang := "fa"
+	langs := []string{"en", "fa"}
 	if settings, ok := d.groupSettings(ctx, groupID); ok {
-		if configured := normalizeCommandLanguage(settings.Language); configured != "" {
-			lang = configured
+		if configured := normalizeCommandLanguage(settings.Language); configured != "" && configured != "en" && configured != "fa" {
+			langs = append(langs, configured)
 		}
 	}
-	if lang == "en" {
-		return []string{"en"}
-	}
-	return []string{"en", lang}
+	return langs
 }
 
 func normalizeCommandLanguage(lang string) string {

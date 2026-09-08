@@ -44,7 +44,7 @@ func TestAnalyzeWithSettingsDeletesForwardWithoutText(t *testing.T) {
 	if len(result.Violations) != 1 || result.Violations[0].Type != models.ViolationForwarded {
 		t.Fatalf("violations = %+v, want one forwarded violation", result.Violations)
 	}
-// 2026-08-22: an unconfigured lock deletes and does nothing else.
+	// 2026-08-22: an unconfigured lock deletes and does nothing else.
 	// Escalation is a per-group policy an admin sets, never a default.
 	if len(result.Actions) != 1 || result.Actions[0].Action != models.ActionDelete {
 		t.Fatalf("actions = %+v, want delete only", result.Actions)

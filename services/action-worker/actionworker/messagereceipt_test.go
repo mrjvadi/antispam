@@ -2,36 +2,123 @@ package actionworker
 
 import (
 	"context"
+	"encoding/json"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
+	"github.com/mrjvadi/antispamV2/shared/publisher"
 )
 
-// messagereceipt_test.go: shared/pgstore has no live-Postgres test
-// coverage in this sandbox (a known, already-documented constraint — see
-// plan 063), so CreateMessageReceipt's own round trip isn't exercised
-// here either. What IS tested: recordMessageReceipt's no-op guards (so a
-// misconfigured/nil-dependency Worker can never panic when this pass's
-// new flag is somehow on), and resolveMessageLifetimePolicy's/
-// surfaceForAction's pure logic, which is the actual policy-resolution
-// value this file adds on top of plans 057-059's already-tested
-// precedence chain.
+// messagereceipt_test.go: Lever 2 batching (Bucket C item 3, this task)
+// changed recordMessageReceipt from a synchronous w.pg.CreateMessageReceipt
+// call into a best-effort w.pub.Publish — see that function's own doc
+// comment. What's tested here: the no-op guards (a misconfigured/
+// nil-dependency Worker can never panic), the actual publish happening with
+// correct fields when w.pub is set (w.pg is no longer even consulted by
+// this function — messagereceiptbatch.go's own consumer is what needs
+// Postgres now), and resolveMessageLifetimePolicy's/surfaceForAction's pure
+// logic, which is the actual policy-resolution value this file adds on top
+// of plans 057-059's already-tested precedence chain.
+//
+// fakeJetStream is the same "embed the interface, override only
+// PublishMsgAsync" trick dispatcher's own recordgroupmember_test.go uses,
+// duplicated here since it's package-private there.
 
-func TestRecordMessageReceipt_NilPGNoPanic(t *testing.T) {
+type fakeJetStream struct {
+	jetstream.JetStream
+	mu        sync.Mutex
+	published []fakePublishedMsg
+}
+
+type fakePublishedMsg struct {
+	subject string
+	data    []byte
+}
+
+func (f *fakeJetStream) PublishMsgAsync(msg *nats.Msg, _ ...jetstream.PublishOpt) (jetstream.PubAckFuture, error) {
+	f.mu.Lock()
+	f.published = append(f.published, fakePublishedMsg{subject: msg.Subject, data: msg.Data})
+	f.mu.Unlock()
+	return &fakePubAckFuture{msg: msg}, nil
+}
+
+func (f *fakeJetStream) snapshot() []fakePublishedMsg {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]fakePublishedMsg, len(f.published))
+	copy(out, f.published)
+	return out
+}
+
+type fakePubAckFuture struct{ msg *nats.Msg }
+
+func (f *fakePubAckFuture) Ok() <-chan *jetstream.PubAck {
+	ch := make(chan *jetstream.PubAck, 1)
+	ch <- &jetstream.PubAck{}
+	return ch
+}
+func (f *fakePubAckFuture) Err() <-chan error { return make(chan error) }
+func (f *fakePubAckFuture) Msg() *nats.Msg    { return f.msg }
+
+func TestRecordMessageReceipt_NilPubNoPanic(t *testing.T) {
 	w := &Worker{log: logger.Nop()}
-	// pg is nil — must return immediately, no panic.
+	// pub is nil — must return immediately, no panic.
 	w.recordMessageReceipt(context.Background(), models.ActionRequest{Action: models.ActionSendMessage, GroupID: -100123}, TelegramMessageRef{ChatID: -100123, MessageID: 1})
 }
 
 func TestRecordMessageReceipt_ZeroMessageIDNoOp(t *testing.T) {
-	// pg is nil too, but MessageID==0 must short-circuit before pg is even
-	// consulted — proven by this not panicking despite w.pg being nil,
+	// pub is nil too, but MessageID==0 must short-circuit before pub is even
+	// consulted — proven by this not panicking despite w.pub being nil,
 	// same as the test above, but exercising the OTHER guard clause.
 	w := &Worker{log: logger.Nop()}
 	w.recordMessageReceipt(context.Background(), models.ActionRequest{Action: models.ActionSendMessage, GroupID: -100123}, TelegramMessageRef{})
+}
+
+// TestRecordMessageReceipt_PublishesEventWithoutNeedingPG proves the actual
+// behavior change this task makes: w.pg is left nil here on purpose, and
+// the publish still happens — Postgres availability is now
+// messagereceiptbatch.go's own consumer's concern, not this call site's.
+func TestRecordMessageReceipt_PublishesEventWithoutNeedingPG(t *testing.T) {
+	js := &fakeJetStream{}
+	w := &Worker{
+		pub:                         publisher.New(js, time.Second, logger.Nop()),
+		messageCleanupDeadlineAfter: 24 * time.Hour,
+		log:                         logger.Nop(),
+	}
+
+	req := models.ActionRequest{Action: models.ActionSendMessage, GroupID: -100123}
+	sentAt := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
+	sentRef := TelegramMessageRef{ChatID: -100123, MessageID: 999, SenderBotID: 42, SentAt: sentAt}
+
+	w.recordMessageReceipt(context.Background(), req, sentRef)
+
+	got := js.snapshot()
+	if len(got) != 1 {
+		t.Fatalf("published %d messages, want exactly 1", len(got))
+	}
+	if got[0].subject != models.SubjectMessageReceiptRecorded {
+		t.Errorf("subject = %q, want %q", got[0].subject, models.SubjectMessageReceiptRecorded)
+	}
+	var evt models.MessageReceiptRecordedEvent
+	if err := json.Unmarshal(got[0].data, &evt); err != nil {
+		t.Fatalf("unmarshal published payload: %v", err)
+	}
+	if evt.ChatID != sentRef.ChatID || evt.MessageID != sentRef.MessageID || evt.SenderBotID != sentRef.SenderBotID {
+		t.Errorf("event chat/message/bot = %d/%d/%d, want %d/%d/%d", evt.ChatID, evt.MessageID, evt.SenderBotID, sentRef.ChatID, sentRef.MessageID, sentRef.SenderBotID)
+	}
+	if evt.Surface != "send_message" {
+		t.Errorf("event Surface = %q, want %q", evt.Surface, "send_message")
+	}
+	if evt.DeadlineAfterSecs != int64((24 * time.Hour).Seconds()) {
+		t.Errorf("event DeadlineAfterSecs = %d, want %d", evt.DeadlineAfterSecs, int64((24 * time.Hour).Seconds()))
+	}
 }
 
 func TestSurfaceForAction(t *testing.T) {

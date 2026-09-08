@@ -38,3 +38,48 @@ func (m *Manager) getChatTitle(ctx context.Context, groupID int64) (string, erro
 	}
 	return result.Title, nil
 }
+
+// botCanPromoteHere answers "does this fleet's own Bot-API bot currently
+// have promote rights in this group" via a live getChatAdministrators
+// call — the same question services/command-handler/cmdhandler/
+// installhelper.go's own apiBotCanPromoteHere already asks, mirrored here
+// as its own small copy (services depend on shared, never on each other —
+// same reasoning as getChatTitle's own doc comment above). Unlike
+// apiBotCanPromoteHere, there is no BotLabel on a ChatActionEvent to
+// resolve "this exact bot" from, so this checks whether ANY administrator
+// Telegram reports for this chat is both a bot (User.IsBot) and holds
+// can_promote_members — matching action-worker's own ActionPromote
+// dispatch, which likewise carries no BotID pin and lets any candidate bot
+// present in the group execute it (see installhelper.go's comment on that
+// exact point). Built for handleUserbotJoin (userbotjoin.go): a userbot
+// account joining should be auto-promoted only when some admin bot here
+// can actually do it.
+func (m *Manager) botCanPromoteHere(ctx context.Context, groupID int64) (bool, error) {
+	if m.botToken == "" {
+		return false, fmt.Errorf("no bot token configured for getChatAdministrators")
+	}
+
+	q := url.Values{}
+	q.Set("chat_id", fmt.Sprintf("%d", groupID))
+	raw, err := telegramapi.FetchJSON(ctx, m.httpClient, m.telegramAPIBase(), m.botToken, "getChatAdministrators", q, 0)
+	if err != nil {
+		return false, err
+	}
+
+	var result []struct {
+		Status string `json:"status"`
+		User   struct {
+			IsBot bool `json:"is_bot"`
+		} `json:"user"`
+		CanPromoteMembers bool `json:"can_promote_members"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return false, err
+	}
+	for _, a := range result {
+		if a.Status == "administrator" && a.User.IsBot && a.CanPromoteMembers {
+			return true, nil
+		}
+	}
+	return false, nil
+}

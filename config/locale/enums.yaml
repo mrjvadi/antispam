@@ -324,7 +324,14 @@ emergency_join_policy.mute:
   fa: [سکوت, خاموش‌کردن]
 emergency_join_policy.kick:
   en: [kick]
-  fa: [اخراج]
+  # "کیک" added 2026-09-05: the actual /kick command's own trigger list
+  # ("en: [kick], fa: [اخراج, کیک]", config/locale/commands.yaml) has
+  # accepted both synonyms all along, so an admin who knows this bot's
+  # word for kicking as "کیک" reasonably expected «سیاست اضطراری کیک» to
+  # work too — it silently no-op'd instead (see handleSettingsCommand's
+  # "malformed input — don't retry, just skip" convention: a rejected
+  # enum value never gets a chat-visible error, only a Warn log line).
+  fa: [اخراج, کیک]
 emergency_join_policy.reject:
   en: [reject]
   fa: [رد]

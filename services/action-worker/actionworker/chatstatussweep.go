@@ -31,6 +31,12 @@ const taskTypeChatStatusSweep = "chat_status_sweep"
 // regardless of how many action-worker replicas run.
 const chatStatusSweepDedupKey = "chat_status_sweep:singleton"
 
+// chatStatusSweepCursorKey names this sweep's round-robin position in Redis
+// (redisstore.Store.GetAndAdvanceCursor) — distinct from
+// adminReconcileCursorKey so the two sweeps never share a rotation
+// position, matching the two independent in-process fields this replaces.
+const chatStatusSweepCursorKey = "chat_status_sweep"
+
 // handleChatStatusSweepTask processes exactly one group per tick, calling
 // getChatFullInfo and writing the 5-field group-status snapshot into
 // groupsettings.Settings.ChatStatus. Every failure path (no groups, no
@@ -54,8 +60,22 @@ func (w *Worker) handleChatStatusSweepTask(ctx context.Context, _ []byte) error 
 		return nil
 	}
 
-	groupID := groupIDs[w.chatStatusCursor%len(groupIDs)]
-	w.chatStatusCursor++
+	// The rotation position lives in Redis, not an in-process field — see
+	// worker.go's own doc comment on why (uneven fleet-wide coverage under
+	// horizontal scaling otherwise). A Redis failure here fails this tick
+	// closed (skip, log, try again next tick) rather than falling back to
+	// any in-process counter, which would silently reintroduce that exact
+	// bug.
+	if w.store == nil {
+		w.log.Warn("chat status sweep: no redis store wired — skipping tick")
+		return nil
+	}
+	cursor, err := w.store.GetAndAdvanceCursor(ctx, chatStatusSweepCursorKey, len(groupIDs))
+	if err != nil {
+		w.log.Warn("chat status sweep: cursor advance failed — skipping tick", logger.Error(err))
+		return nil
+	}
+	groupID := groupIDs[cursor]
 
 	candidates, err := w.registry.CandidateActionBots(ctx, groupID, botregistry.CapNone)
 	if err != nil || len(candidates) == 0 {

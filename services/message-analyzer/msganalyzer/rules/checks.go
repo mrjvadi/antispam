@@ -41,6 +41,43 @@ func (r LongTextRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleRe
 	return RuleResult{}, nil
 }
 
+// ── ShortTextRule ──────────────────────────────────────────────────────────
+
+// ShortTextRule is LongTextRule's mirror image (2026-09-03) — DigiAnti's
+// «قفل طول متن» screen has both a maximum and a minimum, this project only
+// ever had the maximum. Deliberately built as a second Rule in the same
+// file, with the same shape, rather than folded into LongTextRule: the two
+// produce different ViolationTypes/PolicyKeys, so an admin can give
+// "too long" and "too short" different actions, exactly as every other
+// pair of independent locks in this engine can.
+//
+// Two differences from LongTextRule, both intentional:
+//
+//   - There is NO constructor-supplied system default. Applies() returns
+//     false unless the group set a positive MinTextLength, so this check is
+//     off for every group until an admin turns it on — this project's
+//     standing "new behavior is opt-in" rule.
+//   - An empty Normalized (a photo, a sticker, a metadata-only event — see
+//     buildPipelineContext's own early return for these) is never a
+//     violation. A minimum length is about what someone TYPED; treating a
+//     zero-length caption as "too short" would delete every media message
+//     in the group the moment the setting was enabled.
+type ShortTextRule struct{}
+
+func (r ShortTextRule) Name() string    { return "short_text" }
+func (r ShortTextRule) Version() string { return "v1" }
+func (r ShortTextRule) Priority() int   { return 30 }
+func (r ShortTextRule) Applies(pctx *PipelineContext) bool {
+	return pctx.MinTextLength > 0 && pctx.Normalized != ""
+}
+
+func (r ShortTextRule) Evaluate(_ context.Context, pctx *PipelineContext) (RuleResult, error) {
+	if len([]rune(pctx.Normalized)) < pctx.MinTextLength {
+		return RuleResult{Violations: []models.Violation{{Type: models.ViolationShortText, Detail: "text too short", Severity: 1, PolicyKey: "content.short_text"}}}, nil
+	}
+	return RuleResult{}, nil
+}
+
 // ── LinkRule ───────────────────────────────────────────────────────────────
 
 type LinkRule struct{}

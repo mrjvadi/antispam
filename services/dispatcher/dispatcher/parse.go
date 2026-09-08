@@ -66,10 +66,30 @@ func parseCommandForLanguages(text string, languages ...string) (cmd, args strin
 	return "", ""
 }
 
+// splitFirstToken splits text into its first whitespace-delimited token and
+// the trimmed remainder — the same tokenization parseCommandForLanguages'
+// own prefixed branch already uses inline for its "single unresolved word
+// may be a per-group custom alias" fallback, factored out so routeText can
+// reuse it for the unprefixed case too (see isCommandCandidate's doc
+// comment on why that case needs its own path).
+func splitFirstToken(text string) (first, rest string) {
+	end := strings.IndexFunc(text, unicode.IsSpace)
+	if end < 0 {
+		return text, ""
+	}
+	return text[:end], strings.TrimSpace(text[end:])
+}
+
 // isCommandCandidate is the allocation-light gate before fetching a group's
 // settings just to learn its command language. Prefixed text may be a custom
 // per-group alias; unprefixed text must match some global language catalog.
 // The real, language-scoped decision still happens afterward.
+//
+// This deliberately does NOT know about unprefixed per-group custom aliases
+// (/setcommandword's own word is always bare, no prefix) — routeText has a
+// separate, narrower fallback for that case (a single Redis HGET against
+// the raw first token, no settings fetch), so this gate's cost stays flat
+// regardless of how many groups have custom words configured.
 func isCommandCandidate(text string) bool {
 	text = strings.TrimSpace(text)
 	if text == "" {

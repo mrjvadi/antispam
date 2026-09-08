@@ -33,34 +33,32 @@ func resolveDeleteTargetMessageID(replyToID int64, args string) int64 {
 	return id
 }
 
-// handleDeleteCommand deletes resolveDeleteTargetMessageID's result.
-// No-ops silently, matching resolveTarget's existing "can't find a target"
-// convention elsewhere in this file, when there's nothing to delete.
-// delCountLimit is the largest number «حذف N» treats as a count rather than
-// a message id.
-//
-// The two readings genuinely collide — "delete 10" could mean the tenth
-// message ever sent, or the last ten — so this picks by magnitude. Telegram
-// message ids in any real group run to the thousands within days, while
-// nobody bulk-deletes more than a hundred at a time (the Bot API's own
-// deleteMessages cap is 100, which is also maxPurgeMessages). A number at or
-// below that cap is overwhelmingly a count; anything larger is an id.
-const delCountLimit = maxPurgeMessages
-
 // handleDeleteCommand deletes resolveDeleteTargetMessageID's result, or —
-// when given a small bare number and no reply — the last N messages.
+// when given a bare number and no reply — the last N messages.
 //
 // «حذف ۱۰» previously resolved to "delete the message whose id is 10", which
 // in a group of any age is a message from its first minutes and almost
 // certainly already gone: the command looked like it did nothing (reported
-// 2026-08-22). Deleting the last N is what the number is for; deleting by
-// raw id remains available for the larger values that actually are ids.
+// 2026-08-22). Deleting the last N is what the number is for.
+//
+// A bare number with no reply is now ALWAYS a count, with no upper bound
+// (2026-08-31 explicit user request, superseding the previous "small
+// number = count, large number = raw message id" split from the
+// 2026-08-22 fix above — see this file's own git history for that
+// reasoning if it's ever worth revisiting): handlePurgeCommand already
+// handles any size correctly on its own — up to maxPurgeMessages via the
+// Bot API, above it delegated whole to the userbot account, which has no
+// equivalent single-call cap. The tradeoff this accepts: deleting a
+// specific old message by its raw numeric id with no reply is no longer
+// possible — reply to that message instead, which resolveDeleteTargetMessageID
+// below still handles exactly as before.
 func (h *Handler) handleDeleteCommand(ctx context.Context, event models.CommandEvent) error {
 	if event.ReplyToID == 0 {
-		if n, err := commands.Atoi(strings.TrimSpace(event.Args)); err == nil && n > 0 && n <= delCountLimit {
-			// Same range purge computes, and the same batching, capping and
-			// audit trail — this is purge with a different name, so it goes
-			// through purge rather than growing a second implementation.
+		if n, err := commands.Atoi(strings.TrimSpace(event.Args)); err == nil && n > 0 {
+			// Same range purge computes, and the same batching, capping,
+			// userbot delegation, and audit trail — this is purge with a
+			// different name, so it goes through purge rather than growing
+			// a second implementation.
 			return h.handlePurgeCommand(ctx, event, false)
 		}
 	}

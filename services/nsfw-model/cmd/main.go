@@ -19,7 +19,7 @@ func main() {
 			logger.Float64("nsfw_threshold", cfg.NSFWThreshold),
 			logger.Int("max_file_mb", cfg.MaxFileMB),
 		)
-		svc := nsfwmodel.NewService(inf.Log)
+		svc := nsfwmodel.NewService(inf.Log, inf.Redis)
 		return svc.Start(ctx)
 	})
 }

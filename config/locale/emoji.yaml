@@ -267,6 +267,11 @@ stop:
   fallback: ⏹
 story:
   fallback: 📱
+strict:
+  fallback: ✂️
+strict_selected:
+  fallback: 🔵
+  style: primary
 success:
   fallback: ✅
 superadmin:
@@ -308,3 +313,13 @@ welcome:
   fallback: 👋
 zalgo:
   fallback: 👾
+ping:
+  fallback: 🏓
+key:
+  fallback: 🔑
+scroll:
+  fallback: 📜
+calendar_date:
+  fallback: 📅
+magnify:
+  fallback: 🔎

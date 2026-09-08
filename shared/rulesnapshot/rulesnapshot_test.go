@@ -23,7 +23,7 @@ func realRedis(t *testing.T) *redisstore.Store {
 		t.Skipf("Redis not available: %v", err)
 	}
 	client.Close()
-	return redisstore.New(addr, "", 0)
+	return redisstore.New(addr, "", 0, 0, 0)
 }
 
 // unreachableMongo returns a Store whose construction succeeds (the Mongo

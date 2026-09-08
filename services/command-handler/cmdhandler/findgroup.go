@@ -18,6 +18,7 @@ package cmdhandler
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/mrjvadi/antispamV2/shared/locale"
@@ -48,17 +49,38 @@ func (h *Handler) handleFindGroupCommand(ctx context.Context, event models.Comma
 // every known group's live chat title, then renders the same
 // superAdminGroupRow picker shape renderSuperAdminGroupPicker uses — each
 // row opens the group's full panel exactly like the plain group browser.
+//
+// The per-group title fetches run concurrently (parallelDo, parallel.go)
+// rather than one after another. This is the widest fan-out in the whole
+// package — one uncached live getChat per group in the entire fleet — so
+// the old sequential loop cost fleetSize × up to the 10s http.Client
+// timeout on a single JetStream processing slot, which passes
+// CMD_ACK_WAIT (30s) at only four unreachable groups and gets the message
+// redelivered mid-search. Results are still emitted in group-id order:
+// titles are collected into a slice indexed by input position and the
+// substring filter then walks that slice in order, so the rendered page is
+// byte-for-byte what the loop produced.
 func (h *Handler) renderFindGroupResults(ctx context.Context, lang locale.Lang, query string) (text, markup string) {
 	needle := strings.ToLower(query)
 
+	groupIDs := h.listAllKnownGroupIDs(ctx)
+	titles := make([]string, len(groupIDs))
+	parallelDo(len(groupIDs), telegramFanoutConcurrency, func(i int) {
+		if title, err := h.getChatTitle(ctx, groupIDs[i]); err == nil {
+			titles[i] = title
+		}
+	})
+
 	var matches []int64
-	for _, groupID := range h.listAllKnownGroupIDs(ctx) {
-		title, err := h.getChatTitle(ctx, groupID)
-		if err != nil || strings.TrimSpace(title) == "" {
+	var matchTitles []string
+	for i, groupID := range groupIDs {
+		title := titles[i]
+		if strings.TrimSpace(title) == "" {
 			continue
 		}
 		if strings.Contains(strings.ToLower(title), needle) {
 			matches = append(matches, groupID)
+			matchTitles = append(matchTitles, title)
 		}
 	}
 
@@ -67,7 +89,14 @@ func (h *Handler) renderFindGroupResults(ctx context.Context, lang locale.Lang, 
 		if i >= findGroupResultsPageSize {
 			break
 		}
-		rows = append(rows, h.superAdminGroupRow(ctx, lang, id))
+		// The title is already in hand from the search pass above, and a
+		// match by definition has a non-empty one — so this builds the row
+		// superAdminGroupRow would have built (resolveGroupLabel returns
+		// the live title whenever it is non-empty) without spending a
+		// second getChat call per row re-fetching what was just fetched.
+		rows = append(rows, []inlineButton{{
+			Text: matchTitles[i], CallbackData: fmt.Sprintf("%s%d:home", panelCallbackPrefixPV, id),
+		}})
 	}
 	rows = append(rows, []inlineButton{{
 		Text: locale.TPlain(lang, "cmd.panel_close"), CallbackData: superPanelCloseRoute,

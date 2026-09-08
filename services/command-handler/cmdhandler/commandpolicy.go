@@ -29,8 +29,16 @@ func resolveDisableTarget(raw string) (id string, ok bool) {
 }
 
 func (h *Handler) handleDisableCommand(ctx context.Context, event models.CommandEvent) error {
-	target, ok := resolveDisableTarget(event.Args)
 	lang := h.langFor(ctx, event.ChatID)
+	// Args=="" is a "which command?" usage question, not an invalid
+	// command name — found live 2026-08-30: Sprintf-ing an empty string
+	// into cmd.disable_invalid rendered as "دستور «» نامعتبر است", an
+	// empty pair of guillemets instead of a helpful prompt.
+	if strings.TrimSpace(event.Args) == "" {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.disable_usage"))
+		return nil
+	}
+	target, ok := resolveDisableTarget(event.Args)
 	if !ok {
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.disable_invalid", event.Args))
 		return nil
@@ -58,8 +66,12 @@ func (h *Handler) handleDisableCommand(ctx context.Context, event models.Command
 }
 
 func (h *Handler) handleEnableCommand(ctx context.Context, event models.CommandEvent) error {
-	resolved, found := commands.Resolve(strings.TrimSpace(event.Args))
 	lang := h.langFor(ctx, event.ChatID)
+	if strings.TrimSpace(event.Args) == "" {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.enable_usage"))
+		return nil
+	}
+	resolved, found := commands.Resolve(strings.TrimSpace(event.Args))
 	if !found {
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.disable_invalid", event.Args))
 		return nil

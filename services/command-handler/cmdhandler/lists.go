@@ -126,9 +126,18 @@ func (h *Handler) handleMutelistCommand(ctx context.Context, event models.Comman
 
 	body := locale.T(lang, "cmd.mutelist_empty")
 	if len(entries) > 0 {
+		ids := make([]int64, len(entries))
+		for i, e := range entries {
+			ids[i] = e.UserID
+		}
+		// One concurrent pass for the whole page instead of a live,
+		// possibly-uncached getChatMember per line in sequence — see
+		// parallel.go for why a listCommandLimit-long sequential loop of
+		// those is a CMD_ACK_WAIT hazard. Line order is unchanged.
+		labels := h.userLabels(ctx, event.ChatID, ids)
 		lines := make([]string, 0, len(entries))
 		for i, e := range entries {
-			lines = append(lines, locale.T(lang, "cmd.mutelist_line", i+1, locale.Mention(e.UserID, h.userLabel(ctx, event.ChatID, e.UserID))))
+			lines = append(lines, locale.T(lang, "cmd.mutelist_line", i+1, locale.Mention(e.UserID, labels[i])))
 		}
 		body = strings.Join(lines, "\n")
 	}

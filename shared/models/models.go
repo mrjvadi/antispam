@@ -3,6 +3,7 @@ package models
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -216,6 +217,20 @@ type TextEvent struct {
 	// unlike a group, only the one bot a user is actually DMing can ever
 	// message them — see command-handler/panelpv.go.
 	BotLabel string `json:"bot_label,omitempty"`
+	// IsAnonymousAdmin (2026-08-31) is set when this message was sent "as
+	// the group" via Telegram's anonymous-admin feature — sender_chat
+	// present with sender_chat.id == chat.id, or From.ID being Telegram's
+	// fixed GroupAnonymousBot pseudo-id (see dispatcher's
+	// isAnonymousAdminSender). UserID above is that same fixed pseudo-id
+	// in this case, never the real admin's own id, so any "must be a group
+	// admin" permission check must treat this flag as equivalent to
+	// isGroupAdmin returning true rather than looking UserID up in an
+	// admin list — command-handler's checkCapability is the one place that
+	// does this (see its own doc comment). This is a distinct concern from
+	// groupsettings.Settings.BlockAnonymousAdmin (the "هویت مخفی" content
+	// lock), which deliberately blocks anonymous-style posting outright
+	// and does not consult this field.
+	IsAnonymousAdmin bool `json:"is_anonymous_admin,omitempty"`
 }
 
 type CommandEvent struct {
@@ -416,6 +431,18 @@ type ActionRequest struct {
 	Reason    string     `json:"reason"`
 	Duration  int        `json:"duration_seconds,omitempty"`
 	Global    bool       `json:"global,omitempty"`
+	// ActorID (plan 090) is the human admin who issued the command behind
+	// this request — 0 for every action with no human actor (an automated
+	// Rule Engine/severity-ladder/warn-escalation/captcha/tabchi action,
+	// none of which set this). Set by command-handler at the two places an
+	// admin-issued moderation command actually builds an ActionRequest
+	// (services/command-handler/cmdhandler/handler.go's legacy generic
+	// tail, and shared/commandengine/executor.Execute — the live path for
+	// every migrated command including ban/mute). First real consumer:
+	// action-worker's Anti-Betrayal hook, which must count only genuine
+	// admin bans/mutes toward a rogue-admin threshold, never an automated
+	// one — see worker.go's own antiBetrayalHook.
+	ActorID int64 `json:"actor_id,omitempty"`
 	// IdempotencyKey, when set by the producer, identifies this specific
 	// moderation decision (e.g. an aggregated result from multiple rules)
 	// so a redelivered ActionRequest executes at most once. When empty,
@@ -542,6 +569,13 @@ type ActionRequest struct {
 	// mechanism is "invite N people to get unmuted," so a strict mute made
 	// the gate impossible for the muted member to ever satisfy themselves.
 	AllowInviteWhileMuted bool `json:"allow_invite_while_muted,omitempty"`
+	// PermissionFlag/PermissionValue, set only for ActionSetChatPermission,
+	// name one Telegram ChatPermissions JSON field (e.g. "can_send_photos",
+	// matching groupsettings.ChatPermissionsSnapshot's own json tags) and
+	// the value to set it to — see ActionSetChatPermission's own doc
+	// comment for why the other 15 flags are never touched by this.
+	PermissionFlag  string `json:"permission_flag,omitempty"`
+	PermissionValue bool   `json:"permission_value,omitempty"`
 	// ReceiveLatencyUS/ProcessingLatencyUS, set only for ActionPing, are
 	// measured by command-handler (the only component that knows both the
 	// originating Telegram message's own timestamp and how long its own
@@ -629,6 +663,16 @@ const (
 	ActionUnlock      ActionType = "unlock_group" // unmute one user — see action-worker's execute()
 	ActionUnban       ActionType = "unban"
 	ActionReopenGroup ActionType = "reopen_group"
+	// ActionSetChatPermission (2026-09-03, panel Advanced Settings →
+	// «اختیارات گروه») flips exactly one of Telegram's group-wide default
+	// chat permissions while preserving the other 15 — the per-flag
+	// sibling of ActionLockGroup/ActionReopenGroup, which only ever set
+	// every flag at once. PermissionFlag/PermissionValue carry which flag
+	// and what to set it to; action-worker seeds the other 15 flags from
+	// the group's own last-captured ChatPermissionsSnapshot
+	// (restorePermissionsFor) so a single-flag change never resets the
+	// rest of the group's permissions.
+	ActionSetChatPermission ActionType = "set_chat_permission"
 	// ActionPurge bulk-deletes ActionRequest.MessageIDs in one or more
 	// chunked Bot API deleteMessages calls (100 ids/call max) — command-
 	// handler computes which ids (reply-range or /purge N), action-worker
@@ -654,17 +698,22 @@ const (
 	// See DocumentContent's own doc comment for the size ceiling and the
 	// /backup follow-up this was built for.
 	ActionSendDocument ActionType = "send_document"
-	// ActionSendRichMessage (2026-08-29, Bot API 10.1's Rich Messages,
-	// confirmed live against this project's own self-hosted Bot API
-	// server — sendRichMessage returns the documented "rich message must
-	// be non-empty" validation error, not "method not found") sends a
-	// REAL Telegram-rendered <table> (bordered/striped, header cells,
-	// colspan/rowspan, alignment) via InputRichMessage's "html" field —
-	// unlike ActionSendMessage's plain HTML parse mode, which has no
-	// table element at all. Reason = the HTML body (a real <table>...
-	// </table>, or any other rich-message HTML), same "Reason doubles as
-	// the payload" convention as every other Action* here. First real
-	// use: "تنظیمات" (currentsettings.go).
+	// ActionSendRichMessage (2026-08-29) was meant to send a real
+	// Telegram-rendered <table> via the self-hosted Bot API server's
+	// sendRichMessage method. Found broken live 2026-09-06 and reverted
+	// at its only call site (currentsettings.go, back to plain
+	// ActionSendMessage HTML): the server answers sendRichMessage with
+	// its own validation error rather than "method not found," so the
+	// method is genuinely implemented there, but the message it actually
+	// delivers has no content at all — reading it back over real MTProto
+	// showed empty text. Telegram's actual, publicly-specified message
+	// schema has no "rich_message"/table content type for any client to
+	// render such a reply as. Left defined (worker.go's handling and
+	// telegramClient.sendRichMessageResult are unreachable dead code, not
+	// deleted) in case a future investigation finds a wire-format detail
+	// that actually works — do not adopt this for new user-facing content
+	// without first re-verifying delivery over real MTProto, not just
+	// checking the HTTP call's own response.
 	ActionSendRichMessage ActionType = "send_rich_message"
 	// ActionSendMessage is a plain send — unlike ActionWarn it is never
 	// auto-delete-scheduled, so it's safe for persistent content like a
@@ -751,9 +800,14 @@ func defaultPriorityFor(action ActionType) string {
 type ViolationType string
 
 const (
-	ViolationProfanity  ViolationType = "profanity"
-	ViolationLink       ViolationType = "link_spam"
-	ViolationLongText   ViolationType = "long_text"
+	ViolationProfanity ViolationType = "profanity"
+	ViolationLink      ViolationType = "link_spam"
+	ViolationLongText  ViolationType = "long_text"
+	// ViolationShortText (2026-09-03) is ViolationLongText's mirror image —
+	// a message below the group's configured Settings.MinTextLength. Unlike
+	// long_text it only ever fires where an admin explicitly set a minimum
+	// (there is no system default); see rules.ShortTextRule.
+	ViolationShortText  ViolationType = "short_text"
 	ViolationFlood      ViolationType = "flood"
 	ViolationCrossGroup ViolationType = "cross_group_spam"
 	ViolationDuplicate  ViolationType = "duplicate"
@@ -1105,6 +1159,120 @@ const (
 	SignalRuleViolation = "rule_violation"
 )
 
+// GroupMemberSeenEvent (plan 091 phase 3 item 4) carries exactly
+// UpsertGroupMemberBatch's own parameters — one (group, user) sighting,
+// published on SubjectGroupMemberSeen by dispatcher's recordGroupMember in
+// place of the synchronous Postgres call it used to make inline on the
+// message-routing hot path. GroupTitle/GroupUsername/Username/FirstName/
+// LastName are frequently empty (Telegram doesn't always send them, and a
+// join-event sighting may only have partial data) — `omitempty` here
+// mirrors UpsertGroupMemberBatch's own COALESCE(NULLIF(...)) SQL, which
+// already treats an empty string as "no new value, keep what's stored".
+type GroupMemberSeenEvent struct {
+	Envelope      EventEnvelope `json:"envelope"`
+	GroupID       int64         `json:"group_id"`
+	GroupTitle    string        `json:"group_title,omitempty"`
+	GroupUsername string        `json:"group_username,omitempty"`
+	UserID        int64         `json:"user_id"`
+	Username      string        `json:"username,omitempty"`
+	FirstName     string        `json:"first_name,omitempty"`
+	LastName      string        `json:"last_name,omitempty"`
+	IsBot         bool          `json:"is_bot,omitempty"`
+}
+
+// ViolationEvidenceRecordedEvent (Lever 2 batching, this task's own "Bucket
+// C — write-only telemetry" follow-up to plan 091 phase 3 item 4) carries
+// exactly mongostore.ViolationEvidenceDoc's own fields — one violation
+// document, published by BOTH message-analyzer's archiveViolations and
+// nsfw-scanner's takeAction/handleProfile in place of the synchronous
+// mongo.SaveViolationEvidence call each used to make inline. Both services
+// publish to the SAME SubjectViolationEvidenceRecorded below: a single
+// dedicated NATS pull consumer, hosted in message-analyzer (see
+// services/message-analyzer/msganalyzer/violationevidencebatch.go) because
+// it is one of the two publishers and already owns the Mongo wiring this
+// needs, accumulates events from both producers and writes them as one
+// Mongo InsertMany call via mongostore.SaveViolationEvidenceBatch. A
+// repo-wide audit (this task's own starting point) confirmed no read path
+// anywhere consumes violation_evidence today — Review Queue reads Postgres
+// only (pgstore.ReviewQueueEntry) — so this is genuinely write-only
+// telemetry, safe to delay/batch. mongostore does not import shared/models
+// (no reverse dependency, same convention as pgstore.GroupMemberSighting),
+// so this is intentionally its own duplicate of ViolationEvidenceDoc's
+// shape rather than a shared type.
+type ViolationEvidenceRecordedEvent struct {
+	Envelope      EventEnvelope `json:"envelope"`
+	GroupID       int64         `json:"group_id"`
+	UserID        int64         `json:"user_id"`
+	ViolationType string        `json:"violation_type"`
+	Severity      int           `json:"severity,omitempty"`
+	Detail        string        `json:"detail,omitempty"`
+	Confidence    *float64      `json:"confidence,omitempty"`
+	SourceService string        `json:"source_service"`
+	RefMessageID  int64         `json:"ref_message_id,omitempty"`
+	// NormalizerVersion — see mongostore.ViolationEvidenceDoc's own field of
+	// the same name for what this records and why it's sometimes empty.
+	NormalizerVersion string `json:"normalizer_version,omitempty"`
+}
+
+// ModerationEvidenceRecordedEvent (Lever 2 batching) carries exactly
+// pgstore.ModerationEvidence's own fields — one manual admin moderation
+// decision snapshot, published by command-handler's recordModerationEvidence
+// (the sole caller of pgstore.RecordModerationEvidence anywhere in this
+// repo) in place of the synchronous Postgres INSERT it used to make inline.
+// A dedicated NATS pull consumer, hosted in command-handler itself (see
+// services/command-handler/cmdhandler/moderationevidencebatch.go — the
+// natural home since command-handler is this event's only publisher and
+// already owns the pgstore wiring this needs), accumulates these across
+// possibly many admin actions and writes them as one Postgres transaction
+// via pgstore.RecordModerationEvidenceBatch, mirroring
+// UpsertGroupMemberBatchMulti's per-row SAVEPOINT shape. Features is kept as
+// raw JSON (matching pgstore.ModerationEvidence.Features's own
+// json.RawMessage convention) rather than re-parsed/re-typed here.
+type ModerationEvidenceRecordedEvent struct {
+	Envelope  EventEnvelope   `json:"envelope"`
+	GroupID   int64           `json:"group_id"`
+	UserID    int64           `json:"user_id"`
+	AdminID   int64           `json:"admin_id"`
+	Action    string          `json:"action"`
+	BotMissed bool            `json:"bot_missed"`
+	Features  json.RawMessage `json:"features,omitempty"`
+}
+
+// MessageReceiptRecordedEvent (Lever 2 batching) carries exactly
+// pgstore.TelegramMessageReceipt's own parameters (plus the group's
+// deadlineAfter duration CreateMessageReceipt separately takes as an
+// argument — see DeadlineAfterSecs below) — one successful bot send worth
+// recording, published by action-worker's recordMessageReceipt (the sole
+// caller of pgstore.CreateMessageReceipt anywhere in this repo) in place of
+// the synchronous Postgres transaction it used to run inline. A dedicated
+// NATS pull consumer, hosted in action-worker itself (see
+// services/action-worker/actionworker/messagereceiptbatch.go — action-worker
+// is this event's only publisher and already owns the pgstore wiring this
+// needs), accumulates these across possibly many sends and writes them as
+// one Postgres transaction via pgstore.CreateMessageReceiptBatch, mirroring
+// UpsertGroupMemberBatchMulti's per-row SAVEPOINT shape. DeleteDueAtUnix is
+// 0 when the send resolved to a policy with no eventual deletion (e.g.
+// LifetimeKeep) — mirrors TelegramMessageReceipt.DeleteDueAt's own
+// nil-means-none convention without needing a pointer in a JSON event.
+type MessageReceiptRecordedEvent struct {
+	Envelope        EventEnvelope `json:"envelope"`
+	ActionID        string        `json:"action_id"`
+	ChatID          int64         `json:"chat_id"`
+	MessageID       int64         `json:"message_id"`
+	SenderBotID     int64         `json:"sender_bot_id"`
+	Surface         string        `json:"surface"`
+	SentAtUnix      int64         `json:"sent_at_unix"`
+	LifetimeMode    string        `json:"lifetime_mode"`
+	DeleteDueAtUnix int64         `json:"delete_due_at_unix,omitempty"`
+	ThreadID        int64         `json:"thread_id,omitempty"`
+	// DeadlineAfterSecs is the deadlineAfter duration (in seconds) the
+	// producer's own w.messageCleanupDeadlineAfter config was set to at
+	// publish time — carried explicitly rather than re-read from the
+	// consumer's own config, since a rolling deploy could otherwise apply a
+	// newer/older instance's config value to an older/newer event.
+	DeadlineAfterSecs int64 `json:"deadline_after_secs"`
+}
+
 // NATS subjects — single source of truth
 const (
 	// SubjectRaw is the wildcard used for stream capture and for the
@@ -1161,6 +1329,34 @@ const (
 	// it best-effort, same non-blocking convention as every other
 	// observability-only signal in this project.
 	SubjectBehaviorSignal = "events.behavior.signal"
+
+	// SubjectGroupMemberSeen carries GroupMemberSeenEvent (plan 091 phase 3
+	// item 4 — "Lever 2" true cross-message batching). dispatcher's
+	// recordGroupMember used to call shared/pgstore.UpsertGroupMemberBatch
+	// synchronously, inline, on the message-routing hot path, once per
+	// (group, user) pair per groupMemberSeenTTL window; it now just
+	// publishes this event (still gated by the same TryClaimGroupMemberSeen
+	// throttle) and returns immediately. A dedicated pull consumer
+	// (services/dispatcher/dispatcher/groupmemberbatch.go) accumulates up
+	// to N of these (or waits up to T, whichever comes first) and writes
+	// them as one Postgres transaction via
+	// pgstore.UpsertGroupMemberBatchMulti — the actual "10 requests/sec
+	// collapse into 1" batching this event exists for. Fits inside
+	// natsclient.BootstrapStream's existing "events.>" wildcard, no stream
+	// config change needed.
+	SubjectGroupMemberSeen = "events.group.member_seen"
+
+	// SubjectViolationEvidenceRecorded/SubjectModerationEvidenceRecorded/
+	// SubjectMessageReceiptRecorded (Lever 2 batching, Bucket C write-only
+	// telemetry) carry ViolationEvidenceRecordedEvent/
+	// ModerationEvidenceRecordedEvent/MessageReceiptRecordedEvent
+	// respectively — see each event type's own doc comment above for its
+	// producer(s), consumer, and the batch-write method it drives. All
+	// three fit inside natsclient.BootstrapStream's existing "events.>"
+	// wildcard, no stream config change needed.
+	SubjectViolationEvidenceRecorded  = "events.evidence.violation_recorded"
+	SubjectModerationEvidenceRecorded = "events.evidence.moderation_recorded"
+	SubjectMessageReceiptRecorded     = "events.receipt.message_recorded"
 
 	// Priority Action Queue (prog.md §19) — three tiers so a burst of
 	// low-priority actions can never delay a critical one. Producers use
@@ -1370,4 +1566,44 @@ func NextNightModeTransition(now time.Time, startHour, endHour int, tz string) (
 	default:
 		return todayStart.Add(24 * time.Hour), true
 	}
+}
+
+// TaskTypeGroupCleanup — پاکسازی گروه (2026-09-03), a self-rescheduling
+// per-slot task exactly like TaskTypeNightModeCheck above: scheduled by
+// command-handler (paneladvgroupcleanup.go) the moment a slot is added or
+// its hour changed, then by action-worker itself for every subsequent
+// daily occurrence of that same hour. Hour/Timezone are the schedule
+// revision this task was created for — action-worker's own handler
+// re-checks these against the group's CURRENT settings before doing
+// anything (groupCleanupTaskMatchesSettings), so a slot that was removed
+// or moved to a different hour since this was scheduled simply stops the
+// chain here rather than firing against stale configuration.
+const TaskTypeGroupCleanup = "group_cleanup"
+
+type GroupCleanupTask struct {
+	GroupID  int64  `json:"group_id"`
+	Hour     int    `json:"hour"`
+	Timezone string `json:"timezone"`
+}
+
+// NextDailyHourOccurrence returns the next wall-clock time (in tz) that
+// hour (0-23) occurs after now — today if that hour hasn't passed yet
+// today, tomorrow otherwise. Uses time.Date against a named time.Location
+// so DST transitions are handled by the standard library, the same
+// approach NextNightModeTransition above already takes for the identical
+// reason. An invalid/unknown tz falls back to UTC rather than erroring —
+// callers (action-worker's resolveTimezone) already default empty/unknown
+// timezones to "UTC" before this is ever called, so this is a second,
+// harmless line of defense, not the primary handling.
+func NextDailyHourOccurrence(now time.Time, hour int, tz string) time.Time {
+	loc, err := time.LoadLocation(tz)
+	if err != nil || loc == nil {
+		loc = time.UTC
+	}
+	local := now.In(loc)
+	todayAt := time.Date(local.Year(), local.Month(), local.Day(), hour, 0, 0, 0, loc)
+	if !local.Before(todayAt) {
+		return todayAt.Add(24 * time.Hour)
+	}
+	return todayAt
 }

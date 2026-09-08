@@ -20,7 +20,10 @@ package pgstore
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
+
+	"github.com/mrjvadi/antispamV2/shared/logger"
 )
 
 // MessageCleanupJobStatus is message_cleanup_jobs.status — §7.2's exact
@@ -166,6 +169,127 @@ func (s *Store) CreateMessageReceipt(ctx context.Context, receipt TelegramMessag
 		return nil, nil, err
 	}
 	return &receipt, job, nil
+}
+
+// CreateMessageReceiptBatch is the cross-message batching counterpart to
+// CreateMessageReceipt (Lever 2 batching — see
+// models.MessageReceiptRecordedEvent's own doc comment and the consumer at
+// services/action-worker/actionworker/messagereceiptbatch.go), mirroring
+// UpsertGroupMemberBatchMulti's exact per-row SAVEPOINT shape: all N
+// receipts run inside a single *sql.Tx, one SAVEPOINT per row, so one row's
+// failure (including the ordinary "row already exists" ON CONFLICT-free
+// duplicate-ActionID case CreateMessageReceipt itself already handles by
+// reading back the existing row — see that method's own doc comment) never
+// sinks any other row in the same batch.
+//
+// Each element's ReceiptRequest.DeadlineAfter is applied per-row exactly
+// like CreateMessageReceipt's own deadlineAfter parameter — carried
+// per-request rather than as one shared parameter, since
+// MessageReceiptRecordedEvent captures the producer's own config value at
+// publish time (see that event's own doc comment for why).
+//
+// Returns (succeeded, nil) on a normal run, where succeeded[i] tells the
+// caller whether requests[i] committed (Ack) or was rolled back to its
+// savepoint (Nak — redelivery is always safe, see CreateMessageReceipt's
+// own duplicate-ActionID handling). If err is non-nil (BeginTx/Commit
+// failure, e.g. Postgres unreachable), succeeded is nil and the caller must
+// treat every message in the batch as failed — Nak the whole batch.
+func (s *Store) CreateMessageReceiptBatch(ctx context.Context, requests []MessageReceiptBatchRequest) ([]bool, error) {
+	if len(requests) == 0 {
+		return nil, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback() // no-op once Commit has succeeded below
+
+	succeeded := make([]bool, len(requests))
+	for i, req := range requests {
+		savepoint := fmt.Sprintf("mr_batch_%d", i)
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
+			return nil, fmt.Errorf("savepoint %s: %w", savepoint, err)
+		}
+
+		if rowErr := createMessageReceiptRow(ctx, tx, req.Receipt, req.DeadlineAfter); rowErr != nil {
+			s.log.Warn("message receipt batch: row failed, rolling back to its savepoint",
+				logger.Error(rowErr), logger.Int64("chat_id", req.Receipt.ChatID), logger.Int64("message_id", req.Receipt.MessageID))
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+savepoint); rbErr != nil {
+				return nil, fmt.Errorf("rollback to savepoint %s after row error (%w): %w", savepoint, rowErr, rbErr)
+			}
+			succeeded[i] = false
+			continue
+		}
+
+		if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+savepoint); err != nil {
+			return nil, fmt.Errorf("release savepoint %s: %w", savepoint, err)
+		}
+		succeeded[i] = true
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return succeeded, nil
+}
+
+// MessageReceiptBatchRequest is one row for CreateMessageReceiptBatch —
+// CreateMessageReceipt's own (receipt, deadlineAfter) argument pair, bundled
+// into a single struct since a batch call takes many of them at once.
+type MessageReceiptBatchRequest struct {
+	Receipt       TelegramMessageReceipt
+	DeadlineAfter time.Duration
+}
+
+// createMessageReceiptRow runs the exact same insert-or-read-back logic
+// CreateMessageReceipt above uses for one row, against an already-open
+// transaction (tx) rather than opening/committing its own — copied rather
+// than shared via a common helper for the same reason
+// UpsertGroupMemberBatchMulti's upsertGroupMemberRow doc comment gives:
+// CreateMessageReceiptBatch's per-row SAVEPOINT semantics need each row's
+// own statements to run inside the caller's transaction, not a fresh one.
+func createMessageReceiptRow(ctx context.Context, tx *sql.Tx, receipt TelegramMessageReceipt, deadlineAfter time.Duration) error {
+	if existing, err := scanMessageReceipt(tx.QueryRowContext(ctx, `
+		SELECT id, action_id, chat_id, message_id, sender_bot_id, surface, sent_at,
+		       lifetime_mode, delete_due_at, thread_id, created_at
+		FROM telegram_message_receipts WHERE action_id = $1
+	`, receipt.ActionID)); err == nil {
+		// A duplicate ActionID (a redelivered event whose send already
+		// produced a receipt) is not a row failure — it's the same
+		// "at-most-one-job-per-duplicate-receipt" outcome
+		// CreateMessageReceipt's own doc comment describes, just detected
+		// here instead of by the caller. existing's own cleanup job (if
+		// any) was already created by whichever call landed it first.
+		_ = existing
+		return nil
+	} else if err != sql.ErrNoRows {
+		return err
+	}
+
+	var id int64
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO telegram_message_receipts
+			(action_id, chat_id, message_id, sender_bot_id, surface, sent_at, lifetime_mode, delete_due_at, thread_id, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+		RETURNING id
+	`, receipt.ActionID, receipt.ChatID, receipt.MessageID, receipt.SenderBotID, receipt.Surface,
+		receipt.SentAt, receipt.LifetimeMode, receipt.DeleteDueAt, nullInt64(receipt.ThreadID),
+	).Scan(&id); err != nil {
+		return err
+	}
+
+	if receipt.DeleteDueAt != nil {
+		deadline := receipt.DeleteDueAt.Add(deadlineAfter)
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO message_cleanup_jobs
+				(receipt_id, chat_id, message_id, sender_bot_id, due_at, deadline_at, next_attempt_at, status, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', now(), now())
+		`, id, receipt.ChatID, receipt.MessageID, receipt.SenderBotID, *receipt.DeleteDueAt, deadline, *receipt.DeleteDueAt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ClaimMessageCleanupJob implements §7.2's claim algorithm — the same

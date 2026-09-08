@@ -23,9 +23,17 @@ import (
 //	FLOOD_WINDOW               (default: 10s)                 Flood detection window
 //	PROFANITY_LIST_PATH        (default: "")                  Path to word list file
 //	MAX_HASHTAGS_ALLOWED       (default: 5)                   System-default hashtags before hashtag-spam, when a group has no override
+//	MSGANALYZER_TEXT_WORKER_COUNT   (default: 1)              Worker-pool size for the text (textCC) Consume() callback — plan 091 Phase 2
+//	MSGANALYZER_MEDIA_WORKER_COUNT  (default: 1)              Worker-pool size for the media (mediaCC) Consume() callback — plan 091 Phase 2
 //
 // BlockForwarded and BlockInlineBots have no system-default env var: they are
 // pure per-group settings (see shared/groupsettings), defaulting to off.
+//
+// MSGANALYZER_TEXT_WORKER_COUNT/MSGANALYZER_MEDIA_WORKER_COUNT are read
+// directly via sharedcfg.Int inside Start() (see msgWorkerPool), not held on
+// this Config struct — Start() is the only place that needs them, matching
+// how LONG_TEXT_THRESHOLD is already read directly inside New() rather than
+// exclusively through Config/NewWithConfig.
 type Config struct {
 	// NATS
 	ConsumerName  string

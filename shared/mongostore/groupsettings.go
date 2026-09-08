@@ -38,20 +38,26 @@ type GroupSettingsDoc struct {
 	BotMessageDedupSecs *int `bson:"bot_message_dedup_secs,omitempty"`
 	CommandCleanupSecs  *int `bson:"command_cleanup_secs,omitempty"`
 
-	BlockFiles           bool                                   `bson:"block_files"`
-	BlockTelegramService bool                                   `bson:"block_telegram_service"`
-	BlockUnknownBots     bool                                   `bson:"block_unknown_bots"`
-	BlockBotAdder        bool                                   `bson:"block_bot_adder"`
-	BlockPublicCommands  bool                                   `bson:"block_public_commands"`
-	WelcomeEnabled       bool                                   `bson:"welcome_enabled"`
-	BlockTabchi          bool                                   `bson:"block_tabchi"`
-	ShareGlobalPatterns  bool                                   `bson:"share_global_patterns"`
-	TabchiHoneypot       bool                                   `bson:"tabchi_honeypot"`
-	Language             string                                 `bson:"language"`
-	DryRunEnabled        bool                                   `bson:"dry_run_enabled"`
-	BanRevokeMessages    *bool                                  `bson:"ban_revoke_messages,omitempty"`
-	RulePolicy           *RulePolicyDoc                         `bson:"rule_policy,omitempty"`
-	Policies             map[models.PolicyKey]models.PolicySpec `bson:"policies,omitempty"`
+	BlockFiles           bool `bson:"block_files"`
+	BlockTelegramService bool `bson:"block_telegram_service"`
+	BlockUnknownBots     bool `bson:"block_unknown_bots"`
+	BlockBotAdder        bool `bson:"block_bot_adder"`
+	BlockPublicCommands  bool `bson:"block_public_commands"`
+	WelcomeEnabled       bool `bson:"welcome_enabled"`
+	BlockTabchi          bool `bson:"block_tabchi"`
+	ShareGlobalPatterns  bool `bson:"share_global_patterns"`
+	TabchiHoneypot       bool `bson:"tabchi_honeypot"`
+	// AntiBetrayalEnabled/AntiBetrayalWindowMinutes/AntiBetrayalMaxActions
+	// (plan 090) — see groupsettings.Settings's own fields of the same
+	// name.
+	AntiBetrayalEnabled       bool                                   `bson:"anti_betrayal_enabled"`
+	AntiBetrayalWindowMinutes int                                    `bson:"anti_betrayal_window_minutes"`
+	AntiBetrayalMaxActions    int                                    `bson:"anti_betrayal_max_actions"`
+	Language                  string                                 `bson:"language"`
+	DryRunEnabled             bool                                   `bson:"dry_run_enabled"`
+	BanRevokeMessages         *bool                                  `bson:"ban_revoke_messages,omitempty"`
+	RulePolicy                *RulePolicyDoc                         `bson:"rule_policy,omitempty"`
+	Policies                  map[models.PolicyKey]models.PolicySpec `bson:"policies,omitempty"`
 	// TopicOverrides (2026-08-18) — see groupsettings.Settings's own field
 	// of the same name.
 	TopicOverrides map[int64]map[string]bool `bson:"topic_overrides,omitempty"`
@@ -135,6 +141,10 @@ type GroupSettingsDoc struct {
 	// field of the same name (pointer: nil means unset/defaults-enabled).
 	BlockProfanity *bool `bson:"block_profanity,omitempty"`
 	MaxTextLength  *int  `bson:"max_text_length,omitempty"`
+	// MinTextLength — 2026-09-03, see groupsettings.Settings's own field of
+	// the same name (pointer: nil means the minimum-length check is off,
+	// and there is no system default to fall back to).
+	MinTextLength *int `bson:"min_text_length,omitempty"`
 
 	CaptchaEnabled     bool   `bson:"captcha_enabled"`
 	CaptchaKickSecs    *int   `bson:"captcha_kick_secs,omitempty"`
@@ -146,6 +156,14 @@ type GroupSettingsDoc struct {
 	ForcedAddCount     int    `bson:"forced_add_count"`
 	LogChannelID       int64  `bson:"log_channel_id,omitempty"`
 
+	// Report Violation (گزارش تخلف, 2026-09-03) — see groupsettings.Settings's
+	// own fields of the same names for why the first two are pointers
+	// (nil = keep the group's already-live «گزارش» behavior) and the third
+	// is a plain, off-by-default bool (genuinely new behavior).
+	ReportEnabled     *bool `bson:"report_enabled,omitempty"`
+	ReportTagAdmins   *bool `bson:"report_tag_admins,omitempty"`
+	ReportNotifyOwner bool  `bson:"report_notify_owner"`
+
 	EmergencyJoinPolicy          string `bson:"emergency_join_policy,omitempty"`
 	EmergencyDefaultDurationSecs *int   `bson:"emergency_default_duration_secs,omitempty"`
 
@@ -153,6 +171,15 @@ type GroupSettingsDoc struct {
 	NightModeStartHour int    `bson:"night_mode_start_hour"`
 	NightModeEndHour   int    `bson:"night_mode_end_hour"`
 	NightModeTimezone  string `bson:"night_mode_timezone,omitempty"`
+
+	// GroupCleanupHours/Timezone/LastMessageID — 2026-09-03, see
+	// groupsettings.Settings's own fields of the same name. Nil/empty
+	// Hours is the feature's off switch; LastMessageID 0 means "no
+	// cleanup boundary established yet" and must never be treated as a
+	// valid message ID to delete from.
+	GroupCleanupHours         []int  `bson:"group_cleanup_hours,omitempty"`
+	GroupCleanupTimezone      string `bson:"group_cleanup_timezone,omitempty"`
+	GroupCleanupLastMessageID int64  `bson:"group_cleanup_last_message_id,omitempty"`
 
 	PointsEnabled      bool `bson:"points_enabled"`
 	PointsPerMessage   int  `bson:"points_per_message"`

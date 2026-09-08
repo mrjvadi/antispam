@@ -36,22 +36,29 @@ func stripHTML(s string) string {
 // میزنی باید متن باشه نه فایل جیسون... یعنی فقط اون چیزی که الان فعال
 // هست رو میای میزنی"). /backup's JSON blob is a machine-restorable
 // snapshot of the ENTIRE settings document (for /restore); this command
-// shows a human-readable table of only the group's currently ACTIVE
+// shows a human-readable summary of only the group's currently ACTIVE
 // locks and each one's configured enforcement action.
 //
 // "جدول داخل متن تلگرام" + "خیلی شیک" + "سرچ کن تو سایت پیدا کن این جدول
-// تلگرام رو" (2026-08-29, three-part follow-up): the FIRST answer here —
-// that Telegram's Bot API has no table element at all — was wrong. It's
-// true for plain sendMessage's HTML parse mode, but Bot API 10.1 added
-// Rich Messages (sendRichMessage), whose InputRichMessage "html" field
-// accepts a genuine <table>/<tr>/<th>/<td> with bordered/striped/
-// colspan/rowspan/align — confirmed LIVE against this project's own
-// self-hosted Bot API server (a raw sendRichMessage call returned the
-// documented "rich message must be non-empty" validation error, not
-// "method not found"), not just assumed from documentation. See
-// models.ActionSendRichMessage and telegramClient.sendRichMessageResult
-// for the transport side. This is a REAL table now, one per /panel
-// section, not a monospace <pre> approximation.
+// تلگرام رو" (2026-08-29, three-part follow-up) originally landed this as
+// a real <table> sent via a claimed "Bot API 10.1 Rich Messages"
+// (sendRichMessage) endpoint. Reverted 2026-09-06, found live: the
+// self-hosted Bot API server (lukaszraczylo/tdlib-telegram-bot-api-docker
+// — this project's actual runtime dependency, not a test-only stand-in)
+// does answer sendRichMessage with its own validation error rather than
+// "method not found," so it recognizes the method — but the message it
+// actually delivers has no real content at all: reading it back over
+// genuine MTProto (a real Telegram client's own protocol, not this HTTP
+// layer) showed empty text, id and sender present, body gone. There is no
+// "rich_message"/table content type anywhere in Telegram's actual,
+// publicly-specified message schema; every real client (and MTProto
+// itself) has nothing to render such a reply as, so every admin who ran
+// /currentsettings was getting a silently blank message. Back to plain
+// ActionSendMessage HTML (<b> for headings, real "\n" for line breaks —
+// standard Telegram HTML parse mode has no <table>/<p>/<br> at all,
+// exactly the limitation the 2026-08-29 note incorrectly believed it had
+// found a way around), same proven mechanism every other command in this
+// package already uses successfully.
 
 // currentSettingsSection groups one toggle table under one bold heading —
 // a flat 60-row list read worse than the same rows split by the exact
@@ -134,58 +141,48 @@ func hasAnyActiveLock(lang locale.Lang, settings groupsettings.Settings) bool {
 	return false
 }
 
-// currentSettingsLockHeader/ActionHeader are the two-column table's
-// header-row labels — kept as locale keys so the table reads correctly
-// in every shipped language, not just Persian.
-const (
-	currentSettingsLockHeaderKey   = "cmd.currentsettings_col_lock"
-	currentSettingsActionHeaderKey = "cmd.currentsettings_col_action"
-)
+// htmlBRToNewline turns cmd.currentsettings_header/_none_active/_section_*'s
+// "<br>" line breaks (authored for the now-reverted rich-message path,
+// see this file's own top comment) into real "\n" — the only line-break
+// spelling standard Telegram HTML parse mode understands — while leaving
+// any other tag (their "<b>...</b>" title) untouched, since <b> IS one of
+// the small set of tags that mode actually supports.
+func htmlBRToNewline(s string) string {
+	return htmlBRPattern.ReplaceAllString(s, "\n")
+}
 
-// renderCurrentSettingsTable builds the real, Bot-API-10.1 rich-message
-// HTML: a bold title, a divider matching this bot's own visual language
-// elsewhere (e.g. cmd.invitelinks_header's "─── ❖ ───"), then one bold
-// section heading plus one genuine bordered/striped <table> per
-// non-empty section — sent via ActionSendRichMessage, never
-// ActionSendMessage (whose plain HTML parse mode would render <table>
-// as literal text).
-func renderCurrentSettingsTable(lang locale.Lang, settings groupsettings.Settings) string {
+// renderCurrentSettingsHTML builds the plain-sendMessage-safe HTML body:
+// a bold title (from the locale catalog), then one bold section heading
+// plus one "name: emoji action" line per active lock, per non-empty
+// section — the exact same rows renderCurrentSettingsPlainText's .txt
+// fallback lists, just kept as real Telegram messages instead of an
+// upload for the common case. No <table>/<p> — see this file's own top
+// comment for why those never worked here.
+func renderCurrentSettingsHTML(lang locale.Lang, settings groupsettings.Settings) string {
 	if !hasAnyActiveLock(lang, settings) {
-		return locale.T(lang, "cmd.currentsettings_none_active")
+		return htmlBRToNewline(locale.T(lang, "cmd.currentsettings_none_active"))
 	}
 
-	lockHeader := htmlEscape(locale.TPlain(lang, currentSettingsLockHeaderKey))
-	actionHeader := htmlEscape(locale.TPlain(lang, currentSettingsActionHeaderKey))
-
-	// Each logical line-group is its own <p> — confirmed live against
-	// this project's own self-hosted Bot API server that a bare "\n"
-	// between two chunks of HTML does NOT start a new paragraph block
-	// (everything merges into one run of text); only real <p> boundaries
-	// do. A <table> needs no wrapping <p> — it's already its own block
-	// type.
-	parts := []string{"<p>" + locale.T(lang, "cmd.currentsettings_header") + "</p>"}
+	parts := []string{htmlBRToNewline(locale.T(lang, "cmd.currentsettings_header"))}
 	for _, sec := range currentSettingsSections() {
 		rows := activeLocksInSection(lang, settings, sec.toggles)
 		if len(rows) == 0 {
 			continue
 		}
-
-		var tableRows []string
-		tableRows = append(tableRows, "<tr><th>"+lockHeader+"</th><th>"+actionHeader+"</th></tr>")
+		lines := make([]string, 0, len(rows))
 		for _, r := range rows {
-			action := "—"
-			if r[2] != "" {
-				action = r[1] + " " + htmlEscape(r[2])
+			if r[2] == "" {
+				lines = append(lines, r[0]+": —")
+				continue
 			}
-			tableRows = append(tableRows, "<tr><td>"+htmlEscape(r[0])+"</td><td>"+action+"</td></tr>")
+			lines = append(lines, r[0]+": "+r[1]+" "+r[2])
 		}
-		table := "<table bordered striped>" + strings.Join(tableRows, "") + "</table>"
-		parts = append(parts, "<p>"+locale.T(lang, sec.labelKey)+"</p>"+table)
+		parts = append(parts, htmlBRToNewline(locale.T(lang, sec.labelKey))+"\n"+strings.Join(lines, "\n"))
 	}
-	return strings.Join(parts, "")
+	return strings.Join(parts, "\n\n")
 }
 
-// renderCurrentSettingsPlainText is the same layout with no HTML/table
+// renderCurrentSettingsPlainText is the same layout with no HTML at all
 // at all — used for the .txt file fallback (a plain padded list), where
 // a real <table> tag would just show up as literal characters instead
 // of being rendered.
@@ -213,17 +210,11 @@ func renderCurrentSettingsPlainText(lang locale.Lang, settings groupsettings.Set
 	return strings.Join(parts, "\n\n")
 }
 
-// richMessageTextLimit is Bot API 10.1's own documented cap for
-// InputRichMessage (32,768 UTF-8 characters) — 8x sendMessage's plain
-// 4,096, so the .txt-file fallback below is far less likely to ever
-// actually trigger than it was for /backup's plain-text table.
-const richMessageTextLimit = 32768
-
-// handleCurrentSettingsCommand sends the table as a real rich message,
+// handleCurrentSettingsCommand sends the summary as a plain HTML message,
 // falling back to an uploaded .txt file only if a genuinely huge active-
-// lock count ever pushed it past richMessageTextLimit — the same
-// fallback shape /backup's JSON export uses (models.ActionSendDocument),
-// reused rather than duplicated.
+// lock count ever pushed it past telegramTextLimit (backup.go's own
+// 4,096-char sendMessage constant, reused rather than duplicated) — the
+// same fallback shape /backup's JSON export uses (models.ActionSendDocument).
 func (h *Handler) handleCurrentSettingsCommand(ctx context.Context, event models.CommandEvent) {
 	lang := h.langFor(ctx, event.ChatID)
 	snap, err := h.settings.Get(ctx, event.ChatID)
@@ -232,9 +223,9 @@ func (h *Handler) handleCurrentSettingsCommand(ctx context.Context, event models
 		return
 	}
 
-	html := renderCurrentSettingsTable(lang, snap.Settings)
-	if len(html) <= richMessageTextLimit {
-		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendRichMessage, Reason: html}
+	html := renderCurrentSettingsHTML(lang, snap.Settings)
+	if len(html) <= telegramTextLimit {
+		reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: html}
 		h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 		h.cleanupCommandMessage(ctx, event)
 		return

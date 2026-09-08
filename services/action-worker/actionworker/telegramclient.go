@@ -333,6 +333,21 @@ func (c *telegramClient) kickUser(ctx context.Context, chatID, userID int64) err
 // demoting is calling this with every flag false). Per-flag granular
 // promotion (letting an admin choose exactly which rights to grant) is a
 // follow-up, not built here.
+//
+// can_change_info/can_promote_members are sent EXPLICITLY as "false" on
+// every call, not simply omitted — found live (2026-09-06): this project's
+// self-hosted Bot API server (lukaszraczylo/tdlib-telegram-bot-api-docker)
+// treats an OMITTED boolean field on promoteChatMember as "leave this
+// specific right exactly as it already is," not Telegram's own documented
+// "unset means false." A field this call never mentioned could carry
+// forward can_change_info=true indefinitely from a single, one-off manual
+// promotion (a human toggling it on once via Telegram's own app UI) —
+// every SUBSEQUENT promoteUser call (routine re-promotions, reconcile-
+// triggered re-adds, ...) silently preserved that stale value forever
+// instead of correcting it, even though this function's own doc comment
+// already claimed these two rights were "never granted." Sending false
+// outright, every time, makes that claim actually true regardless of
+// whatever the account's rights happened to be a moment before this call.
 func (c *telegramClient) promoteUser(ctx context.Context, chatID, userID int64, promote bool) error {
 	v := "false"
 	if promote {
@@ -346,6 +361,8 @@ func (c *telegramClient) promoteUser(ctx context.Context, chatID, userID int64, 
 		"can_invite_users":       v,
 		"can_pin_messages":       v,
 		"can_manage_video_chats": v,
+		"can_change_info":        "false",
+		"can_promote_members":    "false",
 	})
 }
 
@@ -767,18 +784,14 @@ func (c *telegramClient) sendMessageResult(ctx context.Context, chatID int64, te
 	return c.unmarshalMessageID(result), nil
 }
 
-// sendRichMessageResult sends a real rich-formatted message (Bot API
-// 10.1's sendRichMessage — confirmed live against this project's own
-// self-hosted Bot API server, not just the hosted one) built from raw
-// HTML, and returns its message_id for auto-delete scheduling like every
-// other send*Result method here. InputRichMessage's "html" field is a
-// distinct convenience input mode alongside the "blocks"/"markdown"
-// forms this project doesn't use — it accepts real elements
-// sendMessage's own HTML parse mode never supported, most notably an
-// actual <table>...</table> (bordered/striped, <th>/<td>, colspan/
-// rowspan, align/valign). "rich_message" is sent as a JSON object
-// (`{"html": "..."}`), same convention as ReplyMarkup's own raw-JSON
-// wire shape on the other send* methods in this file.
+// sendRichMessageResult calls the self-hosted Bot API server's
+// sendRichMessage method with a raw HTML body. No current caller: found
+// broken live 2026-09-06 (see models.ActionSendRichMessage's own doc
+// comment for the full story — the server accepts the call, but the
+// message it delivers has no content when read back over real MTProto)
+// and reverted at its only call site. Kept, not deleted, only in case a
+// future investigation finds a wire-format fix; do not wire this up to
+// new user-facing content without first re-verifying real delivery.
 func (c *telegramClient) sendRichMessageResult(ctx context.Context, chatID int64, htmlContent, replyMarkup string) (int64, error) {
 	richMessage, err := json.Marshal(map[string]string{"html": htmlContent})
 	if err != nil {

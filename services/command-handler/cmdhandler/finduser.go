@@ -91,12 +91,29 @@ func (h *Handler) renderUserGroupsPicker(ctx context.Context, lang locale.Lang, 
 	if err != nil {
 		h.log.Warn("finduser: failed to list groups", logger.Error(err))
 	}
-	for _, groupID := range allGroups {
-		if relevant[groupID] {
-			continue // already found via a cheaper signal — skip the live call
+	// The live getChatMember fallback runs concurrently (parallelDo,
+	// parallel.go) instead of one group after another. This walks every
+	// group in the fleet that the three cheap signals above did not already
+	// cover, so the old sequential loop cost that many Bot API calls
+	// back-to-back on one JetStream processing slot — past CMD_ACK_WAIT
+	// (30s) the message gets redelivered mid-scan. getChatMemberInfo is
+	// Redis-cached, which softens the warm case but does nothing for the
+	// cold one this command is normally run in.
+	//
+	// Each goroutine writes only its own index of member[], never the
+	// shared `relevant` map — a map written from several goroutines is a
+	// data race, not merely a fast loop. The map is then updated from this
+	// goroutine alone, below.
+	member := make([]bool, len(allGroups))
+	parallelDo(len(allGroups), telegramFanoutConcurrency, func(i int) {
+		if relevant[allGroups[i]] {
+			return // already found via a cheaper signal — skip the live call
 		}
-		info, err := h.getChatMemberInfo(ctx, groupID, targetID)
-		if err == nil && currentMemberStatuses[info.Status] {
+		info, err := h.getChatMemberInfo(ctx, allGroups[i], targetID)
+		member[i] = err == nil && currentMemberStatuses[info.Status]
+	})
+	for i, groupID := range allGroups {
+		if member[i] {
 			relevant[groupID] = true
 		}
 	}
@@ -107,13 +124,12 @@ func (h *Handler) renderUserGroupsPicker(ctx context.Context, lang locale.Lang, 
 	}
 	slices.Sort(groupIDs)
 
-	rows := make([][]inlineButton, 0, len(groupIDs)+2)
-	for i, id := range groupIDs {
-		if i >= pvGroupPickerLimit {
-			break
-		}
-		rows = append(rows, h.superAdminGroupRow(ctx, lang, id))
+	shown := groupIDs
+	if len(shown) > pvGroupPickerLimit {
+		shown = shown[:pvGroupPickerLimit]
 	}
+	rows := make([][]inlineButton, 0, len(shown)+2)
+	rows = append(rows, h.superAdminGroupRows(ctx, lang, shown)...)
 	rows = append(rows, []inlineButton{{
 		Text: locale.TPlain(lang, "cmd.superpanel_back_to_all_groups_btn"), CallbackData: superPanelPickRoute,
 	}})

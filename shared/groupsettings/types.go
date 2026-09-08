@@ -130,6 +130,46 @@ type Settings struct {
 	// bait; a real group with real members must never be one.
 	TabchiHoneypot bool `json:"tabchi_honeypot,omitempty"`
 
+	// ── Anti-Betrayal (ضد خیانت, plan 090) ──────────────────────────────────
+	// A rogue/compromised admin mass-restricting members is a different
+	// threat model from a Tabchi (see project memory
+	// project_tabchi_detection.md) — this section is independent of and
+	// does not replace that system.
+	//
+	// Real spec, captured live from a DigiAnti instance's own settings
+	// screen (2026-08-31, plan 090): "In this section the owner can set a
+	// threshold for restricting users. An admin who restricts more members
+	// than the threshold gets demoted by the bot." Only one detection mode
+	// was ever observed ("ساده"/Simple — count every Ban or Mute an admin
+	// performs, together, toward one shared threshold); this is exactly
+	// what's implemented here, with no speculative "advanced" mode.
+	//
+	// AntiBetrayalEnabled defaults to false (opt-in): unlike DigiAnti's own
+	// observed default of ON, this is a brand-new capability being added to
+	// existing groups that never asked for it — auto-demoting an admin is
+	// consequential enough that a group's owner should turn it on
+	// deliberately via the new command/panel section, not discover it
+	// already active. AntiBetrayalWindowMinutes/AntiBetrayalMaxActions
+	// match the observed defaults (10 minutes / 8 actions) exactly, applied
+	// once AntiBetrayalEnabled is turned on.
+	AntiBetrayalEnabled bool `json:"anti_betrayal_enabled,omitempty"`
+	// AntiBetrayalWindowMinutes is the rolling window (see
+	// redisstore.IncrAntiBetrayal's own doc comment for the sliding-window
+	// algorithm) a group's Ban+Mute actions are counted over, per admin.
+	// Zero is never a real stored value for an enabled group — defaultSettings
+	// and the CurrentAppVersion 10 backfill both set this to
+	// DefaultAntiBetrayalWindowMinutes; command-handler's own configuration
+	// command also refuses to store zero (see antibetrayal.go).
+	AntiBetrayalWindowMinutes int `json:"anti_betrayal_window_minutes,omitempty"`
+	// AntiBetrayalMaxActions is how many Ban/Mute actions (combined, not
+	// tracked separately — matching the observed "Ban یا سکوت" single
+	// counter) an admin may perform within AntiBetrayalWindowMinutes before
+	// the NEXT one over that limit auto-demotes them ("restricts MORE
+	// members than the threshold" — the verbatim spec's own wording, hence
+	// this is a strict `>`, not `>=`: the action that pushes the count to
+	// exactly this value is still allowed, the one after that is not).
+	AntiBetrayalMaxActions int `json:"anti_betrayal_max_actions,omitempty"`
+
 	// Language selects which shared/locale catalog every reply to this
 	// group is rendered in (prog.md §53's "Group language"). Empty string
 	// (a group whose settings doc predates this field) behaves exactly
@@ -322,6 +362,18 @@ type Settings struct {
 	// from a hardcoded system default to a per-group override — nil means
 	// "use the system default", same convention as MaxLinksAllowed.
 	MaxTextLength *int `json:"max_text_length,omitempty"`
+	// MinTextLength is MaxTextLength's mirror image (2026-09-03, DigiAnti's
+	// own «قفل طول متن» screen carries both): the shortest message this
+	// group accepts, in runes. Unlike MaxTextLength there is NO system
+	// default to fall back on — nil means the check is off entirely, and
+	// that is the only default. A minimum length is a genuinely new
+	// enforcement behavior (ShortTextRule, message-analyzer), so it ships
+	// disabled for every group per this project's "new behavior is opt-in"
+	// rule (see AntiBetrayalEnabled / worker.go's adminReconcileEnabled for
+	// the same precedent) and only ever runs where an admin explicitly set
+	// a number. See ShortTextRule's own doc comment for why an empty
+	// (media-only) message is never short-text.
+	MinTextLength *int `json:"min_text_length,omitempty"`
 
 	// ── Join-gate subsystem (2026-07-28, phase 3H) — Rose §4.3's captcha /
 	// DigiAnti's تایید هویت, عضویت اجباری, اد اجباری. All three hook into
@@ -390,6 +442,43 @@ type Settings struct {
 	NightModeEndHour   int    `json:"night_mode_end_hour,omitempty"`
 	NightModeTimezone  string `json:"night_mode_timezone,omitempty"`
 
+	// ── Group Cleanup (پاکسازی گروه, 2026-09-03) — up to
+	// maxGroupCleanupSlots (cmdhandler) daily times at which action-worker
+	// deletes every message sent in this group SINCE THE PREVIOUS cleanup
+	// run (whichever slot fired it). An empty/nil GroupCleanupHours is the
+	// ONLY default and the feature's off switch, per this project's
+	// unconditional "ships disabled by default" rule (see
+	// action-worker/worker.go's adminReconcileEnabled and MinTextLength
+	// above for the same rule applied elsewhere): a group that never opens
+	// this panel screen and adds a slot is completely unaffected — no task
+	// is ever scheduled for it.
+	//
+	// GroupCleanupHours holds 0-23 hour-of-day values, always kept unique
+	// and sorted ascending by the panel's own add/edit logic
+	// (paneladvgroupcleanup.go) — this project's inline-keyboard panel has
+	// no free-form numeric input (panellifetime.go's own doc comment), so
+	// every time value here is hour granularity, the same convention
+	// NightModeStartHour/EndHour already use, not a judgment call specific
+	// to this feature.
+	//
+	// GroupCleanupTimezone is the IANA name each hour is interpreted in —
+	// set once (from the group's configured language, same as Night Mode's
+	// own timezoneForGroupLanguage) the first time a slot is added, and
+	// kept for as long as any slot exists.
+	//
+	// GroupCleanupLastMessageID is the durable cleanup boundary: the
+	// highest message ID already deleted through, 0 meaning "unknown / no
+	// baseline yet". This is deliberately the single most important safety
+	// value this feature has — see handleGroupCleanupTask's own doc
+	// comment (action-worker) for exactly how it is used and why an unknown
+	// boundary always results in doing nothing rather than guessing a
+	// range. It is shared by every slot in the group (whichever slot fires
+	// next continues from wherever the last one — any slot — left off),
+	// not per-slot state.
+	GroupCleanupHours         []int  `json:"group_cleanup_hours,omitempty"`
+	GroupCleanupTimezone      string `json:"group_cleanup_timezone,omitempty"`
+	GroupCleanupLastMessageID int64  `json:"group_cleanup_last_message_id,omitempty"`
+
 	// ── Points/Levels (plan 008 §14.1) — explicitly optional/P3, plugin-
 	// like: PointsEnabled gates message-analyzer's per-message award
 	// entirely, so a group that never enables this pays zero extra cost.
@@ -402,6 +491,29 @@ type Settings struct {
 	// PointsPerLevel: every this-many points is one level (plan 008
 	// §14.1's "level rule per-group") — 0 means "use the system default".
 	PointsPerLevel int `json:"points_per_level,omitempty"`
+
+	// ── Report Violation (گزارش تخلف, 2026-09-03) — the settings behind
+	// the «گزارش» reply-command (command-handler's report.go), which until
+	// now had no configuration of any kind: it always ran, and always
+	// notified by tagging every human admin in the group. DigiAnti's own
+	// equivalent screen has a master switch plus two independent
+	// notification modes, so these three fields mirror exactly that shape.
+	//
+	// ReportEnabled and ReportTagAdmins are *bool, not bool, precisely
+	// because both describe behavior that is ALREADY LIVE in every group
+	// today: a plain bool's zero value would silently switch off a working
+	// command the moment this field shipped. nil therefore means "keep
+	// doing what this group already does" (= on) — the same reasoning, and
+	// the same pointer convention, as BlockProfanity above. See
+	// ReportViolationEnabled()/ReportTagAdminsEnabled().
+	//
+	// ReportNotifyOwner is the one genuinely NEW behavior here (a private
+	// message to the group's creator on each report), so it IS a plain
+	// bool: its zero value is off, and it stays off for every existing
+	// group until an admin turns it on from /panel.
+	ReportEnabled     *bool `json:"report_enabled,omitempty"`
+	ReportTagAdmins   *bool `json:"report_tag_admins,omitempty"`
+	ReportNotifyOwner bool  `json:"report_notify_owner,omitempty"`
 
 	// LogChannelID, when nonzero, is a chat/channel this group's
 	// moderation events are mirrored into (plan 008 §8.6) — ban/unban/
@@ -655,6 +767,19 @@ func (s Settings) ProfanityEnabled() bool {
 	return s.BlockProfanity == nil || *s.BlockProfanity
 }
 
+// ReportViolationEnabled resolves ReportEnabled's nil-means-true default —
+// «گزارش» has worked unconditionally in every group since it shipped, so an
+// unset field must keep meaning "on". See the field's own doc comment.
+func (s Settings) ReportViolationEnabled() bool {
+	return s.ReportEnabled == nil || *s.ReportEnabled
+}
+
+// ReportTagAdminsEnabled resolves ReportTagAdmins' nil-means-true default —
+// tagging every admin is exactly what report.go has always done.
+func (s Settings) ReportTagAdminsEnabled() bool {
+	return s.ReportTagAdmins == nil || *s.ReportTagAdmins
+}
+
 // AdRestrictive reports whether this group — or, in a forum, this
 // specific topic — actually forbids advertising, which is the
 // precondition for treating a promotional message here as evidence of
@@ -819,9 +944,23 @@ func defaultSettings() Settings {
 		AutoDeleteSecs:      &autoDeleteSecs,
 		BotMessageDedupSecs: DefaultBotMessageDedupSecs,
 		CommandCleanupSecs:  DefaultCommandCleanupSecs,
-		AppVersion:          CurrentAppVersion,
+		// AntiBetrayalEnabled stays false (opt-in — see its own doc comment
+		// on Settings, above); the window/threshold defaults are set here
+		// regardless, so they're already correct the moment an owner turns
+		// it on, matching the observed DigiAnti defaults.
+		AntiBetrayalWindowMinutes: DefaultAntiBetrayalWindowMinutes,
+		AntiBetrayalMaxActions:    DefaultAntiBetrayalMaxActions,
+		AppVersion:                CurrentAppVersion,
 	}
 }
+
+// DefaultAntiBetrayalWindowMinutes/DefaultAntiBetrayalMaxActions (plan 090)
+// match the observed defaults on a live DigiAnti instance's own Anti-Betrayal
+// settings screen (10 minutes / 8 actions).
+const (
+	DefaultAntiBetrayalWindowMinutes = 10
+	DefaultAntiBetrayalMaxActions    = 8
+)
 
 const (
 	// DefaultAutoDeleteSecs changed from 180 to 0 (= keep forever, see
@@ -877,7 +1016,32 @@ const legacyAutoDeleteSecsPre20260829 = 180
 // the same "keep by default" behavior new groups now get automatically,
 // without touching a value any admin genuinely customized to something
 // else.
-const CurrentAppVersion = 9
+// Bumped to 10 on 2026-08-31 (plan 090) for AntiBetrayalWindowMinutes/
+// AntiBetrayalMaxActions: a pre-existing group's document has never written
+// these keys, so they decode as the Go zero value (0), which would make the
+// Anti-Betrayal Lua script divide-by-zero its window/threshold math the
+// instant an owner enabled it without ever having touched this new setting.
+// This version's backfill sets both to the same package defaults
+// defaultSettings() already gives a brand-new group. AntiBetrayalEnabled
+// itself needs no backfill — its zero value (false) already matches this
+// feature's own opt-in default (see the field's own doc comment).
+// Bumped to 11 on 2026-09-03 for MinTextLength, ReportEnabled,
+// ReportTagAdmins and ReportNotifyOwner. This version deliberately carries
+// NO entry in applyVersionMigrations: every one of the four is designed so
+// that a pre-existing document's missing key already decodes to exactly the
+// value that group should have — nil MinTextLength = check off, nil
+// ReportEnabled/ReportTagAdmins = today's live «گزارش» behavior preserved
+// (they are *bool for precisely this reason), false ReportNotifyOwner = the
+// new owner-DM stays off until an admin opts in. The bump is still made, per
+// this constant's own contract, so a group's stored AppVersion honestly
+// records which field set its document was written against.
+// Bumped to 12 on 2026-09-03 for GroupCleanupHours, GroupCleanupTimezone
+// and GroupCleanupLastMessageID (پاکسازی گروه). Same reasoning as version
+// 11's own bump, no entry needed in applyVersionMigrations: a pre-existing
+// document's missing keys already decode to nil/""/0, which is exactly
+// "no slots configured, feature off" — see GroupCleanupHours's own doc
+// comment.
+const CurrentAppVersion = 12
 
 // applyVersionMigrations runs every one-time backfill a group's document
 // needs to catch up from its stored AppVersion to CurrentAppVersion —
@@ -887,6 +1051,14 @@ const CurrentAppVersion = 9
 func applyVersionMigrations(fromVersion int, s *Settings) {
 	if fromVersion < 9 && s.AutoDeleteSecs != nil && *s.AutoDeleteSecs == legacyAutoDeleteSecsPre20260829 {
 		s.AutoDeleteSecs = nil
+	}
+	if fromVersion < 10 {
+		if s.AntiBetrayalWindowMinutes == 0 {
+			s.AntiBetrayalWindowMinutes = DefaultAntiBetrayalWindowMinutes
+		}
+		if s.AntiBetrayalMaxActions == 0 {
+			s.AntiBetrayalMaxActions = DefaultAntiBetrayalMaxActions
+		}
 	}
 }
 

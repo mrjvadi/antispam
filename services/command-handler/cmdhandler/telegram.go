@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/telegramapi"
 )
@@ -188,6 +189,59 @@ func (h *Handler) getChatAdministrators(ctx context.Context, groupID int64) ([]c
 	return admins, nil
 }
 
+// chatPermissionsCacheTTL mirrors chatMemberCacheTTL's reasoning exactly —
+// short enough that an admin who just changed the group's default
+// permissions from Telegram's own UI sees it reflected soon, long enough
+// that repeatedly opening «اختیارات گروه» doesn't turn into repeated
+// getChat round trips.
+const chatPermissionsCacheTTL = 5 * time.Minute
+
+// getChatPermissions returns a group's live Telegram default chat
+// permissions via getChat, Redis-cached — the fix for «اختیارات گروه»
+// having no way to populate itself short of action-worker's
+// chat_status_sweep (disabled by default) eventually reaching the group.
+// Returns nil, nil when Telegram's response omits "permissions" entirely
+// (a chat with no admin-configured restrictions) — not an error, callers
+// fall back to whatever snapshot is already stored.
+func (h *Handler) getChatPermissions(ctx context.Context, groupID int64) (*groupsettings.ChatPermissionsSnapshot, error) {
+	// h.redis is nil in this package's zero-value-ish unit tests (see
+	// panelredesign_test.go's own doc comment) — guarded the same way
+	// h.botToken == "" already guards the no-token case just below.
+	if h.redis != nil {
+		if raw, found, err := h.redis.GetChatPermissionsRaw(ctx, groupID); err == nil && found {
+			var snap groupsettings.ChatPermissionsSnapshot
+			if json.Unmarshal(raw, &snap) == nil {
+				return &snap, nil
+			}
+		}
+	}
+
+	if h.botToken == "" {
+		return nil, fmt.Errorf("no bot token configured for getChat")
+	}
+
+	q := neturl.Values{}
+	q.Set("chat_id", fmt.Sprintf("%d", groupID))
+	raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getChat", q, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	var result struct {
+		Permissions *groupsettings.ChatPermissionsSnapshot `json:"permissions"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	if result.Permissions == nil {
+		return nil, nil
+	}
+	if cacheRaw, err := json.Marshal(result.Permissions); err == nil {
+		_ = h.redis.SetChatPermissionsRaw(ctx, groupID, cacheRaw, chatPermissionsCacheTTL)
+	}
+	return result.Permissions, nil
+}
+
 // getChatTitle returns a group's display title via a live getChat call —
 // best-effort, used only to make لیست گروه‌ها (the private-chat panel's
 // group picker, panelpv.go) readable instead of showing raw numeric ids.
@@ -212,6 +266,81 @@ func (h *Handler) getChatTitle(ctx context.Context, groupID int64) (string, erro
 		return "", err
 	}
 	return result.Title, nil
+}
+
+// botNumericID returns this bot's own numeric Telegram id, resolved once
+// via getMe and cached for the process lifetime — same shape and same
+// justification as botUsername just above (a bot's id can never change
+// while the process runs). Needed by verifyForcedJoinChannel, which has
+// no other way to ask "is *this* bot an admin of that channel."
+func (h *Handler) botNumericID(ctx context.Context) int64 {
+	h.botIDOnce.Do(func() {
+		if h.botToken == "" {
+			return
+		}
+		raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getMe", nil, 0)
+		if err != nil {
+			h.log.Warn("getMe failed — /setforcedjoin's channel-access check will be skipped", logger.Error(err))
+			return
+		}
+		var me struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &me); err != nil {
+			h.log.Warn("getMe response unparsable", logger.Error(err))
+			return
+		}
+		h.botIDCache = me.ID
+	})
+	return h.botIDCache
+}
+
+// verifyForcedJoinChannel is /setforcedjoin's own pre-flight check — found
+// live (2026-09-06) that the setter only ever validated the argument's
+// FORMAT ("@username" or a numeric id), never that the channel actually
+// exists or that this bot can even see it. The forced-join gate itself
+// (events-manager's isChannelMember, forcedjoin.go) then has to call
+// getChatMember on that same value for every single new group member from
+// then on — since getChatMember on a channel requires the calling bot to
+// be a member (in practice, an admin) there, a typo'd or inaccessible
+// channel silently turned into a gate NO ONE could ever satisfy: every new
+// member gets stuck behind "پیوستن به کانال" forever, with nothing in the
+// group ever indicating why. Checking once, at set time, turns that into
+// an immediate, actionable error instead of a slow-motion lockout
+// discovered only when members start complaining.
+func (h *Handler) verifyForcedJoinChannel(ctx context.Context, channel string) error {
+	if h.botToken == "" {
+		return nil // no token configured — nothing this check can do, fail open like every other lookup here
+	}
+
+	q := neturl.Values{}
+	q.Set("chat_id", channel)
+	if _, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getChat", q, 0); err != nil {
+		return fmt.Errorf("channel not found or not accessible: %w", err)
+	}
+
+	botID := h.botNumericID(ctx)
+	if botID == 0 {
+		return nil // getMe itself failed — already logged, don't compound it with a second false negative
+	}
+
+	mq := neturl.Values{}
+	mq.Set("chat_id", channel)
+	mq.Set("user_id", fmt.Sprintf("%d", botID))
+	raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getChatMember", mq, 0)
+	if err != nil {
+		return fmt.Errorf("bot is not a member of that channel: %w", err)
+	}
+	var member struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &member); err != nil {
+		return fmt.Errorf("could not read bot's membership status: %w", err)
+	}
+	if member.Status != "administrator" && member.Status != "creator" {
+		return fmt.Errorf("bot must be an admin of that channel to check membership there (currently: %s)", member.Status)
+	}
+	return nil
 }
 
 // createInviteLink calls Telegram's createChatInviteLink (plan 008 §8.8's

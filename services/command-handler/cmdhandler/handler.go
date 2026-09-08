@@ -60,7 +60,15 @@ type Handler struct {
 	// getMe — see botUsername() in telegram.go.
 	botUser     string
 	botUserOnce sync.Once
-	httpClient  *http.Client
+	// botIDCache/botIDOnce cache this bot's own numeric id from a single
+	// getMe — see botNumericID() in telegram.go. Deliberately separate
+	// from botUser/botUserOnce above rather than one getMe call filling
+	// both: sync.Once has no way to report which of two values it also
+	// happened to populate on a given call, and the two caches already
+	// have independent callers/failure-logging today.
+	botIDCache int64
+	botIDOnce  sync.Once
+	httpClient *http.Client
 	// rootSuperAdminIDs is /superpanel's root/bootstrap authorization tier
 	// (SUPER_ADMIN_IDS, env-config, always trusted even if the database is
 	// unreachable) — additional super admins the root tier grants live in
@@ -78,7 +86,24 @@ type Handler struct {
 	// unreachable server and every call site treats a failed Query as
 	// "unknown", not fatal.
 	prom *promclient.Client
-	log  *logger.Logger
+	// moderationEvidenceBatch* are the batch consumer's
+	// (moderationevidencebatch.go) thresholds/knobs — same shape and same
+	// reasoning as dispatcher's groupMemberBatch* fields (see
+	// services/dispatcher/dispatcher/dispatcher.go's own doc comments),
+	// just for moderation-evidence Postgres writes instead of group-member
+	// ones. Defaults are deliberately smaller/slower than the group-member
+	// consumer's 200/300ms: a row only exists per manual admin
+	// ban/mute/kick/warn — a tiny fraction of message volume — so a small
+	// batch size (25) comfortably drains under normal load, and a longer
+	// max-wait (3s) is fine because only the periodic learning-worker
+	// miner ever reads moderation_evidence (see recordModerationEvidence's
+	// own doc comment) — a few extra seconds of staleness for a
+	// periodically-mined table costs nothing.
+	moderationEvidenceBatchSize          int
+	moderationEvidenceBatchMaxWait       time.Duration
+	moderationEvidenceBatchAckWait       time.Duration
+	moderationEvidenceBatchMaxAckPending int
+	log                                  *logger.Logger
 }
 
 func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Store, pg *pgstore.Store, mongo *mongostore.Store, settings *groupsettings.Store, feats *features.Store, bots *botregistry.Store, dl *deadletter.Store, sched *scheduler.Store, cfg sharedcfg.NATSConfig, log *logger.Logger) *Handler {
@@ -110,25 +135,42 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Sto
 		log.Warn("setup profiles: could not load config/profiles/setup — falling back to the built-in \"chat\" profile only", logger.Error(err))
 	}
 
+	// moderationEvidenceBatchMaxAckPending is clamped to at least
+	// moderationEvidenceBatchSize — same JetStream constraint dispatcher's
+	// groupMemberBatchMaxAckPending guards against (see its own doc
+	// comment).
+	moderationEvidenceBatchSize := sharedcfg.Int("MODERATION_EVIDENCE_BATCH_SIZE", 25)
+	if moderationEvidenceBatchSize < 1 {
+		moderationEvidenceBatchSize = 1
+	}
+	moderationEvidenceBatchMaxAckPending := sharedcfg.Int("MODERATION_EVIDENCE_BATCH_MAX_ACK_PENDING", 250)
+	if moderationEvidenceBatchMaxAckPending < moderationEvidenceBatchSize {
+		moderationEvidenceBatchMaxAckPending = moderationEvidenceBatchSize
+	}
+
 	return &Handler{
-		js:                     js,
-		pub:                    pub,
-		redis:                  redis,
-		pg:                     pg,
-		mongo:                  mongo,
-		settings:               settings,
-		features:               feats,
-		bots:                   bots,
-		dl:                     dl,
-		sched:                  sched,
-		cfg:                    cfg,
-		dedupTTL:               sharedcfg.Duration("REDIS_DEDUP_TTL", 120*time.Second),
-		botToken:               strings.TrimSpace(firstToken),
-		httpClient:             &http.Client{Timeout: 10 * time.Second},
-		rootSuperAdminIDs:      parseSuperAdminIDs(sharedcfg.Env("SUPER_ADMIN_IDS", "")),
-		settingsUIPilotEnabled: sharedcfg.Bool("SETTINGSUI_PILOT_ENABLED", false),
-		prom:                   promclient.New(sharedcfg.Env("PROMETHEUS_URL", "http://prometheus:9090")),
-		log:                    log,
+		js:                                   js,
+		pub:                                  pub,
+		redis:                                redis,
+		pg:                                   pg,
+		mongo:                                mongo,
+		settings:                             settings,
+		features:                             feats,
+		bots:                                 bots,
+		dl:                                   dl,
+		sched:                                sched,
+		cfg:                                  cfg,
+		dedupTTL:                             sharedcfg.Duration("REDIS_DEDUP_TTL", 120*time.Second),
+		botToken:                             strings.TrimSpace(firstToken),
+		httpClient:                           &http.Client{Timeout: 10 * time.Second},
+		rootSuperAdminIDs:                    parseSuperAdminIDs(sharedcfg.Env("SUPER_ADMIN_IDS", "")),
+		settingsUIPilotEnabled:               sharedcfg.Bool("SETTINGSUI_PILOT_ENABLED", false),
+		prom:                                 promclient.New(sharedcfg.Env("PROMETHEUS_URL", "http://prometheus:9090")),
+		moderationEvidenceBatchSize:          moderationEvidenceBatchSize,
+		moderationEvidenceBatchMaxWait:       sharedcfg.Duration("MODERATION_EVIDENCE_BATCH_MAX_WAIT", 3*time.Second),
+		moderationEvidenceBatchAckWait:       sharedcfg.Duration("MODERATION_EVIDENCE_BATCH_ACK_WAIT", 60*time.Second),
+		moderationEvidenceBatchMaxAckPending: moderationEvidenceBatchMaxAckPending,
+		log:                                  log,
 	}
 }
 
@@ -250,7 +292,23 @@ func (h *Handler) Start(ctx context.Context) error {
 	}
 	defer panelCC.Stop()
 
+	// Third, independent JetStream consumer (Lever 2 batching, Bucket C
+	// item 2) — same "one Consume/Fetch loop per data path" shape as the
+	// command/panel pair above and as dispatcher's own raw-update/
+	// group-member-batch pair. Runs in its own goroutine so a slow or
+	// stalled Postgres batch write never blocks command/panel handling.
+	moderationEvidenceBatchDone := make(chan struct{})
+	go func() {
+		defer close(moderationEvidenceBatchDone)
+		h.runModerationEvidenceBatchConsumer(ctx)
+	}()
+
 	<-ctx.Done()
+	// Wait for the batch consumer's own loop to notice ctx.Done() (bounded
+	// by moderationEvidenceBatchMaxWait between checks) and finish any
+	// in-flight Ack/Nak calls before returning — same reasoning as
+	// dispatcher's own <-groupMemberBatchDone wait.
+	<-moderationEvidenceBatchDone
 	return nil
 }
 
@@ -433,6 +491,18 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		h.handleGlobalResumeCommand(ctx, event)
 		_ = msg.Ack()
 		return
+	case string(commands.Userbotlogin):
+		h.handleUserbotloginCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.JoinToLink):
+		h.handleJoinToLinkCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	case string(commands.JoinAllBots):
+		h.handleJoinAllBotsCommand(ctx, event)
+		_ = msg.Ack()
+		return
 	case string(commands.FindUser):
 		h.handleFindUserCommand(ctx, event)
 		_ = msg.Ack()
@@ -493,7 +563,7 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 
 	// ── Admin permission check (named capability, via groupsettings) ──────────
 	requiredPerm := h.requiredPermission(event.Command)
-	allowed, err := h.checkCapability(ctx, event.ChatID, event.UserID, requiredPerm)
+	allowed, err := h.checkCapability(ctx, event.ChatID, event.UserID, requiredPerm, event.IsAnonymousAdmin)
 	if err != nil {
 		commandsProcessed.WithLabelValues(event.Command, "error").Inc()
 		h.log.Warn("admin check failed — denying", logger.Error(err))
@@ -528,6 +598,14 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	// ── Warn limit + escalation («تنظیم اخطار») ──────────────────────────────
 	if event.Command == string(commands.WarnSettings) {
 		h.handleWarnSettingsCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	}
+
+	// ── Anti-Betrayal («ضد خیانت», plan 090) — owner-only, see its own
+	// handler doc comment for the permission-gating rationale.
+	if event.Command == string(commands.AntiBetraySettings) {
+		h.handleAntiBetraySettingsCommand(ctx, event)
 		_ = msg.Ack()
 		return
 	}
@@ -715,6 +793,15 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	}
 	if event.Command == string(commands.RemoveBotAdmin) {
 		h.handleRemoveBotAdminCommand(ctx, event)
+		_ = msg.Ack()
+		return
+	}
+
+	// ── InstallHelper (join the userbot-pool helper account into THIS
+	// group and, when this bot already has promote rights here, promote it
+	// too — 2026-08-31, see commands.InstallHelper's own doc comment) ──────
+	if event.Command == string(commands.InstallHelper) {
+		h.handleInstallHelperCommand(ctx, event)
 		_ = msg.Ack()
 		return
 	}
@@ -1105,6 +1192,25 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	}
 
 	// ── Map command → action ──────────────────────────────────────────────────
+	// Defense in depth for mute/ban's duration argument, mirroring the fix
+	// already made where these two normally run today (commandengine's
+	// Execute) — this whole generic tail is only reached at all when
+	// commandengine.Init failed to load a usable config (see New's own
+	// doc comment: "every command ... keeps running through the old
+	// system unchanged"), but if that ever happens, mapCommandToAction's
+	// Mute case still has the old "0 -> 1 hour" default and Ban's own "0
+	// means permanent" convention, with no way to tell an admin's explicit
+	// "0"/"-5" apart from no duration at all. Scoped to just these two —
+	// every other command reaching this tail ignores `duration` entirely,
+	// so checking them too would only risk rejecting an unrelated bare
+	// number in their args for no benefit.
+	if cmdID, ok := commands.Resolve(event.Command); ok && (cmdID == commands.Mute || cmdID == commands.Ban) {
+		if explicitNonPositiveDuration(strings.ToLower(strings.TrimSpace(event.Args))) {
+			h.replyAndCleanup(ctx, event, locale.T(h.langFor(ctx, event.ChatID), "cmd.invalid_duration"))
+			_ = msg.Ack()
+			return
+		}
+	}
 	action, duration := mapCommandToAction(event.Command, event.Args)
 	if action == "" {
 		_ = msg.Ack()
@@ -1134,8 +1240,9 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		// when locking; "باز کردن لینک اخطار" would be contradictory, so
 		// the mode is ignored on the unlock verb.
 		var lockMode string
+		var lockModeDurationSecs int
 		if action == models.ActionLockGroup {
-			lockArgs, lockMode = splitLockMode(lockArgs)
+			lockArgs, lockMode, lockModeDurationSecs = splitLockMode(lockArgs)
 		}
 		toggle, groupWide, ok := resolveLockCommand(lockArgs)
 		if !ok {
@@ -1157,7 +1264,7 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 				return
 			}
 			if lockMode != "" {
-				h.handleLockModeCommand(ctx, event, toggle, lockMode)
+				h.handleLockModeCommand(ctx, event, toggle, lockMode, lockModeDurationSecs)
 				_ = msg.Ack()
 				return
 			}
@@ -1187,6 +1294,28 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		}
 	}
 
+	// ── Refuse a harmful action against one of this fleet's own accounts ────
+	// Checked here — before the ActionRequest is ever published — rather
+	// than inside action-worker's execute(): no wasted NATS round trip, no
+	// audit-log noise for an action that was never going to be allowed, and
+	// an immediate same-turn admin-facing explanation instead of a silent
+	// later no-op. Covers a userbot account (services/userbot-pool) as well
+	// as this fleet's own Bot-API bot(s) — see pgstore.IsFleetAccount's own
+	// doc comment for why one query answers both. Same harmfulModerationActions
+	// set as the creator/admin protection block above (ban/kick/mute/warn).
+	if harmfulModerationActions[action] && targetID != 0 {
+		if isFleet, checkErr := h.isFleetAccountCached(ctx, targetID); checkErr != nil {
+			h.log.Warn("fleet-account target check failed — allowing (fail-open, same as other live lookups)", logger.Error(checkErr), logger.Int64("target_id", targetID))
+		} else if isFleet {
+			lang := h.langFor(ctx, event.ChatID)
+			reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.mod_target_protected_fleet")}
+			h.publishBestEffort(ctx, reply.ActionSubject(), reply)
+			h.cleanupCommandMessage(ctx, event)
+			_ = msg.Ack()
+			return
+		}
+	}
+
 	// ── Special handling for warn (needs DB counter + auto-ban threshold) ─────
 	if action == models.ActionWarn {
 		if err := h.handleWarn(ctx, event, targetID); err != nil {
@@ -1206,6 +1335,12 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		Action:    action,
 		Reason:    fmt.Sprintf("cmd:%s by admin:%d", event.Command, event.UserID),
 		Duration:  duration,
+		// ActorID (plan 090) — see models.ActionRequest.ActorID's own doc
+		// comment; mirrors shared/commandengine/executor.Execute's identical
+		// field, which is the actual live path for most of these commands
+		// today (this generic tail is a fallback — see commandengine.go's
+		// own doc comment).
+		ActorID: event.UserID,
 	}
 
 	// «ارتقا پشمک شمشیری» — promote and set that admin's custom title in

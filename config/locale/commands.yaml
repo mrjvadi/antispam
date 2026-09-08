@@ -20,6 +20,11 @@
 # (English is always accepted alongside it) — see shared/commands' own
 # language-filtering logic. Per-group custom trigger words are a
 # completely separate mechanism (/setcommandword + Redis), not this file.
+antibetrayal:
+  setconfig:
+    en: [antibetrayal]
+    fa: [ضد خیانت, تنظیم ضد خیانت]
+    id: antibetraysettings
 autodelete:
   set:
     en: [setautodelete]
@@ -360,8 +365,14 @@ linklock:
     id: unallowlink
 lock:
   do:
-    en: [lock]
-    fa: [قفل]
+    # "strictmode"/"تنظیم سختگیرانه" (plan 090) are additional trigger words
+    # for this SAME command, not a second command — DigiAnti's own "سختگیرانه"
+    # (Strict Mode) is exactly this project's existing per-lock mode grammar
+    # ("قفل <lock> <warn|mute|ban>", lockmode.go), just under the name a
+    # DigiAnti-familiar admin would look for. See lockmode.go's own top
+    # doc comment for why no second/parallel mechanism was built for this.
+    en: [lock, strictmode]
+    fa: [قفل, تنظیم سختگیرانه, سختگیرانه]
     id: lock
   undo:
     en: [unlock]
@@ -433,6 +444,11 @@ message:
     en: [spurge]
     fa: [پاکسازی ساکت, پاکسازی بی صدا]
     id: spurge
+mintextlength:
+  set:
+    en: [setmintextlength, setminchar]
+    fa: [حداقل طول متن, حداقل کاراکتر]
+    id: setmintextlength
 mute:
   clear:
     en: [unmute]
@@ -723,3 +739,20 @@ welcome:
     en: [setwelcome]
     fa: [تنظیم خوشامد, تنظیم خوشامدگویی]
     id: setwelcome
+userbot:
+  do:
+    en: [userbotlogin]
+    fa: [ورود دستیار, ورود دستیار آنلاین]
+    id: userbotlogin
+  install:
+    en: [installhelper, install helper]
+    fa: [نصب ربات کمکی, نصب کمکی]
+    id: installhelper
+  joinlink:
+    en: [jointolink]
+    fa: [پیوستن به لینک, جوین لینک]
+    id: jointolink
+  joinall:
+    en: [joinallbots, joinall]
+    fa: [جوین همه یوزربات ها, جوین کل یوزربات ها]
+    id: joinallbots

@@ -298,6 +298,10 @@ func (m *Manager) verifyCaptcha(ctx context.Context, event models.JoinGateCallba
 		// join time, not here.
 		if err := m.pg.MarkVerified(ctx, event.UserID, "captcha", event.ChatID, nil); err != nil {
 			m.log.Warn("captcha: mark verified failed", logger.Error(err))
+		} else if m.redis != nil {
+			if err := m.redis.ClearVerifiedCache(ctx, event.UserID); err != nil {
+				m.log.Warn("captcha: clear verified cache failed", logger.Error(err), logger.Int64("user_id", event.UserID))
+			}
 		}
 	}
 

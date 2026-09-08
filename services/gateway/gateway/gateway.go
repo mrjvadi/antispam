@@ -181,7 +181,6 @@ type Gateway struct {
 	botID           int64
 	ingress         IngressRegistry
 	ingressLeaseTTL time.Duration
-	ingressCache    *ownershipCache
 	secretToken     string
 	port            string
 	log             *logger.Logger
@@ -222,7 +221,6 @@ func NewForBot(pub RawPublisher, label string, botID int64, ingress IngressRegis
 		botID:           botID,
 		ingress:         ingress,
 		ingressLeaseTTL: ingressLeaseTTL,
-		ingressCache:    newOwnershipCache(sharedcfg.Duration("GATEWAY_INGRESS_CACHE_TTL", 2*time.Second)),
 		secretToken:     secretToken,
 		port:            port,
 		log:             log,
@@ -359,7 +357,7 @@ func (g *Gateway) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// 3c. Ingress ownership check (prog.md §5) — drop silently (still 200,
 	// Telegram must not retry) if another bot owns this group's lease.
-	if !allowIngress(r.Context(), g.ingress, g.botID, g.ingressLeaseTTL, groupID, bypass, probeOK, g.log, g.ingressCache) {
+	if !allowIngress(r.Context(), g.ingress, g.botID, g.ingressLeaseTTL, groupID, bypass, probeOK, g.log) {
 		webhookTotal.WithLabelValues("dropped_non_ingress").Inc()
 		w.WriteHeader(http.StatusOK)
 		return

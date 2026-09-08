@@ -123,12 +123,17 @@ func TestSelfBotIDWithNoTokenIsZeroNotGarbage(t *testing.T) {
 	}
 }
 
-// TestDeleteCountVsMessageID covers «حذف ۱۰» (2026-08-22): a small bare
-// number means "the last N messages", not "the message whose id is N".
+// TestDeleteCountVsMessageID covers «حذف ۱۰» (2026-08-22): a bare number
+// with no reply means "the last N messages", not "the message whose id is
+// N" — id 10 is a message from a group's first minutes, long since gone,
+// while the number an admin actually types is a count.
 //
-// Reading it as an id made the command look broken — id 10 is a message
-// from a group's first minutes, long since gone — while the number an admin
-// actually types is a count.
+// No longer capped at 100 before falling back to "it's a raw id"
+// (2026-08-31 explicit user request: any count, however large, should
+// delegate to the userbot when it exceeds the Bot API's own batch limit
+// rather than being reinterpreted as a message id) — a bare number with
+// no reply is now unconditionally a count; deleting a specific old
+// message by its raw id requires replying to it instead.
 func TestDeleteCountVsMessageID(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -138,9 +143,9 @@ func TestDeleteCountVsMessageID(t *testing.T) {
 	}{
 		{"small number, no reply", "10", 0, true},
 		{"persian digits", "۱۰", 0, true},
-		{"at the cap", "100", 0, true},
-		{"above the cap is an id", "101", 0, false},
-		{"a real message id", "12345", 0, false},
+		{"at the old cap", "100", 0, true},
+		{"above the old cap is still a count now", "101", 0, true},
+		{"a large count, delegated to the userbot", "12345", 0, true},
 		{"a reply always wins", "10", 999, false},
 		{"no argument at all", "", 0, false},
 	}
@@ -149,7 +154,7 @@ func TestDeleteCountVsMessageID(t *testing.T) {
 			isCount := false
 			if c.replyToID == 0 {
 				n, err := commands.Atoi(strings.TrimSpace(c.args))
-				isCount = err == nil && n > 0 && n <= delCountLimit
+				isCount = err == nil && n > 0
 			}
 			if isCount != c.wantCount {
 				t.Errorf("args=%q replyTo=%d treated as count=%v, want %v",

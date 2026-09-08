@@ -28,6 +28,15 @@ type RedisConfig struct {
 	Addr     string
 	Password string
 	DB       int
+	// PoolSize/MinIdleConns (plan 091 Risks: "Connection pool sizing is a
+	// prerequisite, not an afterthought") — previously hardcoded in
+	// shared/redisstore.New (PoolSize 20, MinIdleConns 5) with no way for an
+	// operator to raise them alongside DISPATCHER_WORKER_COUNT/
+	// MSGANALYZER_*_WORKER_COUNT. Defaults are unchanged so this ships dark
+	// exactly like the worker-count knobs themselves — only an operator who
+	// deliberately raises REDIS_POOL_SIZE sees any behavior change.
+	PoolSize     int
+	MinIdleConns int
 }
 
 type MongoConfig struct {
@@ -56,9 +65,11 @@ func LoadBase(serviceName string) Base {
 			MaxAckPending:  Int("NATS_MAX_ACK_PENDING", 1000),
 		},
 		Redis: RedisConfig{
-			Addr:     Env("REDIS_ADDR", "localhost:6379"),
-			Password: Env("REDIS_PASSWORD", ""),
-			DB:       Int("REDIS_DB", 0),
+			Addr:         Env("REDIS_ADDR", "localhost:6379"),
+			Password:     Env("REDIS_PASSWORD", ""),
+			DB:           Int("REDIS_DB", 0),
+			PoolSize:     Int("REDIS_POOL_SIZE", 20),
+			MinIdleConns: Int("REDIS_MIN_IDLE_CONNS", 5),
 		},
 		Mongo: MongoConfig{
 			URI: Env("MONGO_URI", "mongodb://localhost:27017"),

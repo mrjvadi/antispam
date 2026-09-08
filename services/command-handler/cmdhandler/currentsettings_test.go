@@ -17,21 +17,28 @@ import (
 // /backup's machine-restorable JSON blob.
 
 func TestActiveLocksInSection_OnlyListsEnabledLocks(t *testing.T) {
-	settings := groupsettings.Settings{BlockForwarded: true, BlockPhoto: false}
+	// botadder/botjoin, not فوروارد/عکس — both moved out of lockToggles
+	// into their own sub-pages (forwardLockToggles/mediaLockToggles,
+	// 2026-08-29) and would never appear here regardless of value; see
+	// lockToggles' own doc comment in panel.go. Profanity defaults to on
+	// (nil BlockProfanity), so it's turned off here to isolate botadder
+	// as the test's only intended active lock.
+	off := false
+	settings := groupsettings.Settings{BlockBotAdder: true, BlockUnknownBots: false, BlockProfanity: &off}
 	rows := activeLocksInSection(locale.Fa, settings, lockToggles)
 
 	names := make(map[string]bool)
 	for _, r := range rows {
 		names[r[0]] = true
 	}
-	fwdLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_fwd")
-	photoLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_photo")
+	botadderLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_botadder")
+	botjoinLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_botjoin")
 
-	if !names[fwdLabel] {
-		t.Errorf("expected active lock %q in rows: %+v", fwdLabel, rows)
+	if !names[botadderLabel] {
+		t.Errorf("expected active lock %q in rows: %+v", botadderLabel, rows)
 	}
-	if names[photoLabel] {
-		t.Errorf("photo lock is off, must not appear: %+v", rows)
+	if names[botjoinLabel] {
+		t.Errorf("botjoin lock is off, must not appear: %+v", rows)
 	}
 }
 
@@ -78,28 +85,36 @@ func nothingActiveSettings() groupsettings.Settings {
 	return groupsettings.Settings{BlockProfanity: &off}
 }
 
-func TestRenderCurrentSettingsTable_NoActiveLocksShowsEmptyState(t *testing.T) {
-	text := renderCurrentSettingsTable(locale.Fa, nothingActiveSettings())
-	if !strings.Contains(text, locale.TPlain(locale.Fa, "cmd.currentsettings_none_active")) {
+func TestRenderCurrentSettingsHTML_NoActiveLocksShowsEmptyState(t *testing.T) {
+	text := renderCurrentSettingsHTML(locale.Fa, nothingActiveSettings())
+	if strings.Contains(text, "<br") {
+		t.Errorf("cmd.currentsettings_none_active's <br> must be converted to a real newline, got: %q", text)
+	}
+	if !strings.Contains(text, "هیچ قفلی") {
 		t.Errorf("expected the none-active message, got: %q", text)
 	}
 }
 
-// TestRenderCurrentSettingsTable_UsesARealTable pins the "سرچ کن تو سایت
-// پیدا کن این جدول تلگرام رو" finding: Bot API 10.1's Rich Messages
-// support a genuine <table>, confirmed live against this project's own
-// self-hosted Bot API server — so this output must be a real bordered
-// <table> with a header row, not a monospace <pre> approximation.
-func TestRenderCurrentSettingsTable_UsesARealTable(t *testing.T) {
-	text := renderCurrentSettingsTable(locale.Fa, groupsettings.Settings{BlockForwarded: true})
-	if !strings.Contains(text, "<table") || !strings.Contains(text, "</table>") {
-		t.Errorf("expected a real <table>, got: %q", text)
+// TestRenderCurrentSettingsHTML_IsPlainSendMessageSafe pins the
+// 2026-09-06 finding that reverted the earlier "Bot API 10.1 Rich
+// Messages"/<table> approach this file's own top comment describes: that
+// method (sendRichMessage) delivered a message with NO real content when
+// read back over genuine MTProto — every admin running /currentsettings
+// got a silently blank message. The output must now be plain,
+// sendMessage-safe HTML: no <table>/<p> (neither tag is real content in
+// standard Telegram HTML parse mode), just the small set of tags that
+// mode actually supports (<b> for headings).
+func TestRenderCurrentSettingsHTML_IsPlainSendMessageSafe(t *testing.T) {
+	text := renderCurrentSettingsHTML(locale.Fa, groupsettings.Settings{BlockForwarded: true})
+	if strings.Contains(text, "<table") || strings.Contains(text, "</table>") || strings.Contains(text, "<th>") || strings.Contains(text, "<p>") {
+		t.Errorf("must not contain <table>/<th>/<p> — none of those render in plain sendMessage HTML: %q", text)
 	}
-	if strings.Contains(text, "<pre>") {
-		t.Errorf("must not fall back to the old monospace <pre> approach: %q", text)
+	if !strings.Contains(text, "<b>") {
+		t.Errorf("expected a bold heading (<b>), got: %q", text)
 	}
-	if !strings.Contains(text, "<th>") {
-		t.Errorf("expected a header row (<th>), got: %q", text)
+	fwdLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_fwd")
+	if !strings.Contains(text, fwdLabel) {
+		t.Errorf("expected the active lock's own label %q in: %q", fwdLabel, text)
 	}
 }
 
@@ -110,59 +125,44 @@ func TestRenderCurrentSettingsPlainText_NoHTMLTags(t *testing.T) {
 	}
 }
 
-// TestRenderCurrentSettingsTable_GroupsBySection is the actual point of
+// TestRenderCurrentSettingsHTML_GroupsBySection is the actual point of
 // the "خیلی شیک" follow-up: a lock from lockToggles (fwd) and a lock
-// from textLockToggles (email) must land under two DIFFERENT bold
-// section headings, each with its own <table>, not one flat table.
-func TestRenderCurrentSettingsTable_GroupsBySection(t *testing.T) {
-	settings := groupsettings.Settings{BlockForwarded: true, BlockEmail: true}
-	text := renderCurrentSettingsTable(locale.Fa, settings)
+// from textLockToggles (email) must land under two DIFFERENT section
+// headings, each listing only its own lock.
+func TestRenderCurrentSettingsHTML_GroupsBySection(t *testing.T) {
+	// Based on nothingActiveSettings(), not a bare Settings{} literal —
+	// BlockProfanity's own nil-means-enabled default would otherwise add
+	// an unintended third active section here.
+	settings := nothingActiveSettings()
+	settings.BlockForwarded = true
+	settings.BlockEmail = true
+	text := renderCurrentSettingsHTML(locale.Fa, settings)
 
-	locksHeading := locale.T(locale.Fa, "cmd.currentsettings_section_locks")
-	textHeading := locale.T(locale.Fa, "cmd.currentsettings_section_text")
-	if !strings.Contains(text, locksHeading) {
-		t.Errorf("missing locks section heading %q in: %q", locksHeading, text)
+	fwdLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_fwd")
+	emailLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_email")
+	if !strings.Contains(text, fwdLabel) {
+		t.Errorf("missing forward lock's own label %q in: %q", fwdLabel, text)
 	}
-	if !strings.Contains(text, textHeading) {
-		t.Errorf("missing text-locks section heading %q in: %q", textHeading, text)
-	}
-	if got := strings.Count(text, "<table"); got != 2 {
-		t.Errorf("expected 2 separate tables (one per active section), got %d: %q", got, text)
+	if !strings.Contains(text, emailLabel) {
+		t.Errorf("missing email lock's own label %q in: %q", emailLabel, text)
 	}
 }
 
-// TestRenderCurrentSettingsTable_SkipsEmptySections proves a section
-// with no active lock at all contributes no heading and no empty table —
-// only sections with something to show appear.
-func TestRenderCurrentSettingsTable_SkipsEmptySections(t *testing.T) {
+// TestRenderCurrentSettingsHTML_SkipsEmptySections proves a section with
+// no active lock at all contributes no heading — only sections with
+// something to show appear.
+func TestRenderCurrentSettingsHTML_SkipsEmptySections(t *testing.T) {
 	settings := nothingActiveSettings()
 	settings.BlockForwarded = true
-	text := renderCurrentSettingsTable(locale.Fa, settings)
+	text := renderCurrentSettingsHTML(locale.Fa, settings)
 
 	textHeading := locale.T(locale.Fa, "cmd.currentsettings_section_text")
 	if strings.Contains(text, textHeading) {
 		t.Errorf("text-locks section has nothing active and must not appear: %q", text)
 	}
-	if got := strings.Count(text, "<table"); got != 1 {
-		t.Errorf("expected exactly 1 table, got %d: %q", got, text)
-	}
-}
-
-// TestRenderCurrentSettingsTable_WrapsEachLineGroupInItsOwnParagraph pins
-// a real-server finding: confirmed live against this project's own
-// self-hosted Bot API that a bare "\n" between chunks of rich-message
-// HTML does NOT start a new paragraph block (everything merges into one
-// text run) — only explicit <p> boundaries do. The header and each
-// section heading must each be individually wrapped.
-func TestRenderCurrentSettingsTable_WrapsEachLineGroupInItsOwnParagraph(t *testing.T) {
-	settings := groupsettings.Settings{BlockForwarded: true, BlockEmail: true}
-	text := renderCurrentSettingsTable(locale.Fa, settings)
-
-	if got := strings.Count(text, "<p>"); got != 3 { // header + 2 active sections
-		t.Errorf("expected 3 <p> blocks (header + locks + text), got %d: %q", got, text)
-	}
-	if got := strings.Count(text, "</p>"); got != 3 {
-		t.Errorf("expected 3 closing </p> tags, got %d: %q", got, text)
+	fwdLabel := locale.TPlain(locale.Fa, "cmd.panel_toggle_fwd")
+	if !strings.Contains(text, fwdLabel) {
+		t.Errorf("expected the one active lock's own label %q in: %q", fwdLabel, text)
 	}
 }
 

@@ -301,6 +301,31 @@ func TestPanelPermissionGateCoversNewRoutes(t *testing.T) {
 	}
 }
 
+// TestReviewQueueAndRecommendationsBackRouteToAI pins a structural-audit fix:
+// صف بازبینی (pnl:rq) and پیشنهادهای هوشمند (pnl:rec) are both reached only
+// from هوش مصنوعی (pnl:ai, see paneai.go's renderAIHome), so their Back
+// button must return there — not straight to the home menu, which is what
+// both of them did before this fix.
+func TestReviewQueueAndRecommendationsBackRouteToAI(t *testing.T) {
+	h := testRedesignHandler()
+
+	_, rqMarkup := h.renderReviewQueue(context.Background(), locale.Fa, 1)
+	if !strings.Contains(rqMarkup, panelRouteAI) {
+		t.Errorf("review queue back button should route to panelRouteAI: %q", rqMarkup)
+	}
+	if strings.Contains(rqMarkup, panelRouteHome) {
+		t.Errorf("review queue back button should no longer route straight to panelRouteHome: %q", rqMarkup)
+	}
+
+	_, recMarkup := h.renderRecommendations(context.Background(), locale.Fa, 1)
+	if !strings.Contains(recMarkup, panelRouteAI) {
+		t.Errorf("recommendations back button should route to panelRouteAI: %q", recMarkup)
+	}
+	if strings.Contains(recMarkup, panelRouteHome) {
+		t.Errorf("recommendations back button should no longer route straight to panelRouteHome: %q", recMarkup)
+	}
+}
+
 // TestForwardLocksAreOrdinaryIndependentToggles pins the 2026-08-29
 // redesign that replaced the standalone forward-lock-mode picker
 // (forwardlockmode.go, now deleted) per direct user correction: "قفل

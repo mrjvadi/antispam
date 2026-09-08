@@ -153,6 +153,10 @@ func (m *Manager) verifyJoinRequestCaptcha(ctx context.Context, event models.Joi
 	if m.pg != nil {
 		if err := m.pg.MarkVerified(ctx, event.UserID, "captcha", event.ChatID, nil); err != nil {
 			m.log.Warn("join-request captcha: mark verified failed", logger.Error(err))
+		} else if m.redis != nil {
+			if err := m.redis.ClearVerifiedCache(ctx, event.UserID); err != nil {
+				m.log.Warn("join-request captcha: clear verified cache failed", logger.Error(err), logger.Int64("user_id", event.UserID))
+			}
 		}
 	}
 	m.approveJoinRequest(ctx, event.ChatID, event.UserID, event.BotID)

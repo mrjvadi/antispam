@@ -23,7 +23,7 @@ func realGroupIntelTestRedis(t *testing.T) *Store {
 		t.Skipf("Redis not available: %v", err)
 	}
 	client.Close()
-	return New(addr, "", 0)
+	return New(addr, "", 0, 0, 0)
 }
 
 // uniqueGIInput returns a fresh, valid GIObserveEventInput scoped to IDs

@@ -168,7 +168,15 @@ func (h *Handler) renderDashboard(ctx context.Context, lang locale.Lang) (text, 
 	var groupCount, userCount, activeBotCount, memberCount int64
 	var groupOK, userOK, botOK, memberOK bool
 	var topRules []pgstore.RuleViolationCount
-	wg.Add(4)
+	// 2026-09-02 real-incident fix: this was wg.Add(4) while 5 goroutines
+	// below each call wg.Done() exactly once (groupCount, memberCount,
+	// topRules, userCount, activeBotCount) — the topRules probe was added
+	// later without updating this count, so whichever goroutine's Done()
+	// happened to be the "extra" one drove the counter negative and
+	// panicked ("sync: negative WaitGroup counter"), crashing the entire
+	// command-handler process on every /superpanel dashboard open (live,
+	// repeatedly, 2026-09-02 — confirmed via docker's RestartCount).
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		groupCount, groupOK = int64(len(h.listAllKnownGroupIDs(ctx))), true
@@ -178,7 +186,7 @@ func (h *Handler) renderDashboard(ctx context.Context, lang locale.Lang) (text, 
 		if h.pg == nil {
 			return
 		}
-		if n, err := h.pg.CountGroupMembersTotal(ctx); err == nil {
+		if n, err := h.countGroupMembersTotalCached(ctx); err == nil {
 			memberCount, memberOK = n, true
 		}
 	}()
@@ -187,7 +195,7 @@ func (h *Handler) renderDashboard(ctx context.Context, lang locale.Lang) (text, 
 		if h.pg == nil {
 			return
 		}
-		if rules, err := h.pg.GetTopViolationRules(ctx, 5); err == nil {
+		if rules, err := h.getTopViolationRulesCached(ctx, 5); err == nil {
 			topRules = rules
 		}
 	}()
@@ -196,7 +204,7 @@ func (h *Handler) renderDashboard(ctx context.Context, lang locale.Lang) (text, 
 		if h.pg == nil {
 			return
 		}
-		if n, err := h.pg.CountUsers(ctx); err == nil {
+		if n, err := h.countUsersCached(ctx); err == nil {
 			userCount, userOK = n, true
 		}
 	}()
@@ -205,7 +213,7 @@ func (h *Handler) renderDashboard(ctx context.Context, lang locale.Lang) (text, 
 		if h.pg == nil {
 			return
 		}
-		if n, err := h.pg.CountActiveBots(ctx); err == nil {
+		if n, err := h.countActiveBotsCached(ctx); err == nil {
 			activeBotCount, botOK = n, true
 		}
 	}()

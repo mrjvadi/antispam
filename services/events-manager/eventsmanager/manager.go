@@ -306,6 +306,23 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 		return
 	}
 
+	// A userbot account (services/userbot-pool's own real MTProto account,
+	// see pgstore.IsUserbotAccount's own doc comment) is this project's
+	// own infrastructure, not a real member — Telegram reports it here
+	// exactly like an ordinary human join (IsBot is false for it), so it
+	// falls through the event.IsBot branch above and must be caught
+	// separately, before any of the blacklist/tabchi/sybil/welcome/join-
+	// gate machinery below ever runs. None of that should ever apply to
+	// our own account: it should never be greeted, blacklist-checked, or
+	// treated as sybil evidence. See handleUserbotJoin (userbotjoin.go).
+	if isUserbot, err := m.pg.IsUserbotAccount(ctx, event.UserID); err != nil {
+		m.log.Warn("userbot-account check failed — proceeding as ordinary member",
+			logger.Error(err), logger.Int64("user_id", event.UserID))
+	} else if isUserbot {
+		m.handleUserbotJoin(ctx, event)
+		return
+	}
+
 	m.log.Debug("user joined",
 		logger.Int64("user_id", event.UserID),
 		logger.Int64("group_id", event.ChatID),
@@ -429,6 +446,16 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 		} else {
 			m.log.Info("tabchi: honeypot join recorded",
 				logger.Int64("user_id", event.UserID), logger.Int64("group_id", event.ChatID))
+			// This evidence can be the one that tips the user over into
+			// "confirmed" (message-analyzer's TabchiShouldBan cache-aside,
+			// tabchicache.go) — invalidate rather than let a stale
+			// "not confirmed" answer ride out its TTL.
+			if m.redis != nil {
+				if err := m.redis.ClearTabchiStatusCache(ctx, event.UserID); err != nil {
+					m.log.Debug("tabchi: status cache invalidation failed", logger.Error(err),
+						logger.Int64("user_id", event.UserID))
+				}
+			}
 		}
 	}
 
@@ -692,9 +719,33 @@ func (m *Manager) handlePin(ctx context.Context, event models.ChatActionEvent) {
 		logger.Int64("group_id", event.ChatID),
 	)
 
+	// Found live 2026-09-06 testing /pin: when THIS bot pins a message via
+	// its own pinChatMessage call (e.g. command-handler's /pin, already
+	// gated on PermPin before it ever publishes ActionPin), Telegram's own
+	// pinned-message service message reports the pinner as the bot's own
+	// account — never a group_admins entry, since bots aren't tracked
+	// there. CanManageSettings therefore always said "not an admin" for
+	// our own pin, and this handler immediately published ActionUnpin
+	// right back, undoing the pin moments after every single /pin command
+	// with no visible error. IsKnownBot (any row in `bots`, fleet Bot-API
+	// bots included — see its own doc comment) recognizes "this pinner is
+	// one of ours" and skips the check entirely: a pin this fleet's own
+	// action-worker performed was already permission-checked by whichever
+	// command or feature requested it, so re-checking the bot's own
+	// identity here can only ever be wrong.
+	if isBot, err := m.pg.IsKnownBot(ctx, event.UserID); err != nil {
+		m.log.Warn("known-bot check for pin failed — proceeding with admin check", logger.Error(err))
+	} else if isBot {
+		return
+	}
+
 	// Check if pinner is an admin — non-admins shouldn't be able to pin
-	// (Telegram normally enforces this, but double-check for safety)
-	isAdmin, err := m.settings.CanManageSettings(ctx, event.ChatID, event.UserID)
+	// (Telegram normally enforces this, but double-check for safety).
+	// CanPin, not CanManageSettings: /pin's own registry entry
+	// (shared/commands.Pin) gates on PermPin, so a human who pinned
+	// directly in the Telegram client is held to the same bit, not the
+	// unrelated, stricter "can manage settings" capability.
+	isAdmin, err := m.settings.CanPin(ctx, event.ChatID, event.UserID)
 	if err != nil {
 		m.log.Warn("admin check for pin failed", logger.Error(err))
 		return

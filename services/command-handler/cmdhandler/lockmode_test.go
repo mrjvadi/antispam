@@ -14,9 +14,9 @@ func TestSplitLockMode_RecognizesModes(t *testing.T) {
 		{"photo mute", "photo", "mute"},
 	}
 	for _, c := range cases {
-		rest, mode := splitLockMode(c.in)
-		if rest != c.wantRest || mode != c.wantMode {
-			t.Errorf("splitLockMode(%q) = (%q, %q), want (%q, %q)", c.in, rest, mode, c.wantRest, c.wantMode)
+		rest, mode, secs := splitLockMode(c.in)
+		if rest != c.wantRest || mode != c.wantMode || secs != 0 {
+			t.Errorf("splitLockMode(%q) = (%q, %q, %d), want (%q, %q, 0)", c.in, rest, mode, secs, c.wantRest, c.wantMode)
 		}
 	}
 }
@@ -25,9 +25,9 @@ func TestSplitLockMode_RecognizesModes(t *testing.T) {
 // pass through untouched, or every existing "قفل لینک" would break.
 func TestSplitLockMode_PlainLockIsUnchanged(t *testing.T) {
 	for _, in := range []string{"لینک", "photo", "گروه", ""} {
-		rest, mode := splitLockMode(in)
-		if rest != in || mode != "" {
-			t.Errorf("splitLockMode(%q) = (%q, %q), want it unchanged with no mode", in, rest, mode)
+		rest, mode, secs := splitLockMode(in)
+		if rest != in || mode != "" || secs != 0 {
+			t.Errorf("splitLockMode(%q) = (%q, %q, %d), want it unchanged with no mode", in, rest, mode, secs)
 		}
 	}
 }
@@ -35,9 +35,40 @@ func TestSplitLockMode_PlainLockIsUnchanged(t *testing.T) {
 // TestSplitLockMode_UnknownTrailingWordIsNotAMode guards against eating a
 // word that merely happens to be last — only a registered mode counts.
 func TestSplitLockMode_UnknownTrailingWordIsNotAMode(t *testing.T) {
-	rest, mode := splitLockMode("لینک چیزنامعتبر")
-	if mode != "" || rest != "لینک چیزنامعتبر" {
-		t.Errorf("got (%q, %q), want the input unchanged with no mode", rest, mode)
+	rest, mode, secs := splitLockMode("لینک چیزنامعتبر")
+	if mode != "" || rest != "لینک چیزنامعتبر" || secs != 0 {
+		t.Errorf("got (%q, %q, %d), want the input unchanged with no mode", rest, mode, secs)
+	}
+}
+
+// TestSplitLockMode_MuteWithCustomDuration covers plan 090's Strict Mode
+// gap: "قفل لینک سکوت 30" must carry a 30-minute duration through, exactly
+// DigiAnti's own documented "silence 30" example. Only the mute mode
+// accepts a trailing duration — "قفل لینک اخطار 30"/"قفل لینک مسدود 30"
+// have no meaningful duration, so the trailing number must NOT be silently
+// swallowed there; it makes the whole phrase unrecognized instead (matching
+// how any other unrecognized trailing word behaves).
+func TestSplitLockMode_MuteWithCustomDuration(t *testing.T) {
+	rest, mode, secs := splitLockMode("لینک سکوت 30")
+	if rest != "لینک" || mode != "mute" || secs != 1800 {
+		t.Errorf("splitLockMode(%q) = (%q, %q, %d), want (%q, %q, %d)", "لینک سکوت 30", rest, mode, secs, "لینک", "mute", 1800)
+	}
+
+	rest, mode, secs = splitLockMode("photo mute 45")
+	if rest != "photo" || mode != "mute" || secs != 2700 {
+		t.Errorf("splitLockMode(%q) = (%q, %q, %d), want (%q, %q, %d)", "photo mute 45", rest, mode, secs, "photo", "mute", 2700)
+	}
+
+	// No duration given at all — must behave exactly as before this
+	// feature existed (default duration applied downstream, not here).
+	if _, _, secs := splitLockMode("لینک سکوت"); secs != 0 {
+		t.Errorf("splitLockMode(%q) duration = %d, want 0 (no explicit duration given)", "لینک سکوت", secs)
+	}
+
+	// warn/ban have no meaningful duration — a trailing number after them
+	// is not silently consumed as one.
+	if _, mode, secs := splitLockMode("لینک اخطار 30"); mode != "" || secs != 0 {
+		t.Errorf("splitLockMode(%q) = (mode=%q, secs=%d), want unrecognized (warn has no duration)", "لینک اخطار 30", mode, secs)
 	}
 }
 

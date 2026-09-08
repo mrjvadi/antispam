@@ -48,7 +48,6 @@ type Poller struct {
 	pub             RawPublisher
 	ingress         IngressRegistry
 	ingressLeaseTTL time.Duration
-	ingressCache    *ownershipCache
 	pollTimeout     time.Duration
 	onBatch         func() // best-effort hook — manager uses it to touch last_seen_at
 	log             *logger.Logger
@@ -63,7 +62,6 @@ func newPoller(label string, botID int64, token string, pub RawPublisher, ingres
 		pub:             pub,
 		ingress:         ingress,
 		ingressLeaseTTL: ingressLeaseTTL,
-		ingressCache:    newOwnershipCache(sharedcfg.Duration("GATEWAY_INGRESS_CACHE_TTL", 2*time.Second)),
 		pollTimeout:     pollTimeout,
 		onBatch:         onBatch,
 		log:             log,
@@ -133,7 +131,7 @@ func (p *Poller) Run(ctx context.Context) {
 			// endpoint, so it never ran preflightUpdate in the first
 			// place) — probe directly, same as before this refactor.
 			groupID, bypass, probeOK := probeUpdate(raw)
-			if allowIngress(ctx, p.ingress, p.botID, p.ingressLeaseTTL, groupID, bypass, probeOK, p.log, p.ingressCache) {
+			if allowIngress(ctx, p.ingress, p.botID, p.ingressLeaseTTL, groupID, bypass, probeOK, p.log) {
 				if err := p.pub.PublishRaw(ctx, subject, raw); err != nil {
 					p.log.Error("publish failed — will retry this update on the next poll",
 						logger.String("bot", p.label), logger.Int64("update_id", env.UpdateID), logger.Error(err))

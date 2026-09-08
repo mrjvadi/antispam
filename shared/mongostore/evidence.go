@@ -2,6 +2,7 @@ package mongostore
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -105,4 +106,84 @@ func (s *Store) SaveViolationEvidence(ctx context.Context, doc ViolationEvidence
 		"created_at":         doc.CreatedAt,
 	})
 	return err
+}
+
+// SaveViolationEvidenceBatch is the cross-message batching counterpart to
+// SaveViolationEvidence (Lever 2 batching — see
+// models.ViolationEvidenceRecordedEvent's own doc comment and the consumer
+// at services/message-analyzer/msganalyzer/violationevidencebatch.go), the
+// same "instead of N writes, one batched write, then find out which ones
+// succeeded/failed" pattern pgstore.UpsertGroupMemberBatchMulti already
+// established for Postgres. Mongo has no SAVEPOINT-per-row primitive, so
+// the per-document-independent-outcome property comes from a different real
+// mechanism this driver actually supports: InsertMany with
+// options.InsertMany().SetOrdered(false) — an unordered bulk insert keeps
+// attempting every remaining document in the batch after one fails, instead
+// of aborting the rest the way an ordered insert (InsertMany's own default)
+// would. On a partial failure the driver returns a *mongo.BulkWriteException
+// whose WriteErrors each carry the failing document's own index into the
+// slice passed in — exactly the per-item signal this method turns into the
+// returned succeeded slice.
+//
+// Returns (succeeded, nil) on any call that actually reached the server,
+// where succeeded[i] tells the caller whether docs[i] landed (Ack its NATS
+// message) or was rejected server-side (Nak it). Today's schema has no
+// unique index on violation_evidence, so a genuine per-document rejection
+// is not expected in production — this is defensive, matching
+// UpsertGroupMemberBatchMulti's own "one bad row must never sink the whole
+// batch" contract exactly, in case that ever changes. If err is non-nil
+// (the call could not reach Mongo at all — network/auth/context failure,
+// not a per-document write error), succeeded is nil and the caller must
+// treat every message in the batch as failed — Nak the whole batch, per
+// this task's explicit "do not silently drop, redeliver the whole batch"
+// requirement.
+func (s *Store) SaveViolationEvidenceBatch(ctx context.Context, docs []ViolationEvidenceDoc) ([]bool, error) {
+	if len(docs) == 0 {
+		return nil, nil
+	}
+
+	now := time.Now().UTC()
+	toInsert := make([]interface{}, len(docs))
+	for i, doc := range docs {
+		createdAt := doc.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = now
+		}
+		toInsert[i] = bson.M{
+			"group_id":           doc.GroupID,
+			"user_id":            doc.UserID,
+			"violation_type":     doc.ViolationType,
+			"severity":           doc.Severity,
+			"detail":             doc.Detail,
+			"confidence":         doc.Confidence,
+			"source_service":     doc.SourceService,
+			"ref_message_id":     doc.RefMessageID,
+			"normalizer_version": doc.NormalizerVersion,
+			"created_at":         createdAt,
+		}
+	}
+
+	succeeded := make([]bool, len(docs))
+	for i := range succeeded {
+		succeeded[i] = true
+	}
+
+	_, err := s.db.Collection(violationEvidenceCollection).InsertMany(ctx, toInsert, options.InsertMany().SetOrdered(false))
+	if err == nil {
+		return succeeded, nil
+	}
+
+	var bwe mongo.BulkWriteException
+	if errors.As(err, &bwe) {
+		for _, we := range bwe.WriteErrors {
+			if we.Index >= 0 && we.Index < len(succeeded) {
+				succeeded[we.Index] = false
+			}
+		}
+		return succeeded, nil
+	}
+	// Not a per-document write error (e.g. the connection never reached a
+	// server at all) — the whole batch failed identically, same as
+	// UpsertGroupMemberBatchMulti's own BeginTx-failure branch.
+	return nil, err
 }

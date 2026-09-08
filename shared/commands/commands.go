@@ -91,12 +91,20 @@ const (
 	// handleSetupCommand, just with force=true skipping that one guard.
 	// Same per-category-ID shape as Setup<Category> above, not a
 	// free-text argument, for the same reasons.
-	Reinstall             ID = "reinstall"
-	ReinstallChat         ID = "reinstall_chat"
-	ReinstallProgramming  ID = "reinstall_programming"
-	ReinstallAI           ID = "reinstall_ai"
-	ReinstallEducation    ID = "reinstall_education"
-	ReinstallGaming       ID = "reinstall_gaming"
+	Reinstall            ID = "reinstall"
+	ReinstallChat        ID = "reinstall_chat"
+	ReinstallProgramming ID = "reinstall_programming"
+	ReinstallAI          ID = "reinstall_ai"
+	ReinstallEducation   ID = "reinstall_education"
+	ReinstallGaming      ID = "reinstall_gaming"
+	// Userbotlogin (Plan 090, "دستیار آنلاین") relays a super admin's
+	// answer during a services/userbot-pool account's interactive MTProto
+	// login (phone -> code -> optional 2FA password) back to that service
+	// via shared/userbotlogin's KV relay — see cmdhandler/userbotlogin.go.
+	// DM-only, gated on isSuperAdmin inside the handler itself (same
+	// pattern as /global* in globaladmin.go), not the generic Perm gate —
+	// permNone here, exactly like Reinstall above, is deliberate.
+	Userbotlogin ID = "userbotlogin"
 	// ChatStatus is plan 050's read-only display of getChat's ChatFullInfo
 	// group-status fields (join_by_request/has_visible_history/
 	// slow_mode_delay/has_aggressive_anti_spam_enabled/
@@ -160,6 +168,14 @@ const (
 	Start ID = "start"
 	// WarnSettings configures the warn limit and what happens at it.
 	WarnSettings ID = "warnsettings"
+	// AntiBetraySettings configures plan 090's Anti-Betrayal feature (ضد
+	// خیانت) — on/off plus the rolling window/threshold a group's admins'
+	// combined Ban+Mute actions are checked against. Owner-only in
+	// addition to (not instead of) the PermConfig gate below — see
+	// cmdhandler's handleAntiBetraySettingsCommand's own explicit
+	// h.isGroupOwner check, the same "base permission bit, plus a stronger
+	// owner-only escalation layered on top" shape /settitle already uses.
+	AntiBetraySettings ID = "antibetraysettings"
 	// SuperPanel is a bot-owner/developer surface, not a group-admin one —
 	// only reachable via a private chat with the bot, gated on
 	// SUPER_ADMIN_IDS (root tier) plus a mongo-backed grant list rather
@@ -277,6 +293,14 @@ const (
 	// 0/off clears it" shape as SetMaxTextLength — auto-deletes a group's
 	// own media messages this many seconds after they're posted.
 	SetTempMedia ID = "settempmedia"
+	// SetMinTextLength (2026-09-03) is SetMaxTextLength's mirror image, added
+	// alongside the new Settings.MinTextLength field and ShortTextRule. Same
+	// "*int threshold, 0/off clears it" shape as SetMaxTextLength, so the two
+	// halves of «قفل طول متن» are configured identically — the only asymmetry
+	// is that clearing the minimum disables the check outright (there is no
+	// system default beneath it), while clearing the maximum falls back to
+	// LONG_TEXT_THRESHOLD.
+	SetMinTextLength ID = "setmintextlength"
 	// Welcome/Goodbye templates (plan 008 §8.5).
 	SetWelcome   ID = "setwelcome"
 	ClearWelcome ID = "clearwelcome"
@@ -397,6 +421,38 @@ const (
 	JoinLottery   ID = "joinlottery"
 	EndLottery    ID = "endlottery"
 	CancelLottery ID = "cancellottery"
+	// InstallHelper (2026-08-31 explicit user request, "نصب ربات کمکی")
+	// asks the userbot fleet's always-on "default" account
+	// (services/userbot-pool) to join THIS group via a freshly generated
+	// invite link, then promotes it automatically when this bot itself
+	// already has promote rights here — see cmdhandler/installhelper.go.
+	// Group-scoped only (no group context in a DM), gated at the same
+	// PermManageAdmins tier as Promote/Demote/ReloadAdmins since its whole
+	// point is granting the helper account admin rights.
+	InstallHelper ID = "installhelper"
+	// JoinToLink (2026-08-31, same request) is the root-admin-only,
+	// works-anywhere counterpart: join the userbot to an arbitrary invite
+	// link given as an argument, not necessarily the chat the command was
+	// typed in. DM-only in practice (see dispatcher's privateAdminCommands)
+	// but not tied to a group's own permission system at all — permNone,
+	// isRootSuperAdmin checked inside the handler, same "handled specially"
+	// precedent as Userbotlogin. See cmdhandler/jointolink.go.
+	JoinToLink ID = "jointolink"
+	// JoinAllBots (2026-09-01 explicit user request: "یه دستور بذار وقتی
+	// من میزنم همه یوزربات ها بیان تو اون گروه" — a command so every
+	// userbot joins that group when I run it) brings EVERY known userbot
+	// account (ListAllUserbotSlots — every type, not just "helper") into
+	// the group the command was typed in, via one freshly generated
+	// invite link shared across all of them. Unlike InstallHelper (a
+	// single type-resolved account, group-admin-tier gated) this is a
+	// fleet-wide operation, so it takes JoinToLink's own gating shape
+	// instead: permNone, isRootSuperAdmin checked inside the handler, not
+	// a groupsettings capability — a group's own owner/admin must not be
+	// able to trigger every fleet account joining their group. Unlike
+	// JoinToLink, though, it acts on the group it was typed in (like
+	// InstallHelper), not an arbitrary invite-link argument. See
+	// cmdhandler/joinallbots.go.
+	JoinAllBots ID = "joinallbots"
 )
 
 // Route says which NATS subject family a resolved command publishes to.
@@ -515,12 +571,17 @@ var registry = []Spec{
 	{ID: ReinstallAI, Route: RouteCommand, Perm: permNone},
 	{ID: ReinstallEducation, Route: RouteCommand, Perm: permNone},
 	{ID: ReinstallGaming, Route: RouteCommand, Perm: permNone},
+	{ID: Userbotlogin, Route: RouteCommand, Perm: permNone, Target: TargetNone}, // handled specially — isSuperAdmin checked inside the handler, see cmdhandler/userbotlogin.go
 	// /panel's toggles are all group locks/on-off switches, so
 	// PermManageLocks (not the more general PermConfig) is the closest fit
 	// now that it exists.
 	{ID: Panel, Route: RouteCommand, Perm: groupsettings.PermManageLocks},
 	{ID: Start, Route: RouteCommand, Perm: permNone, Target: TargetNone},
 	{ID: WarnSettings, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
+	// PermConfig is the base gate (matches every other settings command);
+	// the stronger owner-only restriction is enforced inside the handler
+	// itself, not expressible as a groupsettings permission bit.
+	{ID: AntiBetraySettings, Route: RouteCommand, Perm: groupsettings.PermConfig, Target: TargetNone},
 	// permNone: authorization isn't a groupsettings capability at all here
 	// — command-handler's own SUPER_ADMIN_IDS check gates it, same
 	// "handled specially, bypasses the generic gate" precedent as Setup.
@@ -636,6 +697,7 @@ var registry = []Spec{
 	{ID: SetCaptchaType, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetEmergencyPolicy, Route: RouteCommand, Perm: groupsettings.PermEmergencyMode},
 	{ID: SetMaxTextLength, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	{ID: SetMinTextLength, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetFloodMax, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetFloodWindow, Route: RouteCommand, Perm: groupsettings.PermConfig},
 	{ID: SetCaptchaMaxAttempts, Route: RouteCommand, Perm: groupsettings.PermConfig},
@@ -659,6 +721,15 @@ var registry = []Spec{
 	{ID: CurrentSettings, Route: RouteCommand, Perm: groupsettings.PermManageLocks, Target: TargetNone},
 	{ID: Restore, Route: RouteCommand, Perm: groupsettings.PermRestoreConfig, Target: TargetMessage},
 	{ID: SetCommandWord, Route: RouteCommand, Perm: groupsettings.PermConfig},
+	{ID: InstallHelper, Route: RouteCommand, Perm: groupsettings.PermManageAdmins, Target: TargetNone},
+	// permNone: authorization isn't a groupsettings capability here — the
+	// bot's own root/owner tier gates it inside the handler, same
+	// "handled specially" precedent as Userbotlogin/SuperPanel above.
+	{ID: JoinToLink, Route: RouteCommand, Perm: permNone, Target: TargetNone},
+	// permNone: same reasoning as JoinToLink immediately above — a
+	// fleet-wide operation gated on isRootSuperAdmin inside the handler,
+	// not a groupsettings capability a group's own owner/admin could hold.
+	{ID: JoinAllBots, Route: RouteCommand, Perm: permNone, Target: TargetNone},
 	{ID: Price, Route: RouteUtility},
 	{ID: Weather, Route: RouteUtility},
 	{ID: Rate, Route: RouteUtility},

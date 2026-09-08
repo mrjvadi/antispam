@@ -16,9 +16,9 @@ import (
 // its own owner/admins/ban list, independent of this bot deployment's own
 // global blacklist (plan 008 §10).
 type Federation struct {
-	ID        int64
-	Name      string
-	OwnerID   int64
+	ID      int64
+	Name    string
+	OwnerID int64
 	// PublicID is the random ~10-character code shown to users by
 	// /newfed and /fedinfo, and typed into /joinfed — added in response
 	// to direct user feedback that the bare sequential ID (federations.id

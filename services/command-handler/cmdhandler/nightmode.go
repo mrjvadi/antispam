@@ -49,21 +49,34 @@ func (h *Handler) handleNightModeCommand(ctx context.Context, event models.Comma
 		return
 	}
 
+	if _, err := h.applyNightModeSchedule(ctx, event.ChatID, startHour, endHour, lang); err != nil {
+		h.log.Error("auto lock: enable failed", logger.Error(err))
+		return
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.autolock_on", startHour, endHour))
+}
+
+// applyNightModeSchedule writes the auto-lock window and (re)schedules the
+// next transition — the exact same write handleNightModeCommand (the typed
+// «تنظیم قفل خودکان») already performs, extracted 2026-09-03 so
+// paneladvnightmode.go's panel controls call the identical logic rather
+// than a second copy of it.
+func (h *Handler) applyNightModeSchedule(ctx context.Context, groupID int64, startHour, endHour int, lang locale.Lang) (*groupsettings.Snapshot, error) {
 	tz := timezoneForGroupLanguage(lang)
-	if _, err := h.settings.UpdateSettings(ctx, event.ChatID, func(s *groupsettings.Settings) {
+	after, err := h.settings.UpdateSettings(ctx, groupID, func(s *groupsettings.Settings) {
 		s.NightModeEnabled = true
 		s.NightModeStartHour = startHour
 		s.NightModeEndHour = endHour
 		s.NightModeTimezone = tz
-	}); err != nil {
-		h.log.Error("auto lock: enable failed", logger.Error(err))
-		return
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	if h.sched != nil {
 		nextAt, shouldLock := models.NextNightModeTransition(time.Now(), startHour, endHour, tz)
 		task := models.NightModeCheckTask{
-			GroupID: event.ChatID, ShouldLock: shouldLock,
+			GroupID: groupID, ShouldLock: shouldLock,
 			StartHour: startHour, EndHour: endHour, Timezone: tz,
 		}
 		if err := h.sched.Schedule(ctx, models.TaskTypeNightModeCheck, task, nextAt); err != nil {
@@ -78,16 +91,29 @@ func (h *Handler) handleNightModeCommand(ctx context.Context, event models.Comma
 		// group is supposed to be locked right now — so apply that lock
 		// immediately instead of waiting for it.
 		if !shouldLock {
-			lock := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionLockGroup, Reason: "auto lock: window active at configuration time"}
+			lock := models.ActionRequest{GroupID: groupID, Action: models.ActionLockGroup, Reason: "auto lock: window active at configuration time"}
 			h.publishBestEffort(ctx, lock.ActionSubject(), lock)
 		}
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.autolock_on", startHour, endHour))
+	return after, nil
 }
 
 func (h *Handler) handleRemoveAutoLockCommand(ctx context.Context, event models.CommandEvent) {
 	lang := h.langFor(ctx, event.ChatID)
+	if _, err := h.disableNightMode(ctx, event.ChatID); err != nil {
+		h.log.Error("auto lock: disable failed", logger.Error(err))
+		return
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.autolock_off"))
+}
 
+// disableNightMode turns the schedule off — the exact same write
+// handleRemoveAutoLockCommand (the typed «حذف قفل خودکار») already
+// performs, extracted 2026-09-03 so paneladvnightmode.go's panel Disable
+// button calls the identical logic (including the "reopen immediately if
+// the group happened to be inside its locked window" fix) rather than a
+// second copy of it.
+func (h *Handler) disableNightMode(ctx context.Context, groupID int64) (*groupsettings.Snapshot, error) {
 	// Found 2026-08-15: removing the schedule only ever flipped
 	// NightModeEnabled off — if the group happened to be inside its locked
 	// window at that moment, it stayed locked forever (no pending task ever
@@ -95,23 +121,23 @@ func (h *Handler) handleRemoveAutoLockCommand(ctx context.Context, event models.
 	// s.NightModeEnabled). Read the current window before disabling it so we
 	// know whether an explicit reopen is needed.
 	wasLocked := false
-	if before, err := h.settings.Get(ctx, event.ChatID); err == nil && before.Settings.NightModeEnabled {
+	if before, err := h.settings.Get(ctx, groupID); err == nil && before.Settings.NightModeEnabled {
 		_, shouldLock := models.NextNightModeTransition(time.Now(), before.Settings.NightModeStartHour, before.Settings.NightModeEndHour, before.Settings.NightModeTimezone)
 		wasLocked = !shouldLock
 	}
 
-	if _, err := h.settings.UpdateSettings(ctx, event.ChatID, func(s *groupsettings.Settings) {
+	after, err := h.settings.UpdateSettings(ctx, groupID, func(s *groupsettings.Settings) {
 		s.NightModeEnabled = false
-	}); err != nil {
-		h.log.Error("auto lock: disable failed", logger.Error(err))
-		return
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	if wasLocked {
-		reopen := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionReopenGroup, Reason: "auto lock: schedule removed while active"}
+		reopen := models.ActionRequest{GroupID: groupID, Action: models.ActionReopenGroup, Reason: "auto lock: schedule removed while active"}
 		h.publishBestEffort(ctx, reopen.ActionSubject(), reopen)
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.autolock_off"))
+	return after, nil
 }
 
 func (h *Handler) handleAutoLockStatusCommand(ctx context.Context, event models.CommandEvent) {

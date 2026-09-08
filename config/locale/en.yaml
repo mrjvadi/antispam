@@ -11,6 +11,86 @@
 # (%s/%d/...) is a Sprintf placeholder filled in by the call site — never
 # remove, reorder, or retype one without checking every T() call for that
 # key. {emoji:name} tokens resolve against config/locale/emoji.yaml.
+#
+# Wording/formatting conventions (card vs. confirmation shape, emoji and
+# HTML tag rules, tone) are written up in config/locale/STYLE.md — read
+# that before adding or restyling a key.
+cmd.userbotlogin_usage: '{emoji:idea} <b>Online Assistant Guide</b>
+
+  ─── ❖ ───
+
+  {emoji:arrow_right} <code>/userbotlogin new</code> — create and launch a new assistant
+
+  {emoji:arrow_right} <code>/userbotlogin run [id]</code> — relaunch an existing assistant
+
+  {emoji:arrow_right} <code>/userbotlogin type [id/name] [type]</code> — set an assistant''s type (capability role)
+
+  {emoji:arrow_right} <code>/userbotlogin name [id/name] [name]</code> — set an assistant''s own name
+
+  {emoji:arrow_right} <code>/userbotlogin [id] [value]</code> — answer the phone/code/password it asked for'
+cmd.userbotlogin_new_done: '{emoji:key} <b>New Assistant</b>
+
+  ─── ❖ ───
+
+  ID: <code>%[1]s</code>
+
+  {emoji:success} Its container is up; wait for the phone-number request.'
+cmd.userbotlogin_new_failed: '{emoji:denied} Launching a new assistant failed: %[1]s'
+cmd.userbotlogin_run_usage: 'Usage: <code>/userbotlogin run [id]</code>'
+cmd.userbotlogin_run_done: '› Assistant ( %[1]s )
+
+  ›› Its container is up!'
+cmd.userbotlogin_run_failed: '{emoji:denied} Launching assistant «%[1]s» failed: %[2]s'
+cmd.userbotlogin_type_usage: 'Usage: <code>/userbotlogin type [id/name] [type]</code>'
+cmd.userbotlogin_type_not_found: '{emoji:denied} No fully logged-in assistant found for «%[1]s» — check the id/name, and that its login actually finished.'
+cmd.userbotlogin_type_unknown: '{emoji:denied} «%[1]s» isn''t a known assistant type. Known types: %[2]s'
+cmd.userbotlogin_type_failed: '{emoji:denied} Setting assistant «%[1]s»''s type failed: %[2]s'
+cmd.userbotlogin_type_done: '› Assistant ( %[1]s )
+
+  ›› Type set to «%[2]s»!'
+cmd.userbotlogin_name_usage: 'Usage: <code>/userbotlogin name [id/name] [name]</code>'
+cmd.userbotlogin_name_not_found: '{emoji:denied} No fully logged-in assistant found for «%[1]s» — check the id/name, and that its login actually finished.'
+cmd.userbotlogin_name_taken: '{emoji:denied} The name «%[1]s» is already used by another assistant.'
+cmd.userbotlogin_name_failed: '{emoji:denied} Naming assistant «%[1]s» failed: %[2]s'
+cmd.userbotlogin_name_done: '› Assistant ( %[1]s )
+
+  ›› Name set to «%[2]s»!'
+cmd.userbotlogin_answer_usage: '{emoji:idea} For help, send: <code>/userbotlogin</code>'
+cmd.userbotlogin_answer_sent: '{emoji:success} Answer sent.'
+cmd.userbotlogin_answer_failed: '{emoji:denied} Sending the answer to the online assistant failed.'
+cmd.userbot_promote_me: '{emoji:ai} Hi! I''m the online anti-spam assistant. Please make me a group admin so I can help out.'
+cmd.installhelper_link_failed: '{emoji:denied} Creating an invite link for this group failed.'
+cmd.installhelper_join_failed: '{emoji:denied} The helper bot failed to join this group.'
+cmd.installhelper_joined_manual: '› Helper bot
+
+  ›› joined the group! This bot has no promote rights here, so please promote the helper bot manually.'
+cmd.installhelper_joined_promoted: '› Helper bot
+
+  ›› joined the group and was promoted!'
+cmd.jointolink_usage: 'Usage: <code>/jointolink https://t.me/+xxxx</code>'
+cmd.jointolink_failed: '{emoji:denied} Joining the link failed: %[1]s'
+cmd.jointolink_done: '{emoji:success} Joined this group: %[1]s'
+cmd.jointolink_done_after_unban: '{emoji:success} This account was banned in that group; lifted the ban and joined: %[1]s'
+cmd.jointolink_done_fallback: '{emoji:success} The first account could not join — a different one joined instead: %[1]s'
+cmd.joinallbots_link_failed: '{emoji:denied} Creating an invite link for this group failed.'
+cmd.joinallbots_none: '{emoji:idea} No userbot accounts exist yet. Create one first with <code>/userbotlogin new</code>.'
+cmd.joinallbots_result: '{emoji:ai} <b>Join All Userbots</b>
+
+  ─── ❖ ───
+
+  {emoji:arrow_right} Succeeded: <b>%[1]d</b>
+
+  {emoji:arrow_right} Failed: <b>%[2]d</b>
+
+  {emoji:arrow_right} Total accounts: <b>%[3]d</b>'
+cmd.joinallbots_failed_detail: '{emoji:denied} <b>Failed accounts</b>
+
+  %[1]s'
+cmd.joinallbots_failed_line: '{emoji:bullet} <code>%[1]s</code> — %[2]s'
+cmd.joinallbots_reason_banned: banned in this group and could not be unbanned
+cmd.joinallbots_reason_link_expired: invite link expired or invalid
+cmd.joinallbots_reason_rate_limited: rate limited by Telegram
+cmd.joinallbots_reason_unknown: unknown error
 cmd.exempt_confirm: '› User ( {mention} )
 
   ›› is now excluded from all automated filters and rules!'
@@ -20,7 +100,9 @@ cmd.addvip_confirm: '› User ( {mention} )
 cmd.removevip_confirm: '› User ( {mention} )
 
   ›› is no longer a VIP member of this group!'
-cmd.filter_saved: Any message containing [ %[1]s ] will now be deleted automatically.
+cmd.filter_saved: '› Filter ( %[1]s )
+
+  ›› Messages containing this phrase are now deleted automatically!'
 cmd.filter_already_exists: '[ %[1]s ] was already in the filter list.'
 cmd.filter_usage: '{emoji:idea} <b>How to Add a Filter</b>
 
@@ -33,7 +115,9 @@ cmd.stop_filter_usage: '{emoji:idea} <b>How to Remove a Filter</b>
   {emoji:bullet} For media: reply to the filtered file with <code>stop filter</code>
 
   {emoji:bullet} For text: send <code>stop filter &lt;word&gt;</code>'
-cmd.media_filter_saved: Every [ %[1]s ] sent in this group will now be deleted automatically.
+cmd.media_filter_saved: '› Media ( %[1]s )
+
+  ›› Every message of this type is now deleted automatically!'
 cmd.media_filter_stopped: That media type is no longer blocked.
 cmd.media_filter_list_item: '{emoji:bullet} Blocked media type: <b>%[1]s</b>'
 cmd.media_type_photo: Photo
@@ -751,7 +835,9 @@ cmd.info_card: '{emoji:user} <b>User Profile</b>
 cmd.no_title: None
 cmd.note_cleared: Note deleted.
 cmd.note_not_found: No note found with that name.
-cmd.note_saved: Note [ %[1]s ] saved.
+cmd.note_saved: '› Note ( %[1]s )
+
+  ›› Saved!'
 cmd.notes_empty: No notes have been saved in this group yet.
 cmd.notes_list: '{emoji:notes} <b>Saved Notes in This Group</b>
 
@@ -805,13 +891,11 @@ cmd.panel_lists_truncated: '{emoji:bullet} <i>… and %[1]d more</i>'
 cmd.panel_menu_advanced: Advanced Settings {emoji:settings}
 cmd.panel_menu_ai: AI {emoji:ai}
 cmd.panel_menu_help: Help {emoji:book}
-cmd.panel_menu_lifetime: Message Lifetime {emoji:lifetime}
 cmd.panel_menu_lists: Lists {emoji:lists}
 cmd.panel_menu_locks: Locks {emoji:lock}
 cmd.panel_menu_recommendations: Smart Suggestions (%[1]d) {emoji:idea}
 cmd.panel_ai_header: '{emoji:ai} <b>AI</b>'
 cmd.panel_ai_pending_recommendations: Pending Smart Suggestions
-cmd.panel_ai_open_advanced: Advanced Settings {emoji:settings}
 cmd.panel_menu_review_queue: Review Queue (%[1]d) {emoji:review}
 cmd.panel_next_page: Next {emoji:next_page}
 cmd.panel_no_permission: '{emoji:denied} You don''t have permission to do that.'
@@ -826,16 +910,19 @@ cmd.panel_adv_status_active_locks: Active Locks
 cmd.panel_adv_status_active_locks_empty: None
 cmd.panel_adv_status_warned_users: Warned Users (last 30 days)
 cmd.panel_adv_temp_media: Temporary Media {emoji:lifetime}
+cmd.panel_adv_strict_mode: Strict Mode {emoji:strict}
 cmd.panel_adv_forced_join: Forced Join
 cmd.panel_adv_warn_settings: Warn Settings
 cmd.panel_adv_night_mode: Auto-Lock
 cmd.panel_adv_group_permissions: Group Permissions
 cmd.panel_adv_group_cleanup: Group Cleanup
 cmd.panel_adv_feature_lock: Feature Lock
-cmd.panel_adv_reports: Reports {emoji:review}
 cmd.panel_adv_text_length: Text Length Lock (Characters)
 cmd.panel_adv_report_violation: Report a Violation
 cmd.panel_adv_system_default: system default
+cmd.setforcedjoin_channel_invalid: '{emoji:denied} That channel can''t be set: %[1]s
+
+  The bot needs to be an admin of that channel to check membership there.'
 cmd.panel_adv_info_forced_join_set: 'Current forced-join channel: <code>%[1]s</code>
 
 
@@ -880,16 +967,49 @@ cmd.panel_adv_info_flood: 'Max messages allowed per window: %[1]s
   To change: "flood max <count_value>" and "flood window <seconds_value>"'
 cmd.panel_adv_info_text_length: 'Max allowed message length (characters): %[1]s
 
+  Min allowed message length (characters): %[2]s
 
-  To change: "max text length <count_value>"
 
-  To revert to the system default: "max text length off"'
+  To change: "max text length <count_value>" and "min text length <count_value>"
+
+  To revert to the system default: "max text length off"
+
+
+  {emoji:idea} Heads up: a minimum length mostly annoys members in a public
+  group — ordinary short replies like "thanks" or "hi" get deleted too. It
+  fits an announcement-style group far better than a chat one.'
 cmd.panel_adv_info_group_permissions: 'This group''s current member permissions:
 
   %[1]s'
 cmd.panel_adv_info_group_permissions_unset: No snapshot of this group's member permissions has been captured yet — it will update the next time the bot sweeps this group.
-cmd.panel_adv_info_group_cleanup: To bulk-clean the group, reply to the starting message and send "purge" — every message after it is deleted.
-cmd.panel_adv_info_report_violation: Any member can alert the group's admins by replying to a rule-breaking message and sending "report".
+cmd.panel_adv_info_group_cleanup_off: 'Automatic daily cleanup is off. Use "Add time" to add one or more daily cleanup times (up to 5) — each run deletes every message sent since the previous cleanup.
+
+
+  {emoji:idea} This feature needs a helper (userbot) account in the group; without one, that run is skipped and retried next time.'
+cmd.panel_adv_info_group_cleanup_on: 'Automatic daily cleanup is active at %[1]d time(s): %[2]s.
+
+  Each run deletes every message sent since the previous cleanup.
+
+
+  {emoji:idea} This feature needs a helper (userbot) account in the group; without one, that run is skipped and retried next time.'
+cmd.panel_adv_cleanup_add: ➕ Add time
+cmd.panel_adv_cleanup_remove: 🗑 Remove this time
+cmd.panel_adv_cleanup_max_reached: Up to 5 cleanup times are allowed.
+cmd.panel_adv_cleanup_added: Cleanup time added.
+cmd.panel_adv_cleanup_removed: Cleanup time removed.
+cmd.panel_adv_info_report_violation: 'Any member can alert the group''s admins by
+  replying to a rule-breaking message and sending "report".
+
+
+  Report a Violation: %[1]s
+
+  Tag admins in the group: %[2]s
+
+  DM the owner: %[3]s'
+cmd.panel_adv_report_master: Report a Violation
+cmd.panel_adv_report_tag_admins: Tag admins in group
+cmd.panel_adv_report_notify_owner: DM the owner
+cmd.panel_adv_report_updated: Report settings updated.
 cmd.panel_adv_notice_feature_lock: This setting can only be changed by the bot owner from the main panel (/superpanel).
 cmd.panel_adv_perm_send_messages: Send messages
 cmd.panel_adv_perm_send_audios: Send audio files
@@ -908,6 +1028,21 @@ cmd.panel_adv_perm_manage_topics: Manage topics
 cmd.panel_adv_perm_react_messages: React to messages
 cmd.panel_adv_perm_none_restricted: Nothing is restricted — every member has full permissions.
 cmd.panel_adv_perm_restricted_list: 'These are restricted for regular members: %[1]s'
+cmd.panel_adv_perm_updated: Permission updated.
+cmd.panel_adv_enable: Enable
+cmd.panel_adv_disable: Disable
+cmd.panel_adv_refresh: Refresh
+cmd.panel_adv_warn_limit_label: Warn limit
+cmd.panel_adv_warn_action_label: Escalation action
+cmd.panel_adv_warn_duration_label: Mute duration
+cmd.panel_adv_night_start_label: Start hour
+cmd.panel_adv_night_end_label: End hour
+cmd.panel_adv_tl_label: Max length
+cmd.panel_adv_tl_min_label: Min length
+cmd.panel_adv_tl_min_enable: Min text length
+cmd.panel_adv_flood_max_label: Max messages
+cmd.panel_adv_flood_window_label: Window (seconds)
+cmd.panel_adv_flood_action_label: Flood action
 cmd.panel_title_locks: '{emoji:lock} <b>Group Security Locks</b>'
 cmd.panel_toggle_anti_spam: Anti-spam
 cmd.panel_toggle_audio: Audio files
@@ -978,6 +1113,7 @@ cmd.panelpv_back_to_list: Back to Group List {emoji:folder}
 cmd.panelpv_group_fallback: Group %[1]d
 cmd.panelpv_no_groups: No groups found where you hold admin rights.
 cmd.panelpv_pick_header: '{emoji:folder} Pick one of your managed groups to open its panel:'
+cmd.panelpv_pick_truncated: '{emoji:warn} Only the first %[1]d groups are shown; you manage more than this.'
 cmd.rec_apply_btn: Disable This Lock
 cmd.rec_empty: No optimization suggestions for this group right now.
 cmd.rec_entry_line: '{emoji:bullet} <b>%[1]s</b> — dismissed %[2]d of %[3]d times (%.0[4]f%%)'
@@ -1023,6 +1159,7 @@ settings.label.forced_join: Mandatory Join Channel
 settings.label.captcha_type: CAPTCHA Challenge Type
 settings.label.emergency_policy: Emergency Mode Policy
 settings.label.max_text_length: Max Message Length
+settings.label.min_text_length: Min Message Length
 settings.label.flood_max: Anti-Flood Message Limit
 settings.label.flood_window: Anti-Flood Detection Window
 settings.label.captcha_attempts: Max CAPTCHA Attempts
@@ -1253,6 +1390,8 @@ cmd.mod_ban_done_temp: '› User ( {mention} )
   ›› banned from the group for [ %[1]s ]!'
 cmd.mod_target_protected_owner: This user is the group owner and cannot be restricted.
 cmd.mod_target_protected_admin: This user is a group admin — only the group owner can restrict admins.
+cmd.mod_target_protected_fleet: This user is one of the bot's own fleet accounts — no action can be taken against it.
+cmd.invalid_duration: '{emoji:denied} Duration must be a positive number — zero or negative doesn''t mean anything. For a permanent mute, just leave the duration out entirely.'
 auto.action_warn: '› User ( {mention} )
 
   ›› message removed for a rule violation and received a warning!'
@@ -1271,7 +1410,7 @@ auto.tabchi_banned: '› User ( {mention} )
 auto.action_profanity_delete: '› User ( {mention} )
 
   ›› message removed for containing a blocked/profane word!'
-cmd.reveal_btn: 🔎 View original text
+cmd.reveal_btn: '{emoji:magnify} View original text'
 cmd.reveal_toast: 'Original text: %[1]s'
 cmd.reveal_not_found: The original text is no longer available.
 cmd.mod_unban_done: '› User ( {mention} )
@@ -1323,14 +1462,22 @@ cmd.lock_name_already_off: '› Group
 cmd.lock_disabled_no_delete_permission: 'The bot doesn''t have delete-message permission
 
   So the [ %[1]s ] lock has been disabled'
-cmd.mod_pin_done: Message pinned.
-cmd.mod_unpin_done: Message unpinned.
+cmd.mod_pin_done: '› Message
+
+  ›› Pinned!'
+cmd.mod_unpin_done: '› Message
+
+  ›› Unpinned!'
 cmd.fed_none: This group hasn't joined a federation yet.
 cmd.fed_admin_required: Only a federation admin can run this command.
 cmd.newfed_usage: 'Usage: <code>/newfed &lt;name&gt;</code>'
-cmd.newfed_done: Federation [ %[1]s ] created with ID [ %[2]s ] — share this ID to invite other groups.
+cmd.newfed_done: '› Federation ( %[1]s )
+
+  ›› Created! ID: <code>%[2]s</code> — share this ID to invite other groups.'
 cmd.renamefed_usage: 'Usage: <code>/renamefed &lt;new name&gt;</code>'
-cmd.renamefed_done: The federation was renamed to [ %[1]s ] — the new name is visible across every member group.
+cmd.renamefed_done: '› Federation
+
+  ›› Renamed to ( %[1]s )! Visible across every member group.'
 cmd.joinfed_usage: 'Usage: <code>/joinfed &lt;federation code&gt;</code>'
 cmd.joinfed_not_found: No federation matches that code.
 cmd.joinfed_done: '› Group
@@ -1379,7 +1526,9 @@ cmd.fedbans_header: '{emoji:mod} <b>Fban List for «%[1]s»</b>
 cmd.fedbans_empty: No one is currently fbanned in this federation.
 cmd.fedbans_line: '{emoji:bullet} {mention} — <i>%[1]s</i>'
 cmd.schedulepost_usage: 'Correct syntax: <code>/schedulepost &lt;interval&gt; &lt;post text&gt;</code>'
-cmd.schedulepost_done: 'Post [ #%[1]d ] scheduled to go out at [ %[2]s ].'
+cmd.schedulepost_done: '› Post ( #%[1]d )
+
+  ›› Scheduled to go out at [ %[2]s ]!'
 cmd.listposts_empty: No scheduled posts in the queue.
 cmd.listposts_header: '{emoji:setup} <b>Scheduled Posts Queue:</b>
 
@@ -1388,9 +1537,15 @@ cmd.listposts_header: '{emoji:setup} <b>Scheduled Posts Queue:</b>
   %[1]s'
 cmd.listposts_line: '{emoji:bullet} <b>#%[1]d</b> — <code>%[2]s</code> — %[3]s'
 cmd.post_not_found: No queued post matches that ID.
-cmd.pausepost_done: 'Post [ #%[1]d ] is now paused.'
-cmd.resumepost_done: 'Post [ #%[1]d ] has resumed.'
-cmd.cancelpost_done: 'Scheduled post [ #%[1]d ] cancelled and removed from the queue.'
+cmd.pausepost_done: '› Post ( #%[1]d )
+
+  ›› Now paused!'
+cmd.resumepost_done: '› Post ( #%[1]d )
+
+  ›› Resumed!'
+cmd.cancelpost_done: '› Post ( #%[1]d )
+
+  ›› Cancelled and removed from the queue!'
 cmd.autolock_usage: 'Usage: <code>SetAutoLock 23 7</code>
 
   (Locks nightly from 23:00 to 07:00)'
@@ -1420,6 +1575,9 @@ cmd.addpoints_usage: 'Specify the target user and point amount: <code>/addpoints
 cmd.addpoints_done: '› User ( {mention} )
 
   ›› [ %[1]d ] points added to their balance!'
+cmd.addpoints_done_negative: '› User ( {mention} )
+
+  ›› [ %[1]d ] points removed from their balance!'
 cmd.lottery_usage: 'Correct syntax: <code>/lottery &lt;duration&gt; &lt;winner count&gt; &lt;prize&gt;</code>
 
   Example: <code>/lottery 1h 3 VIP Membership</code>'
@@ -1476,26 +1634,26 @@ em.joingate_error: Something went wrong. Please try again.
 em.joingate_not_yours: This challenge belongs to someone else.
 em.welcome_message: '{emoji:welcome} <b>Hey {mention}!</b>
 
-  Welcome to «%[1]s» 🎉
+  Welcome to «%[1]s» {emoji:party}
 
 
   {emoji:arrow_right} Please take a moment to read the group rules before posting.
 
 
-  🕒 Time: <code>%[2]s</code>
+  {emoji:calendar} Time: <code>%[2]s</code>
 
-  📅 Date: <code>%[3]s</code>'
+  {emoji:calendar_date} Date: <code>%[3]s</code>'
 em.welcome_message_untitled: '{emoji:welcome} <b>Hey {mention}!</b>
 
-  Welcome to the group 🎉
+  Welcome to the group {emoji:party}
 
 
   {emoji:arrow_right} Please take a moment to read the group rules before posting.
 
 
-  🕒 Time: <code>%[1]s</code>
+  {emoji:calendar} Time: <code>%[1]s</code>
 
-  📅 Date: <code>%[2]s</code>'
+  {emoji:calendar_date} Date: <code>%[2]s</code>'
 util.price_result: '%[1]s price right now: $%[2]s'
 util.price_unavailable: Couldn't fetch the price for %[1]s right now — try again shortly.
 util.price_usage: 'Usage: <code>/price BTC</code>'
@@ -1508,9 +1666,9 @@ cmd.superpanel_pick_header: '{emoji:folder} Select a group to manage as Super Ad
 cmd.superpanel_no_groups: '{emoji:denied} No groups deployed yet.'
 cmd.superpanel_dm_only: '{emoji:denied} This command only works in a private chat with the bot.'
 cmd.superpanel_group_title: '{emoji:superadmin} <b>Super Admin Console</b>'
-cmd.superpanel_groups_btn: 📁 Groups
+cmd.superpanel_groups_btn: '{emoji:document} Groups'
 cmd.superpanel_group_settings_header: '{emoji:superadmin} <b>Super Admin Settings — This Group</b>'
-cmd.superpanel_dashboard_btn: 📊 Dashboard
+cmd.superpanel_dashboard_btn: '{emoji:stats} Dashboard'
 cmd.superpanel_dash_header: '{emoji:chart} <b>Live Dashboard</b>
 
   ─── ❖ ───
@@ -1533,7 +1691,7 @@ cmd.superpanel_dash_health_postgres: Primary database
 cmd.superpanel_dash_health_mongo: Settings database
 cmd.superpanel_dash_health_up: '{emoji:success} Healthy'
 cmd.superpanel_dash_health_down: '{emoji:denied} Down'
-cmd.superpanel_dash_refresh_btn: 🔄 Refresh
+cmd.superpanel_dash_refresh_btn: '{emoji:reload} Refresh'
 cmd.superpanel_dash_top_violations_header: '{emoji:chart} <b>Top Violations (Last 7 Days)</b>'
 cmd.superpanel_dash_top_violations_empty: No violations in the last 7 days.
 cmd.superpanel_dash_top_violation_line: '• %[1]s: <b>%[2]d</b>'
@@ -1570,7 +1728,7 @@ cmd.superpanel_help_text: '{emoji:idea} <b>Global Master Commands</b> <i>(Super 
   {emoji:bullet} <code>/globaltitle &lt;ID&gt; &lt;title&gt;</code> — Fleet-wide profile title
 
   {emoji:bullet} <code>/finduser &lt;ID&gt;</code> — Track a user''s group memberships'
-cmd.superpanel_auditlog_btn: 📜 Global Audit Log
+cmd.superpanel_auditlog_btn: '{emoji:scroll} Global Audit Log'
 cmd.superpanel_auditlog_header: '{emoji:review} <b>Fleet-Wide Moderation Log</b>
 
   ─── ❖ ───
@@ -1581,7 +1739,7 @@ cmd.superpanel_auditlog_line: '{emoji:bullet} <b>#%[1]d</b> <code>%[2]s</code> �
 cmd.superpanel_auditlog_line_rule: '{emoji:bullet} <b>#%[1]d</b> <code>%[2]s</code> · %[3]s · <b>%[4]s</b> — target: %[5]s, actor: %[6]s, rule: <i>%[7]s</i>'
 cmd.superpanel_auditlog_actor: '{mention}'
 cmd.superpanel_auditlog_system_actor: System (automated)
-cmd.superpanel_banlist_global_btn: 🚫 Global Ban List
+cmd.superpanel_banlist_global_btn: '{emoji:block} Global Ban List'
 cmd.superpanel_banlist_global_header: '{emoji:denied} <b>Recent Fleet-Wide Bans</b>
 
   <i>Chronological — not current state</i>
@@ -1643,6 +1801,20 @@ cmd.rules_text: '{emoji:book} <b>Group Rules</b>
 cmd.report_notify: 'A member reported this message:
 
   %[1]s'
+cmd.report_notify_plain: '{emoji:warn} A member reported this message.'
+cmd.report_owner_dm: '{emoji:warn} <b>Violation report</b>
+
+
+  ─── ❖ ───
+
+
+  Group: <b>%[1]s</b>
+
+  Reported by: {mention}
+
+  Message: %[2]s'
+cmd.report_owner_dm_open: Open the message
+cmd.report_owner_dm_no_link: (no direct link is available for this group)
 cmd.unwarn_none: This user has no active warnings.
 cmd.unwarn_done: '› User ( {mention} )
 
@@ -1650,6 +1822,7 @@ cmd.unwarn_done: '› User ( {mention} )
 cmd.purge_done: '› Group
 
   ›› [ %[1]d ] message(s) deleted!'
+cmd.purge_no_userbot_suffix: '{emoji:idea} The helper bot isn''t in this group — only the first 100 were deleted.'
 cmd.warns_header: '{emoji:warn} <b>Warnings for {mention}</b>
 
   ─── ❖ ───
@@ -1663,7 +1836,9 @@ cmd.clearwarns_done: '› User ( {mention} )
 cmd.clearfilters_done: '› Group
 
   ›› all [ %[1]d ] active filter(s) cleared!'
-cmd.clearvips_done: VIP membership cleared for [ %[1]d ] user(s).
+cmd.clearvips_done: '› Group
+
+  ›› VIP membership cleared for [ %[1]d ] user(s)!'
 cmd.banlist_header: '{emoji:denied} <b>Network Ban List</b>
 
   ─── ❖ ───
@@ -1685,9 +1860,13 @@ cmd.violations_header: '{emoji:review} <b>Violation History for {mention}</b>
   %[1]s'
 cmd.violations_empty: No violations on record for this user.
 cmd.violations_line: <b>#%[1]d</b> · %[2]s — <i>%[3]s</i>
-cmd.resolveviolation_done: 'Incident [ #%[1]d ] confirmed — the penalty has been applied.'
+cmd.resolveviolation_done: '› Incident ( #%[1]d )
+
+  ›› Confirmed — the penalty has been applied!'
 cmd.resolveviolation_notfound: No incident found with ID [ %[1]v ].
-cmd.ignoreviolation_done: 'Incident [ #%[1]d ] dismissed — no penalty will be applied.'
+cmd.ignoreviolation_done: '› Incident ( #%[1]d )
+
+  ›› Dismissed — no penalty will be applied.'
 cmd.ignoreviolation_notfound: No incident found with ID [ %[1]v ].
 cmd.admins_header: '{emoji:mod} <b>Group Admins</b>
 
@@ -1710,7 +1889,9 @@ cmd.invitelinks_unnamed: Unnamed
 cmd.invitelinks_status_active: Active
 cmd.invitelinks_status_revoked: Revoked
 cmd.invitelinks_status_flagged: Flagged
-cmd.revokelink_done: 'Invite link [ #%[1]d ] has been revoked.'
+cmd.revokelink_done: '› Invite link ( #%[1]d )
+
+  ›› Revoked!'
 cmd.revokelink_failed: Couldn't revoke the invite link.
 cmd.revokelink_notfound: No link found with ID [ %[1]v ].
 cmd.linkstats_card: '{emoji:stats} <b>Invite Link #%[1]d — Stats</b>
@@ -1751,9 +1932,15 @@ cmd.cleargoodbye_done: '› Group
 
   ›› goodbye message cleared — the default will be used from now on!'
 cmd.panel_toggle_goodbye: Goodbye message
+cmd.disable_usage: '{emoji:idea} Which command do you want to disable? e.g. <code>disable ping</code>'
+cmd.enable_usage: '{emoji:idea} Which command do you want to enable? e.g. <code>enable ping</code>'
 cmd.disable_invalid: '{emoji:denied} «%[1]v» isn''t a valid command, or it can''t be disabled.'
-cmd.disable_done: '[ /%[1]s ] has been disabled in this group.'
-cmd.enable_done: '[ /%[1]s ] is enabled again.'
+cmd.disable_done: '› Group
+
+  ›› [ /%[1]s ] has been disabled!'
+cmd.enable_done: '› Group
+
+  ›› [ /%[1]s ] is enabled again!'
 cmd.disabled_empty: '{emoji:idea} No commands are disabled in this group.'
 cmd.disabled_header: '{emoji:denied} <b>Disabled Commands</b>
 
@@ -1761,11 +1948,19 @@ cmd.disabled_header: '{emoji:denied} <b>Disabled Commands</b>
 
   %[1]s'
 cmd.allowmention_usage: '{emoji:idea} Enter a username, e.g. <code>allowmention @username</code>'
-cmd.allowmention_done: The mention [ %[1]s ] now bypasses the mention lock.
-cmd.unallowmention_done: Mention-lock exemption removed for [ %[1]s ].
+cmd.allowmention_done: '› Mention ( %[1]s )
+
+  ›› Now bypasses the mention lock!'
+cmd.unallowmention_done: '› Mention ( %[1]s )
+
+  ›› Exemption removed!'
 cmd.allowlink_usage: '{emoji:idea} Enter a domain, e.g. <code>allowlink example.com</code>'
-cmd.allowlink_done: The domain [ %[1]s ] now bypasses the link lock.
-cmd.unallowlink_done: Link-lock exemption removed for [ %[1]s ].
+cmd.allowlink_done: '› Domain ( %[1]s )
+
+  ›› Now bypasses the link lock!'
+cmd.unallowlink_done: '› Domain ( %[1]s )
+
+  ›› Exemption removed!'
 cmd.allowlist_full: The allowlist is full — remove an entry before adding a new one.
 cmd.backup_failed: Couldn't generate the backup.
 cmd.backup_too_large: This configuration is too large to send even as a file.
@@ -1792,7 +1987,7 @@ cmd.restore_preview: '{emoji:review} <b>Restore Preview (%[1]d changes):</b>
   %[2]s
 
 
-  To apply, reply to this message with: <code>/restore confirm</code>'
+  To apply, reply to the ORIGINAL backup message (not this preview) with: <code>/restore confirm</code>'
 cmd.restore_done: '› Group
 
   ›› settings restored — [ %[1]d ] value(s) applied!'
@@ -1827,7 +2022,7 @@ cmd.gp_empty: No cross-group ad patterns detected yet.
 cmd.superpanel_gpatterns_btn: Network Ad Patterns
 cmd.panel_toggle_honeypot: Honeypot group
 cmd.help_lock_honeypot: Turns this chat into a bait trap for catching automated ad-bots. Never switch this on in a real group.
-cmd.superpanel_features_btn: ⚙️ System Features
+cmd.superpanel_features_btn: '{emoji:settings} System Features'
 cmd.feat_header: '{emoji:settings} <b>Fleet-Wide Feature Switches</b>
 
   Turning a feature off here disables it everywhere — in every group and every menu.
@@ -1871,7 +2066,7 @@ cmd.start_pick_language: '{emoji:idea} زبان گفت‌وگو را انتخا�
   Choose your language:'
 cmd.start_language_failed: Couldn't save your language — please try again.
 cmd.start_default_name: friend
-cmd.start_welcome: 'Hey %[1]s! 👋
+cmd.start_welcome: 'Hey %[1]s! {emoji:welcome}
 
   {emoji:shield} Welcome to one of the most capable group-management bots on Telegram.
 
@@ -1905,8 +2100,10 @@ cmd.start_welcome: 'Hey %[1]s! 👋
 
   {emoji:bullet} The group must be a supergroup.
 
+  {emoji:bullet} Support group: <a href="https://t.me/+d1rppYV6ivA1ZWNk">join here</a>
+
   {emoji:bullet} Questions any time — I''m here.'
-cmd.start_welcome_nolink: 'Hey %[1]s! 👋
+cmd.start_welcome_nolink: 'Hey %[1]s! {emoji:welcome}
 
   {emoji:shield} Welcome to one of the most capable group-management bots on Telegram.
 
@@ -1939,6 +2136,8 @@ cmd.start_welcome_nolink: 'Hey %[1]s! 👋
 
 
   {emoji:bullet} The group must be a supergroup.
+
+  {emoji:bullet} Support group: <a href="https://t.me/+d1rppYV6ivA1ZWNk">join here</a>
 
   {emoji:bullet} Questions any time — I''m here.'
 cmd.warnset_usage: '{emoji:idea} Usage:
@@ -2037,6 +2236,11 @@ cmd.panel_title_media_locks: '{emoji:lock} <b>Media Locks</b>
 
   Restrictions by message type — photos, videos, stickers, files, and other media.'
 cmd.panel_entry_media_locks: Media Locks {emoji:arrow_right}
+cmd.panel_title_strict: '{emoji:strict} <b>Strict Mode</b>
+
+  Every lock with an action lives here in one place — tap one and pick what happens to a flagged message: delete, warn, mute, or ban.'
+cmd.panel_strict_row_label: '%[1]s: %[2]s'
+cmd.panel_strict_duration_set: '%[1]s: %[2]s'
 cmd.panel_lists_stat_line: '  ├ %[1]s : %[2]d'
 cmd.panel_lists_stat_special_channel: Special Channel
 cmd.panel_lists_title: '{emoji:folder} <b>Lists</b>
@@ -2047,6 +2251,7 @@ cmd.panel_lists_title: '{emoji:folder} <b>Lists</b>
 
   %[1]s'
 cmd.panel_list_empty: <i>Nothing recorded yet.</i>
+cmd.panel_list_truncated: <i>… only the first %[1]d entries are shown; more are on record.</i>
 cmd.panel_list_user_line: '{emoji:bullet} {mention} — <code>%[1]d</code>'
 cmd.panel_list_warned_line: '{emoji:bullet} {mention} — <b>%[1]d</b> warning(s)'
 cmd.panel_list_post_line: '{emoji:bullet} <code>#%[1]d</code> %[2]s — %[3]s'
@@ -2124,7 +2329,7 @@ cmd.panel_list_scheduled_title: '{emoji:schedule} <b>Scheduled Posts</b>
   ─── ❖ ───
 
   %[1]s'
-cmd.ping_result: '🏓 <b>Pong!</b>
+cmd.ping_result: '{emoji:ping} <b>Pong!</b>
 
   ─── ❖ ───
 
@@ -2156,7 +2361,11 @@ cmd.bot_casual_3: What's up?
 cmd.bot_casual_4: You again?
 cmd.bot_casual_5: Hmm?
 cmd.bot_casual_6: Go on, I'm listening.
+cmd.ping_ack: '{emoji:ping} …'
 cmd.ping_simple: '{emoji:bullet} The bot is online.
+
+  {emoji:bullet} Ping: <b>%.3[1]f</b> s'
+cmd.ping_userbot_simple: '{emoji:bullet} The userbot account is online too.
 
   {emoji:bullet} Ping: <b>%.3[1]f</b> s'
 cmd.help_lock_anti_spam: The master switch for the spam-detection engine. Most content locks run on top of it, so turning this off stops them all at once.
@@ -2179,6 +2388,34 @@ auto.warn_limit_public_kick: '› User ( {mention} )
 auto.warn_limit_public_reached: '› User ( {mention} )
 
   ›› reached the group''s warning limit! [ %[1]d of %[2]d ]'
+cmd.antibetrayal_denied_not_owner: '{emoji:denied} Only the group owner can access this section.'
+cmd.antibetrayal_usage: '{emoji:idea} Usage:
+
+  {emoji:arrow_right} <code>antibetrayal on</code> or <code>antibetrayal off</code> — enable/disable
+
+  {emoji:arrow_right} <code>antibetrayal 8</code> — change the action threshold
+
+  {emoji:arrow_right} <code>antibetrayal 8 10</code> — threshold and window (minutes) together'
+cmd.antibetrayal_status: '{emoji:shield} <b>Anti-Betrayal</b>
+
+  ─── ❖ ───
+
+  Status: <b>%[1]s</b>
+
+  Threshold: <b>%[2]d</b> action(s) (ban/mute)
+
+  Window: <b>%[3]d</b> minute(s)'
+cmd.antibetrayal_status_on: 'On'
+cmd.antibetrayal_status_off: 'Off'
+cmd.antibetrayal_toggle_on: '› Group
+
+  ›› {emoji:shield} Anti-Betrayal is now on!'
+cmd.antibetrayal_toggle_off: '› Group
+
+  ›› {emoji:shield} Anti-Betrayal is now off!'
+cmd.antibetrayal_threshold_set: '› Group
+
+  ›› {emoji:shield} Anti-Betrayal threshold: <b>%[1]d</b> action(s) within <b>%[2]d</b> minute(s)'
 duration.year_one: '%[1]d year'
 duration.year_other: '%[1]d years'
 duration.week_one: '%[1]d week'

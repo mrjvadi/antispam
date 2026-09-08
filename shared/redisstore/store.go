@@ -2,11 +2,14 @@ package redisstore
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/mrjvadi/antispamV2/shared/pgstore"
 )
 
 type Store struct {
@@ -129,7 +132,20 @@ var addPendingGateScript = redis.NewScript(`
 	return redis.status_reply('OK')
 `)
 
-func New(addr, password string, db int) *Store {
+// New opens a Redis client. poolSize/minIdleConns default to 20/5 when
+// passed as 0 (a caller not yet updated to pass shared/config's
+// RedisConfig.PoolSize/MinIdleConns keeps today's exact behavior) — see
+// plan 091's Risks ("Connection pool sizing is a prerequisite, not an
+// afterthought"): these were previously hardcoded here with no way for an
+// operator to raise them alongside DISPATCHER_WORKER_COUNT/
+// MSGANALYZER_*_WORKER_COUNT.
+func New(addr, password string, db, poolSize, minIdleConns int) *Store {
+	if poolSize <= 0 {
+		poolSize = 20
+	}
+	if minIdleConns <= 0 {
+		minIdleConns = 5
+	}
 	return &Store{
 		rdb: redis.NewClient(&redis.Options{
 			Addr:         addr,
@@ -138,8 +154,8 @@ func New(addr, password string, db int) *Store {
 			DialTimeout:  3 * time.Second,
 			ReadTimeout:  2 * time.Second,
 			WriteTimeout: 2 * time.Second,
-			PoolSize:     20,
-			MinIdleConns: 5,
+			PoolSize:     poolSize,
+			MinIdleConns: minIdleConns,
 		}),
 	}
 }
@@ -638,6 +654,33 @@ func (s *Store) SetChatMemberRaw(ctx context.Context, groupID, userID int64, raw
 	return err
 }
 
+// GetChatPermissionsRaw/SetChatPermissionsRaw cache the raw JSON-encoded
+// "permissions" object of a getChat call — same shape as GetChatMemberRaw/
+// SetChatMemberRaw just above, keyed by group only (permissions are a
+// group-wide default, not per-member). Fronts «اختیارات گروه»'s panel
+// screen (command-handler), which used to have no way to populate itself
+// short of action-worker's chat_status_sweep — disabled by default — ever
+// reaching that group; a live getChat call on every screen open is
+// avoidable Telegram traffic the same way GetChatMemberRaw's cache already
+// avoids it for /info.
+func (s *Store) GetChatPermissionsRaw(ctx context.Context, groupID int64) (raw []byte, found bool, err error) {
+	key := fmt.Sprintf("chatpermissions:%d", groupID)
+	text, err := getScript.Run(ctx, s.rdb, []string{key}).Text()
+	if err == redis.Nil {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return []byte(text), true, nil
+}
+
+func (s *Store) SetChatPermissionsRaw(ctx context.Context, groupID int64, raw []byte, ttl time.Duration) error {
+	key := fmt.Sprintf("chatpermissions:%d", groupID)
+	_, err := setWithTTLScript.Run(ctx, s.rdb, []string{key}, raw, int(ttl.Seconds())).Result()
+	return err
+}
+
 // GetUserBio/SetUserBio cache a Telegram user's profile bio, which is
 // the ONLY way to obtain it: Telegram never includes bio in an update, so
 // it costs a getChat call per user. Cached aggressively and keyed by user
@@ -804,6 +847,54 @@ func (s *Store) SetBlacklistCache(ctx context.Context, userID int64, blacklisted
 		v = "1"
 	}
 	_, err := setWithTTLScript.Run(ctx, s.rdb, []string{blacklistKey(userID)}, v, int(ttl.Seconds())).Result()
+	return err
+}
+
+// ── Dispatcher bot-group-permissions cache (short-TTL burst smoothing) ────────
+// services/dispatcher's isRegisteredBot (backs BlockGuestBot enforcement)
+// used to call pgstore.GetBotGroupPermissions with no cache at all; a
+// worker-pool burst of guest-bot messages in one group turned into N
+// *simultaneous* uncached Postgres round trips instead of N sequential
+// ones. Converted 2026-09-07 from an in-process map (a cross-instance-state
+// violation — this fleet runs multiple horizontally-scaled dispatcher
+// instances) to this Redis-backed cache. A fixed TTL per write (not a
+// sliding GETEX like GetRawGroupSettings/SetRawGroupSettings above) — this
+// is a short "smooth over one burst" window, not a long-lived
+// activity-retention cache, so refreshing it on every hit would have no
+// benefit and would just make a permission change take longer to become
+// visible under sustained traffic.
+
+func botGroupPermsCacheKey(groupID int64) string {
+	return fmt.Sprintf("dispatcher:botperms:%d", groupID)
+}
+
+// GetBotGroupPermsCache returns the cached permission list for a group
+// (found=false, no error, on a cache miss — including a value that never
+// existed and one that has since expired; go-redis reports both as
+// redis.Nil, and this cache never needs to tell them apart).
+func (s *Store) GetBotGroupPermsCache(ctx context.Context, groupID int64) (perms []pgstore.BotGroupPermission, found bool, err error) {
+	text, err := getScript.Run(ctx, s.rdb, []string{botGroupPermsCacheKey(groupID)}).Text()
+	if err == redis.Nil {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if err := json.Unmarshal([]byte(text), &perms); err != nil {
+		return nil, false, err
+	}
+	return perms, true, nil
+}
+
+// SetBotGroupPermsCache populates the cache for a group with a fresh
+// fixed-window TTL, JSON-marshaled the same way groupsettings.Store
+// marshals its own Redis-cached snapshot.
+func (s *Store) SetBotGroupPermsCache(ctx context.Context, groupID int64, perms []pgstore.BotGroupPermission, ttl time.Duration) error {
+	data, err := json.Marshal(perms)
+	if err != nil {
+		return err
+	}
+	_, err = setWithTTLScript.Run(ctx, s.rdb, []string{botGroupPermsCacheKey(groupID)}, data, int(ttl.Seconds())).Result()
 	return err
 }
 

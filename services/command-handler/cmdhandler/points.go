@@ -82,9 +82,17 @@ func (h *Handler) handleLeaderboardCommand(ctx context.Context, event models.Com
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.leaderboard_empty"))
 		return
 	}
+	ids := make([]int64, len(entries))
+	for i, e := range entries {
+		ids[i] = e.UserID
+	}
+	// Resolved concurrently (parallel.go) — ten sequential live
+	// getChatMember calls on a cold cache is not what /leaderboard should
+	// cost one JetStream processing slot. Ranking order is unchanged.
+	labels := h.userLabels(ctx, event.ChatID, ids)
 	lines := make([]string, 0, len(entries))
 	for i, e := range entries {
-		lines = append(lines, locale.T(lang, "cmd.leaderboard_line", i+1, locale.Mention(e.UserID, h.userLabel(ctx, event.ChatID, e.UserID)), e.Points))
+		lines = append(lines, locale.T(lang, "cmd.leaderboard_line", i+1, locale.Mention(e.UserID, labels[i]), e.Points))
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.leaderboard_header", strings.Join(lines, "\n")))
 }
@@ -143,7 +151,19 @@ func (h *Handler) handleAddPointsCommand(ctx context.Context, event models.Comma
 		h.log.Error("addpoints: failed", logger.Error(err))
 		return
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addpoints_done", amount, locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
+	// A negative amount is a real, documented feature (this function's own
+	// doc comment: "n can be negative for a manual deduction") — but
+	// cmd.addpoints_done's wording ("[ N ] امتیاز ... اضافه شد" / "added")
+	// only ever made sense for a positive N. Found live 2026-09-06: /addpoints
+	// with a negative amount rendered "[ -20 ] points added", nonsensical in
+	// both shipped languages. cmd.addpoints_done_negative says "removed"
+	// instead, and takes the absolute value so the number itself reads
+	// naturally too ("[ 20 ] removed", not "[ -20 ] removed").
+	doneKey, displayAmount := "cmd.addpoints_done", amount
+	if amount < 0 {
+		doneKey, displayAmount = "cmd.addpoints_done_negative", -amount
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, doneKey, displayAmount, locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
 	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "addpoints",
 		Reason: strconv.Itoa(amount),

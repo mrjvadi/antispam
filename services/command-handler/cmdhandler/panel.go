@@ -112,6 +112,42 @@ const (
 	panelLearnApplyPrefix   = "pnl:learn:apply:"
 	panelLearnDismissPrefix = "pnl:learn:dismiss:"
 	panelLifetimeSetPrefix  = "pnl:lt:set:"
+	// panelRouteStrict is سخت‌گیرانه (Strict Mode) — see panellockmode.go's
+	// own doc comment on renderStrictModeSection for what this replaces:
+	// every mode-capable lock (قفل‌ها/فوروارد/مدیا/قفل متن — see
+	// strictModeLocks) in one combined, paginated list, instead of a
+	// lock's action row auto-expanding under its own toggle button
+	// (2026-09-03 user request — DigiAnti puts every action-bearing lock
+	// under one "سخت‌گیرانه" submenu instead).
+	panelRouteStrict = "pnl:strict"
+	// panelStrictPagePrefix + a page number pages the combined list —
+	// "pnl:strict:pg:<page>", the same shape as panelPagePrefix.
+	panelStrictPagePrefix = "pnl:strict:pg:"
+	// panelStrictOpenPrefix + a lock key expands that lock's action row
+	// in place within the Strict Mode screen — "pnl:strict:open:<key>".
+	// There was no equivalent "tap to open" route before this screen: the
+	// old mechanism only ever auto-expanded a row at the moment a lock was
+	// toggled ON (panel.go's toggle-press handling), never from a
+	// subsequent tap — see this file's own doc comment.
+	panelStrictOpenPrefix = "pnl:strict:open:"
+	// panelStrictModePrefix + "<key>:<mode>" applies a choice made from
+	// WITHIN the Strict Mode screen — "pnl:strict:md:<key>:<mode>".
+	// Deliberately its own prefix rather than reusing panelLockModePrefix
+	// verbatim: handleLockModeRoute re-renders whichever section the
+	// lock's own table belongs to (sectionRouting/headerKey), which would
+	// silently bounce an admin choosing a mode from Strict Mode back to
+	// that lock's Locks/Forward/Media/Text sub-page instead of keeping
+	// them on this combined screen.
+	panelStrictModePrefix = "pnl:strict:md:"
+	// panelStrictDurationPrefix + "<key>:<dir>" (dir is "inc" or "dec")
+	// steps a mute lock's PolicySpec.Duration up/down one entry in
+	// lockModeDurationSteps (panellockmode.go) — the "adjust with < >"
+	// stepper 2026-09-03's user request added under a lock's own action
+	// row, once that lock's chosen mode is سکوت (mute). Only mute carries
+	// a meaningful duration among the four modes, so this row only ever
+	// renders — and this route only ever does anything — while the lock's
+	// current mode is mute; see handleStrictDurationRoute.
+	panelStrictDurationPrefix = "pnl:strict:dur:"
 )
 
 // reviewQueueListLimit bounds how many pending entries صف بازبینی shows at
@@ -609,6 +645,19 @@ func findToggle(key string) (toggle *panelToggle, section []panelToggle, headerK
 	return nil, nil, ""
 }
 
+// isOwnerOnlyToggle reports whether key belongs to ownerToggles — the
+// fleet-level switches /panel never renders and must never apply, even
+// though findToggle can resolve them (it is also the lookup /superpanel's
+// own render path and the feature catalog's ToggleExists check share).
+func isOwnerOnlyToggle(key string) bool {
+	for i := range ownerToggles {
+		if ownerToggles[i].Key == key {
+			return true
+		}
+	}
+	return false
+}
+
 type inlineButton struct {
 	Text         string `json:"text"`
 	CallbackData string `json:"callback_data,omitempty"`
@@ -831,14 +880,41 @@ func panelTogglePage(key string) int {
 	return 0
 }
 
+// panelSectionHomeRoute is a section's page-0 route — the fixed route its
+// own menu entry uses, which every existing deep link and every already-
+// posted panel message still resolves.
+//
+// 2026-09-03 audit fix: this used to live inline in panelPageRoute as
+// «"locks" → pnl:locks, everything else → pnl:adv». That was correct only
+// while locks/advanced were the sole paginated sections. Since the
+// 2026-08-22/08-29 splits there are four more (textlocks, servicelocks,
+// medialocks, fwdlocks) plus /superpanel's own — for all of which
+// «everything else» meant a «صفحه قبل» button on page 1 quietly
+// navigating the admin to تنظیمات پیشرفته instead of back to page 0 of
+// the list they were reading. Latent today (no section currently exceeds
+// panelTogglePageSize, so no nav row renders at all) but it would come
+// back the moment any of those tables grows past 24 entries, which is
+// exactly how this class of bug shipped last time.
+func panelSectionHomeRoute(section string) string {
+	switch section {
+	case "locks":
+		return panelRouteLocks
+	case "textlocks":
+		return panelRouteTextLocks
+	case "servicelocks":
+		return panelRouteServiceLocks
+	case "medialocks":
+		return panelRouteMediaLocks
+	case "fwdlocks":
+		return panelRouteForwardLocks
+	default:
+		return panelRouteAdv
+	}
+}
+
 func panelPageRoute(section string, page int) string {
 	if page <= 0 {
-		// Page 0 keeps its original route so the section's own menu entry
-		// and every existing deep link still resolve.
-		if section == "locks" {
-			return panelRouteLocks
-		}
-		return panelRouteAdv
+		return panelSectionHomeRoute(section)
 	}
 	return fmt.Sprintf("%s%s:%d", panelPagePrefix, section, page)
 }
@@ -877,14 +953,19 @@ func panelHelpLocksPageRoute(page int) string {
 // lock's own button — 2026-08-22 user correction: turning a lock on must
 // open a new line in place, not navigate away to a separate screen.
 func renderToggleSectionPage(lang locale.Lang, settings groupsettings.Settings, headerKey string, toggles []panelToggle, section string, page int, expandedKey string) (text, replyMarkup string) {
-	return renderToggleSectionPageWith(lang, settings, headerKey, toggles, section, page, expandedKey, "", nil)
+	return renderToggleSectionPageWith(lang, settings, headerKey, toggles, section, page, expandedKey, "", nil, "")
 }
 
 // renderToggleSectionPageWith is the full form. backRoute overrides where
 // Back leads (a sub-section returns to its parent, not to the home menu),
-// and extraRows are appended under the toggles — used by the locks page for
-// its «قفل متن» / «سرویس تلگرام» category entries.
-func renderToggleSectionPageWith(lang locale.Lang, settings groupsettings.Settings, headerKey string, toggles []panelToggle, section string, page int, expandedKey, backRoute string, extraRows [][]inlineButton) (text, replyMarkup string) {
+// extraRows are appended under the toggles — used by the locks page for its
+// «قفل متن» / «سرویس تلگرام» category entries — and headerStatus, when
+// non-empty, is inserted as one extra line directly under the header title
+// (2026-09-03: قفل‌ها home's own "live status before click" line, built with
+// the same advStatusLine shape تنظیمات پیشرفته's header already uses).
+// Empty for every other caller, which keeps their rendered text byte-for-byte
+// identical to before this parameter existed.
+func renderToggleSectionPageWith(lang locale.Lang, settings groupsettings.Settings, headerKey string, toggles []panelToggle, section string, page int, expandedKey, backRoute string, extraRows [][]inlineButton, headerStatus string) (text, replyMarkup string) {
 	if page < 0 {
 		page = 0
 	}
@@ -916,7 +997,7 @@ func renderToggleSectionPageWith(lang locale.Lang, settings groupsettings.Settin
 		}
 		rows = append(rows, row)
 		if expandHere {
-			rows = append(rows, lockModeRow(lang, settings, expandedKey))
+			rows = append(rows, lockModeRow(lang, settings, expandedKey, panelLockModePrefix))
 		}
 	}
 	// The lock reference used to hang off every locks page. It is
@@ -950,7 +1031,11 @@ func renderToggleSectionPageWith(lang locale.Lang, settings groupsettings.Settin
 	} else {
 		rows = append(rows, []inlineButton{back})
 	}
-	return fmt.Sprintf("%s\n\n%s", locale.T(lang, headerKey), fmt.Sprintf(locale.T(lang, "cmd.panel_page_label"), page+1, pageCount)), marshalKeyboard(rows)
+	header := locale.T(lang, headerKey)
+	if headerStatus != "" {
+		header = header + "\n" + headerStatus
+	}
+	return fmt.Sprintf("%s\n\n%s", header, fmt.Sprintf(locale.T(lang, "cmd.panel_page_label"), page+1, pageCount)), marshalKeyboard(rows)
 }
 
 // renderHelpHome builds راهنما's own drill-down home page (phase 3J,
@@ -1035,16 +1120,20 @@ func renderHelpTopicDetail(lang locale.Lang, route string) (text, replyMarkup st
 }
 
 // allHelpableLocks is every lock with a help entry — lockToggles plus the
-// text-lock and service-lock categories split out of it on 2026-08-22.
+// text-lock, service-lock, forward-lock, and media-lock categories split
+// out of it (text/service on 2026-08-22, forward/media on 2026-08-29).
 // renderLockHelpIndex/findLockToggle iterate this instead of lockToggles
-// alone (2026-08-25 fix): the help index was never updated when those two
-// categories moved to their own submenus, so their 22 locks — each with a
+// alone (2026-08-25 fix): the help index was never updated when those
+// categories moved to their own submenus, so their locks — each with a
 // real cmd.help_lock_<key> body already written in fa.yaml — were
 // unreachable from راهنما even though the settings pages themselves show
-// them fine.
+// them fine. The forward/media omission was caught by a later structural
+// audit — allHelpableLocks() didn't include those two tables either.
 func allHelpableLocks() []panelToggle {
-	out := make([]panelToggle, 0, len(lockToggles)+len(textLockToggles)+len(serviceLockToggles))
+	out := make([]panelToggle, 0, len(lockToggles)+len(forwardLockToggles)+len(mediaLockToggles)+len(textLockToggles)+len(serviceLockToggles))
 	out = append(out, lockToggles...)
+	out = append(out, forwardLockToggles...)
+	out = append(out, mediaLockToggles...)
 	out = append(out, textLockToggles...)
 	out = append(out, serviceLockToggles...)
 	return out
@@ -1148,8 +1237,8 @@ func (h *Handler) handlePanelCommand(ctx context.Context, event models.CommandEv
 
 	var pendingReview, recommendations int64
 	if h.pg != nil {
-		pendingReview, _ = h.pg.CountPendingReviewQueue(ctx, event.ChatID)
-		recommendations, _ = h.pg.CountRuleRecommendations(ctx, event.ChatID, recommendationMinSamples, recommendationMinDismissalRate)
+		pendingReview, _ = h.countPendingReviewQueueCached(ctx, event.ChatID)
+		recommendations, _ = h.countRuleRecommendationsCached(ctx, event.ChatID, recommendationMinSamples, recommendationMinDismissalRate)
 	}
 	text, markup := renderHome(locale.Lang(snap.Settings.Language), pendingReview, recommendations, h.settingsUIPilotEnabled, h.routeFilter(ctx))
 	send := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text, ReplyMarkup: markup, InteractivePanel: true}
@@ -1230,7 +1319,11 @@ func (h *Handler) handlePanelCallback(ctx context.Context, event models.PanelCal
 	// button press inside the opened panel silently denied them, since this
 	// was the one remaining call site still asking CanManageSettings
 	// directly instead of going through checkCapability.
-	allowed, err := h.checkCapability(ctx, event.ChatID, event.UserID, groupsettings.PermConfig)
+	// PanelCallbackEvent carries no sender_chat/anonymous-admin signal
+	// (Telegram's callback_query payload has no sender_chat field at all),
+	// so this call site always passes false — unaffected by the anonymous-
+	// admin fix in checkCapability (see permissions.go's own doc comment).
+	allowed, err := h.checkCapability(ctx, event.ChatID, event.UserID, groupsettings.PermConfig, false)
 	if err != nil || !allowed {
 		h.answerPanelCallback(ctx, event, locale.TPlain(lang, "cmd.panel_no_permission"))
 		return
@@ -1279,8 +1372,8 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 	case data == panelRouteHome:
 		var pendingReview, recommendations int64
 		if h.pg != nil {
-			pendingReview, _ = h.pg.CountPendingReviewQueue(ctx, targetGroupID)
-			recommendations, _ = h.pg.CountRuleRecommendations(ctx, targetGroupID, recommendationMinSamples, recommendationMinDismissalRate)
+			pendingReview, _ = h.countPendingReviewQueueCached(ctx, targetGroupID)
+			recommendations, _ = h.countRuleRecommendationsCached(ctx, targetGroupID, recommendationMinSamples, recommendationMinDismissalRate)
 		}
 		text, markup = renderHome(lang, pendingReview, recommendations, h.settingsUIPilotEnabled, h.routeFilter(ctx))
 
@@ -1327,15 +1420,27 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 		}
 		switch section {
 		case "locks":
-			text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_locks", h.sectionToggles(ctx, targetGroupID, lockToggles), "locks", page, "")
+			text, markup = h.renderLocksPage(ctx, lang, targetGroupID, settings, page, "")
 		case "advanced":
-			text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_advanced", h.sectionToggles(ctx, targetGroupID, advToggles), "advanced", page, "")
+			// تنظیمات پیشرفته is no longer a paginated toggle list at all
+			// (2026-08-29 redesign: renderAdvancedHome's status header +
+			// spec grid). This route can only arrive from a panel message
+			// posted before that redesign, and rendering the retired flat
+			// list for it would show an admin a screen that no longer
+			// exists anywhere else in the product — so a stale button
+			// lands on the real current section instead.
+			text, markup = h.renderAdvancedHome(ctx, lang, targetGroupID, settings)
+		case "medialocks":
+			text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_media_locks",
+				h.sectionToggles(ctx, targetGroupID, mediaLockToggles), "medialocks", page, "", panelRouteLocks, nil, "")
+		case "fwdlocks":
+			text, markup = h.renderForwardLocksPage(ctx, lang, targetGroupID, settings, "")
 		case "textlocks":
 			text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_text_locks",
-				h.sectionToggles(ctx, targetGroupID, textLockToggles), "textlocks", page, "", panelRouteLocks, nil)
+				h.sectionToggles(ctx, targetGroupID, textLockToggles), "textlocks", page, "", panelRouteLocks, nil, "")
 		case "servicelocks":
 			text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_service_locks",
-				h.sectionToggles(ctx, targetGroupID, serviceLockToggles), "servicelocks", page, "", panelRouteLocks, nil)
+				h.sectionToggles(ctx, targetGroupID, serviceLockToggles), "servicelocks", page, "", panelRouteLocks, nil, "")
 		default:
 			handled = false
 		}
@@ -1345,18 +1450,18 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 
 	case data == panelRouteTextLocks:
 		text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_text_locks",
-			h.sectionToggles(ctx, targetGroupID, textLockToggles), "textlocks", 0, "", panelRouteLocks, nil)
+			h.sectionToggles(ctx, targetGroupID, textLockToggles), "textlocks", 0, "", panelRouteLocks, nil, "")
 
 	case data == panelRouteServiceLocks:
 		text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_service_locks",
-			h.sectionToggles(ctx, targetGroupID, serviceLockToggles), "servicelocks", 0, "", panelRouteLocks, nil)
+			h.sectionToggles(ctx, targetGroupID, serviceLockToggles), "servicelocks", 0, "", panelRouteLocks, nil, "")
 
 	case data == panelRouteForwardLocks:
 		text, markup = h.renderForwardLocksPage(ctx, lang, targetGroupID, settings, "")
 
 	case data == panelRouteMediaLocks:
 		text, markup = renderToggleSectionPageWith(lang, settings, "cmd.panel_title_media_locks",
-			h.sectionToggles(ctx, targetGroupID, mediaLockToggles), "medialocks", 0, "", panelRouteLocks, nil)
+			h.sectionToggles(ctx, targetGroupID, mediaLockToggles), "medialocks", 0, "", panelRouteLocks, nil, "")
 
 	case data == panelRouteLocksPage2:
 		text, markup = h.renderLocksPage(ctx, lang, targetGroupID, settings, 1, "")
@@ -1368,7 +1473,11 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 		text, markup = h.renderLocksPage(ctx, lang, targetGroupID, settings, 3, "")
 
 	case data == panelRouteAdvPage2:
-		text, markup = renderToggleSectionPage(lang, settings, "cmd.panel_title_advanced", h.sectionToggles(ctx, targetGroupID, advToggles), "advanced", 1, "")
+		// Legacy route, same reasoning as the "advanced" case in the
+		// panelPagePrefix switch above: تنظیمات پیشرفته has no page 2
+		// anymore, so a stale button renders the section as it actually is
+		// today rather than the retired flat toggle list.
+		text, markup = h.renderAdvancedHome(ctx, lang, targetGroupID, settings)
 
 	case data == panelRouteHelp:
 		text, markup = renderHelpHome(lang)
@@ -1449,6 +1558,63 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 	case strings.HasPrefix(data, panelAdvNoticePrefix):
 		toast = h.advNoticeToast(lang, strings.TrimPrefix(data, panelAdvNoticePrefix))
 
+	case strings.HasPrefix(data, panelAdvForcedJoinPrefix):
+		return h.handleForcedJoinEditRoute(ctx, lang, targetGroupID, actorID, data)
+
+	case strings.HasPrefix(data, panelAdvWarnPrefix):
+		return h.handleWarnSettingsEditRoute(ctx, lang, targetGroupID, actorID, data)
+
+	case strings.HasPrefix(data, panelAdvNightPrefix):
+		return h.handleNightModeEditRoute(ctx, lang, targetGroupID, actorID, data)
+
+	case strings.HasPrefix(data, panelAdvTextLengthPrefix):
+		return h.handleTextLengthEditRoute(ctx, lang, targetGroupID, actorID, data)
+
+	case strings.HasPrefix(data, panelAdvFloodPrefix):
+		return h.handleFloodEditRoute(ctx, lang, targetGroupID, actorID, data)
+
+	case strings.HasPrefix(data, panelAdvPermissionPrefix):
+		return h.handleGroupPermissionsEditRoute(ctx, lang, targetGroupID, actorID, data)
+
+	case strings.HasPrefix(data, panelAdvReportPrefix):
+		return h.handleReportEditRoute(ctx, lang, targetGroupID, actorID, data)
+
+	case strings.HasPrefix(data, panelAdvCleanupPrefix):
+		return h.handleGroupCleanupEditRoute(ctx, lang, targetGroupID, actorID, data)
+
+	case data == panelRouteStrict:
+		text, markup = h.renderStrictModeSection(ctx, lang, targetGroupID, settings, 0, "")
+
+	case strings.HasPrefix(data, panelStrictPagePrefix):
+		page, err := strconv.Atoi(strings.TrimPrefix(data, panelStrictPagePrefix))
+		if err != nil || page < 0 {
+			handled = false
+			return
+		}
+		text, markup = h.renderStrictModeSection(ctx, lang, targetGroupID, settings, page, "")
+
+	case strings.HasPrefix(data, panelStrictOpenPrefix):
+		key := strings.TrimPrefix(data, panelStrictOpenPrefix)
+		locks := h.strictModeLocks(ctx)
+		found := false
+		for _, t := range locks {
+			if t.Key == key {
+				found = true
+				break
+			}
+		}
+		if !found {
+			handled = false
+			return
+		}
+		text, markup = h.renderStrictModeSection(ctx, lang, targetGroupID, settings, toggleSectionPageOf(locks, key), key)
+
+	case strings.HasPrefix(data, panelStrictModePrefix):
+		return h.handleStrictModeRoute(ctx, lang, targetGroupID, actorID, data)
+
+	case strings.HasPrefix(data, panelStrictDurationPrefix):
+		return h.handleStrictDurationRoute(ctx, lang, targetGroupID, actorID, data)
+
 	case strings.HasPrefix(data, panelLockModePrefix):
 		return h.handleLockModeRoute(ctx, lang, targetGroupID, actorID, data)
 
@@ -1456,6 +1622,18 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 		key := strings.TrimPrefix(data, panelTogglePrefix)
 		toggle, section, headerKey := findToggle(key)
 		if toggle == nil {
+			handled = false
+			return
+		}
+		// findToggle also knows ownerToggles (tabchi/honeypot/share_patterns
+		// — bot-owner/fleet decisions, see that table's own doc comment),
+		// which /panel deliberately never renders a button for. No keyboard
+		// this surface produces can reach them, but "no button renders it"
+		// is not an authorization check: a hand-crafted "pnl:tg:honeypot"
+		// callback from any group admin would otherwise flip a fleet-level
+		// switch through this branch. They are settable only from
+		// /superpanel (superToggles/findSuperToggle), so reject them here.
+		if isOwnerOnlyToggle(key) {
 			handled = false
 			return
 		}
@@ -1487,6 +1665,23 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 		// straight through to the unchanged generic toggle behavior
 		// below — no special case needed at all anymore.
 
+		// h.settings can be nil (a Handler assembled without the store, as
+		// this package's own unit-test harnesses do) — guarded the same way
+		// every other optional-dependency call site in this package is
+		// (e.g. handler.go's commandCleanupSeconds, panellists.go's stats
+		// fan-out): degrade to a clean "not saved" toast instead of the nil
+		// mongo/store dereference this used to panic with (found via
+		// TestForwardLocksAreOrdinaryIndependentToggles).
+		if h.settings == nil {
+			h.log.Error("panel: settings store unavailable, toggle not saved", logger.String("key", toggle.Key), logger.Int64("group_id", targetGroupID))
+			sectionName, backRoute := sectionRouting(headerKey)
+			ordered := h.sectionToggles(ctx, targetGroupID, section)
+			text, markup = h.renderSectionAfterChange(ctx, lang, targetGroupID, settings,
+				headerKey, ordered, sectionName, backRoute, toggleSectionPageOf(ordered, toggle.Key), "")
+			toast = locale.TPlain(lang, "cmd.panel_error")
+			return
+		}
+
 		after, err := h.settings.UpdateSettings(ctx, targetGroupID, func(s *groupsettings.Settings) {
 			toggle.Set(s, newVal)
 		})
@@ -1496,25 +1691,26 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 			return
 		}
 
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-			GroupID:  targetGroupID,
-			ActorID:  actorID,
-			Action:   "settings_change:" + toggle.Key,
-			Reason:   fmt.Sprintf("panel toggle: %s -> %v", toggle.Key, newVal),
-			Metadata: map[string]any{"field": toggle.Key, "value": newVal, "version": after.Version},
-		})
+		if h.pg != nil {
+			_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+				GroupID:  targetGroupID,
+				ActorID:  actorID,
+				Action:   "settings_change:" + toggle.Key,
+				Reason:   fmt.Sprintf("panel toggle: %s -> %v", toggle.Key, newVal),
+				Metadata: map[string]any{"field": toggle.Key, "value": newVal, "version": after.Version},
+			})
+		}
 
 		sectionName, backRoute := sectionRouting(headerKey)
-		// Turning a mode-capable lock ON opens its action row right below
-		// it, in the same list. Turning one OFF collapses the row again,
-		// since there is nothing left to configure.
-		expanded := ""
-		if newVal && lockSupportsMode(toggle.Key) {
-			expanded = toggle.Key
-		}
+		// Turning a lock on/off in its own Locks/Forward/Media/Text page no
+		// longer auto-expands an action row here (2026-09-03 user request:
+		// every mode-capable lock's action picker now lives in one place,
+		// سخت‌گیرانه — see panellockmode.go's renderStrictModeSection). A
+		// plain toggle press just flips the button's color/icon; expandedKey
+		// stays empty unconditionally.
 		ordered := h.sectionToggles(ctx, targetGroupID, section)
 		text, markup = h.renderSectionAfterChange(ctx, lang, targetGroupID, after.Settings,
-			headerKey, ordered, sectionName, backRoute, toggleSectionPageOf(ordered, toggle.Key), expanded)
+			headerKey, ordered, sectionName, backRoute, toggleSectionPageOf(ordered, toggle.Key), "")
 		// Named toast, not a bare "settings saved" — mirrors
 		// cmd.panel_lock_mode_set's "<label>: <state>" shape below so a
 		// plain on/off toggle and a mode change read the same way. An admin

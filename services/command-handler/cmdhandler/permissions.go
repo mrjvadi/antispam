@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,7 +137,7 @@ func (h *Handler) requiredPermission(cmd string) int {
 // reach here as permBit 0 and be treated as "everyone may run this," not
 // hit the switch's default "unknown permission bit" error (which denied
 // it just the same, via a different path, before this fix).
-func (h *Handler) checkCapability(ctx context.Context, groupID, userID int64, permBit int) (bool, error) {
+func (h *Handler) checkCapability(ctx context.Context, groupID, userID int64, permBit int, isAnonymousAdmin bool) (bool, error) {
 	if permBit == 0 {
 		return true, nil
 	}
@@ -161,6 +162,23 @@ func (h *Handler) checkCapability(ctx context.Context, groupID, userID int64, pe
 		return true, nil
 	}
 	if h.isGroupOwner(ctx, groupID, userID) {
+		return true, nil
+	}
+	// Anonymous admin (2026-08-31, "ربات ادمین های anonymous رو نمیشناسه"):
+	// Telegram stamps UserID with its own fixed GroupAnonymousBot pseudo-id
+	// for a message sent "as the group," never the real admin's own id —
+	// group_admins can never contain that pseudo-id, so every permission
+	// bit below would otherwise deny a genuine anonymous admin outright.
+	// Only Telegram itself can grant a member the "remain anonymous" right,
+	// and only alongside real admin rights, so this is the same
+	// "is at least a group admin" tier every named capability bit already
+	// represents — treated exactly like isRootSuperAdmin/isGroupOwner
+	// above, not a new looser tier. This must never be consulted for a
+	// root-only check (isRootSuperAdmin/isSuperAdmin elsewhere in this
+	// package): those compare userID against a fixed root/DB-granted list
+	// directly and are untouched by this flag, so they still correctly
+	// deny the pseudo-id.
+	if isAnonymousAdmin {
 		return true, nil
 	}
 	switch permBit {
@@ -240,6 +258,33 @@ func mapCommandToAction(cmd, args string) (models.ActionType, int) {
 		return models.ActionReopenGroup, 0
 	}
 	return "", 0
+}
+
+// explicitNonPositiveDuration reports whether raw is a plain "0" or a
+// negative integer (Persian digits normalized first) — the two shapes an
+// admin can explicitly type that parseDuration itself cannot distinguish
+// from "no duration given at all" (its own "n > 0" fast path skips both,
+// and its Go-duration fallback treats a bare "0" as a valid zero and a
+// bare negative integer as a parse failure — both land back on 0 either
+// way). Every parseDuration call site in this package that lets 0 mean
+// something drastic when a duration argument is genuinely absent (a
+// permanent mute/ban, a lock's escalation action needing no explicit
+// duration, an indefinite emergency lockdown) must check this FIRST and
+// reject outright — found live 2026-09-06 via "سکوت 0"/"سکوت -5" silently
+// becoming a permanent mute; shared/commandengine/executor's own
+// explicitNonPositiveDuration is the identical check for the commands
+// that already migrated off this package's parseDuration entirely (ban,
+// mute) — this is the same fix for every call site still on the old path.
+// A call site where 0 already means something harmless when explicit too
+// (an invite link's expiry, say) is free to skip this and keep its
+// existing "d > 0" convention; it isn't wrong there, just lower stakes.
+func explicitNonPositiveDuration(raw string) bool {
+	raw = strings.TrimSpace(commands.NormalizeDecimalDigits(raw))
+	if raw == "" {
+		return false
+	}
+	n, err := strconv.Atoi(raw)
+	return err == nil && n <= 0
 }
 
 func parseDuration(s string) int {
@@ -456,7 +501,7 @@ func SplitTopicQualifier(args string) (remainder string, topicScoped bool) {
 
 // SplitLockMode is the exported test/external-use wrapper around
 // splitLockMode (lockmode.go) — same shape as SplitTopicQualifier above.
-func SplitLockMode(args string) (remainder, mode string) {
+func SplitLockMode(args string) (remainder, mode string, durationSeconds int) {
 	return splitLockMode(args)
 }
 

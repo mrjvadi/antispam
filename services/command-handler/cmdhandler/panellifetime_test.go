@@ -62,7 +62,10 @@ func TestRenderLifetimeSection_HasEveryPresetAndBackRoute(t *testing.T) {
 		}
 	}
 
-	want := map[string]bool{panelRouteHome: true}
+	// Back goes to تنظیمات پیشرفته (panelRouteAdv), رسانه موقت's real
+	// immediate parent — not panelRouteHome (bug found by a structural
+	// audit: this used to hardcode panelRouteHome).
+	want := map[string]bool{panelRouteAdv: true}
 	for _, p := range lifetimePresets {
 		want[panelLifetimeSetPrefix+p.Key] = true
 	}
@@ -71,6 +74,9 @@ func TestRenderLifetimeSection_HasEveryPresetAndBackRoute(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("lifetime section is missing routes: %v", want)
+	}
+	if strings.Contains(markup, panelRouteHome) {
+		t.Errorf("lifetime section's back button should no longer route straight to panelRouteHome: %q", markup)
 	}
 }
 

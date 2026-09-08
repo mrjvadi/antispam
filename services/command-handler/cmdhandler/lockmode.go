@@ -164,16 +164,35 @@ var lockModeAction = map[string]models.PolicyAction{
 // splitTopicQualifier's shape — both peel an optional trailing qualifier
 // off the same argument, and both must run before the lock name itself is
 // resolved.
-func splitLockMode(args string) (remainder, mode string) {
+//
+// durationSeconds (plan 090, Strict Mode's own "timed mute" — the real
+// DigiAnti spec's own example is "silence 30" = 30 minutes) is only ever
+// non-zero for the mute mode: "قفل لینک سکوت 30" is checked BEFORE the
+// plain "last field is the mode word" case immediately below, because
+// otherwise the trailing "30" (never a valid lock_mode word) would make
+// that check fail outright and the whole command would be misread as
+// "لینک سکوت 30" being one long, unrecognized lock name — exactly the
+// class of bug already found and fixed once in this codebase for
+// «تنظیم اخطار ۵ سکوت ۲ ساعت» (see warnsettings.go's own doc comment on
+// parseWarnSettingsArgs). "قفل لینک سکوت" with no trailing number still
+// falls through to the plain case unchanged.
+func splitLockMode(args string) (remainder, mode string, durationSeconds int) {
 	fields := strings.Fields(args)
 	if len(fields) < 2 {
-		return args, ""
+		return args, "", 0
+	}
+	if len(fields) >= 3 {
+		if value, ok := enumwords.Resolve("lock_mode", fields[len(fields)-2]); ok && value == "mute" {
+			if secs := parseDuration(fields[len(fields)-1]); secs > 0 {
+				return strings.Join(fields[:len(fields)-2], " "), value, secs
+			}
+		}
 	}
 	value, ok := enumwords.Resolve("lock_mode", fields[len(fields)-1])
 	if !ok {
-		return args, ""
+		return args, "", 0
 	}
-	return strings.Join(fields[:len(fields)-1], " "), value
+	return strings.Join(fields[:len(fields)-1], " "), value, 0
 }
 
 // handleLockModeCommand applies a mode to one lock: turns the lock on and
@@ -183,7 +202,16 @@ func splitLockMode(args string) (remainder, mode string) {
 // would be a warn/mute trigger rather than a lock, which is not what the
 // grammar says and not what an admin typing "قفل لینک اخطار" is asking
 // for.
-func (h *Handler) handleLockModeCommand(ctx context.Context, event models.CommandEvent, toggle *panelToggle, mode string) {
+//
+// durationSeconds (plan 090) overrides the mute mode's duration when
+// positive — "قفل لینک سکوت 30" (see splitLockMode's own doc comment for
+// how it's parsed) — validated here (not by the caller) so an
+// out-of-Telegram's-range value falls back to the existing default instead
+// of ever reaching Settings.Policies. Zero (no duration given, or the mode
+// isn't mute) preserves the pre-existing behavior exactly: keep whatever
+// duration this policy already had, or defaultLockModeMuteSeconds for a
+// lock being put into mute mode for the first time.
+func (h *Handler) handleLockModeCommand(ctx context.Context, event models.CommandEvent, toggle *panelToggle, mode string, durationSeconds int) {
 	policyKey, ok := toggleKeyToPolicyKey[toggle.Key]
 	if !ok {
 		// This lock has no policy-driven enforcement path, so a mode is
@@ -198,6 +226,13 @@ func (h *Handler) handleLockModeCommand(ctx context.Context, event models.Comman
 		h.handleLockNameCommand(ctx, event, toggle, true)
 		return
 	}
+	if durationSeconds > 0 {
+		if err := models.ValidateDuration(durationSeconds); err != nil {
+			h.log.Warn("lock-mode: invalid custom duration — using default instead",
+				logger.Error(err), logger.Int64("group_id", event.ChatID), logger.String("key", toggle.Key))
+			durationSeconds = 0
+		}
+	}
 
 	after, err := h.settings.UpdateSettings(ctx, event.ChatID, func(s *groupsettings.Settings) {
 		toggle.Set(s, true)
@@ -208,8 +243,13 @@ func (h *Handler) handleLockModeCommand(ctx context.Context, event models.Comman
 		spec.Enabled = true
 		spec.Delete = true
 		spec.Action = action
-		if action == models.PolicyActionMute && spec.Duration == 0 {
-			spec.Duration = defaultLockModeMuteSeconds
+		if action == models.PolicyActionMute {
+			switch {
+			case durationSeconds > 0:
+				spec.Duration = int64(durationSeconds)
+			case spec.Duration == 0:
+				spec.Duration = defaultLockModeMuteSeconds
+			}
 		}
 		s.Policies[policyKey] = spec
 	})
@@ -230,7 +270,7 @@ func (h *Handler) handleLockModeCommand(ctx context.Context, event models.Comman
 	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "lock_mode",
 		Reason:   fmt.Sprintf("%s -> %s", toggle.Key, mode),
-		Metadata: map[string]any{"lock": toggle.Key, "policy_key": string(policyKey), "mode": mode, "version": after.Version},
+		Metadata: map[string]any{"lock": toggle.Key, "policy_key": string(policyKey), "mode": mode, "duration_seconds": durationSeconds, "version": after.Version},
 	})
 }
 

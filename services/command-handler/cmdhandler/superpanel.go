@@ -50,7 +50,7 @@ const superPanelCallbackPrefix = "sap:"
 // group id — unlike the per-group toggle screen, there's nothing
 // group-specific about any of them.
 const (
-	superPanelPickRoute   = "sap:pick"
+	superPanelPickRoute = "sap:pick"
 	// superPanelGroupsRoute is the group-list sub-page split out of the
 	// old flat home screen (see renderSuperAdminPicker's doc comment).
 	superPanelGroupsRoute = "sap:groups"
@@ -127,6 +127,28 @@ func (h *Handler) isRootSuperAdmin(userID int64) bool {
 
 // isSuperAdmin is the full authorization check for /superpanel itself:
 // root tier (fast, no DB) or a DB-granted admin (mongo.IsSuperAdmin).
+//
+// Investigated 2026-09-08 for a Redis cache-aside layer (Bucket A audit
+// follow-up) and deliberately left uncached. Every call site was read in
+// full: globalCommandPreamble (globaladmin.go, gates every /global*
+// command), superpanel.go's own callback routes (sap:admins list/remove),
+// panelpv.go's viewerIsSuperAdmin check (one per PV panel button press),
+// settingscommand.go's /setup admin-mismatch fallback (only reached when a
+// live-Telegram admin resync already failed), handleUserbotloginCommand
+// (userbotlogin.go), and mayTitleTarget's /settitle guard (titles.go).
+// Every single one of them fires once per human-initiated command
+// invocation or button press by a bot-owner-tier operator — there is no
+// per-message or per-join path here at all, unlike IsVerified/GetGlobalTitle
+// above. The whole fleet's combined call volume across all seven sites is
+// bounded by how fast a handful of privileged humans can type commands or
+// tap buttons, not by ordinary group traffic — nowhere near hot enough to
+// justify a cache. mongo.IsSuperAdmin is also the authorization gate
+// itself (unlike GetGlobalTitle's cosmetic display value), so caching it
+// would add a second place (invalidation on AddSuperAdmin/RemoveSuperAdmin)
+// that must never drift, for a call site that costs essentially nothing to
+// leave direct. Conclusion: real complexity for negligible benefit — left
+// as a direct mongo.IsSuperAdmin call, matching this task's Bucket B
+// reasoning.
 func (h *Handler) isSuperAdmin(ctx context.Context, userID int64) (bool, error) {
 	if h.isRootSuperAdmin(userID) {
 		return true, nil
@@ -209,6 +231,29 @@ func (h *Handler) superAdminGroupRow(ctx context.Context, lang locale.Lang, grou
 	return []inlineButton{
 		{Text: h.resolveGroupLabel(ctx, lang, groupID), CallbackData: fmt.Sprintf("%s%d:home", panelCallbackPrefixPV, groupID)},
 	}
+}
+
+// superAdminGroupRows is superAdminGroupRow for a whole page of groups at
+// once, and is what every picker in this package should call: it resolves
+// all the labels concurrently (groupLabels, parallel.go) instead of paying
+// one live, uncached getChat round trip per row in sequence.
+//
+// resolveGroupLabel's getChatTitle has no cache of its own (unlike
+// getChatMemberInfo, which is Redis-backed), so the old row-by-row loop
+// cost a full Bot API call per group on EVERY render — at the 10s
+// http.Client timeout in handler.go that is up to 120s for one
+// twelve-row page, four times CMD_ACK_WAIT, on a single JetStream
+// processing slot. Row order is unchanged: labels come back indexed by
+// their input position, so this renders exactly what the loop did.
+func (h *Handler) superAdminGroupRows(ctx context.Context, lang locale.Lang, groupIDs []int64) [][]inlineButton {
+	labels := h.groupLabels(ctx, lang, groupIDs)
+	rows := make([][]inlineButton, 0, len(groupIDs))
+	for i, id := range groupIDs {
+		rows = append(rows, []inlineButton{
+			{Text: labels[i], CallbackData: fmt.Sprintf("%s%d:home", panelCallbackPrefixPV, id)},
+		})
+	}
+	return rows
 }
 
 // renderSuperAdminPicker is /superpanel's real home screen: a small fixed
@@ -321,9 +366,7 @@ func (h *Handler) renderSuperAdminGroupPicker(ctx context.Context, lang locale.L
 	}
 
 	rows := make([][]inlineButton, 0, end-start+2)
-	for _, id := range groupIDs[start:end] {
-		rows = append(rows, h.superAdminGroupRow(ctx, lang, id))
-	}
+	rows = append(rows, h.superAdminGroupRows(ctx, lang, groupIDs[start:end])...)
 
 	nav := make([]inlineButton, 0, 2)
 	if page > 0 {

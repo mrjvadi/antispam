@@ -120,7 +120,7 @@ func TestLoadSetupProfiles_TwoDefaultsIsRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		"chat.yaml": "id: chat\ndefault: true\nlabel_key: cmd.setup_preset_chat\nlocks_block_key: cmd.setup_locks_block\nsettings:\n  block_forwarded: true\n",
+		"chat.yaml":   "id: chat\ndefault: true\nlabel_key: cmd.setup_preset_chat\nlocks_block_key: cmd.setup_locks_block\nsettings:\n  block_forwarded: true\n",
 		"gaming.yaml": "id: gaming\ndefault: true\nlabel_key: cmd.setup_preset_gaming\nlocks_block_key: cmd.setup_locks_block_gaming\nsettings:\n  block_forwarded: true\n",
 	}
 	for name, content := range files {

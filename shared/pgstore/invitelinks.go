@@ -90,6 +90,27 @@ func (s *Store) GetInviteLinkByID(ctx context.Context, groupID, id int64) (Invit
 	return e, err == nil, err
 }
 
+// GetInviteLinkByLink looks up a link by its raw URL alone, with no group_id
+// filter — unlike GetInviteLinkByID, the caller doesn't know the group yet;
+// resolving which group a pasted link belongs to is the whole point (2026-
+// 09-01, /jointolink self-healing: knowing the target group_id lets it check
+// whether the userbot attempting to join is banned there and unban it,
+// rather than only ever guessing at why a join failed). found=false for any
+// link we never created/observed ourselves (e.g. a link belonging to a
+// group we don't manage) — that's an expected, not exceptional, case.
+func (s *Store) GetInviteLinkByLink(ctx context.Context, link string) (InviteLinkEntry, bool, error) {
+	var e InviteLinkEntry
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, link, group_id, creator_id, join_count, flagged, COALESCE(name, ''), expires_at, member_limit, creates_join_request, revoked, created_at
+		FROM invite_links
+		WHERE link = $1
+	`, link).Scan(&e.ID, &e.Link, &e.GroupID, &e.CreatorID, &e.JoinCount, &e.Flagged, &e.Name, &e.ExpiresAt, &e.MemberLimit, &e.JoinRequest, &e.Revoked, &e.CreatedAt)
+	if err == sql.ErrNoRows {
+		return InviteLinkEntry{}, false, nil
+	}
+	return e, err == nil, err
+}
+
 // MarkInviteLinkRevoked records that a link was revoked (the Telegram-side
 // revokeChatInviteLink call is the caller's responsibility — this only
 // updates our own bookkeeping so /invitelinks and /linkstats reflect it).

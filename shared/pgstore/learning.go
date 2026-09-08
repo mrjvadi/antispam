@@ -234,6 +234,23 @@ func (s *Store) UpsertLearningRecommendation(ctx context.Context, r LearningReco
 	return err
 }
 
+// CountPendingLearningRecommendations counts exactly what
+// ListLearningRecommendations would return (minus its display limit) —
+// added 2026-09-03 after a live panel walkthrough found the AI screen's
+// «پیشنهادهای هوشمند» badge reading "(0)" while the screen behind it
+// listed three real, actionable proposals. The badge only counted
+// CountRuleRecommendations (rule false-positive stats); learning-worker's
+// own findings, the other half of what that screen renders, were never
+// counted at all. Callers must add both.
+func (s *Store) CountPendingLearningRecommendations(ctx context.Context, groupID int64) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT count(*) FROM learning_recommendations
+		WHERE group_id = $1 AND status = 'pending'
+	`, groupID).Scan(&n)
+	return n, err
+}
+
 // ListLearningRecommendations returns a group's pending proposals,
 // strongest first.
 func (s *Store) ListLearningRecommendations(ctx context.Context, groupID int64, limit int) ([]LearningRecommendation, error) {

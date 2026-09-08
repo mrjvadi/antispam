@@ -48,6 +48,14 @@ func (h *Handler) publicCommandAllowed(ctx context.Context, event models.Command
 		return true
 	}
 	// The lock is on: admins keep the commands, everyone else loses them.
+	// An anonymous admin (event.IsAnonymousAdmin) is a group admin whose
+	// real user id Telegram never reveals here — see checkCapability's own
+	// doc comment (permissions.go) for the full rationale; same "must be a
+	// group admin" tier, so it must not fall through to the IsAdmin lookup
+	// below, which can only ever match a real member id.
+	if event.IsAnonymousAdmin {
+		return true
+	}
 	isAdmin, err := h.settings.IsAdmin(ctx, event.ChatID, event.UserID)
 	if err != nil {
 		h.log.Warn("public command: admin check failed — denying",

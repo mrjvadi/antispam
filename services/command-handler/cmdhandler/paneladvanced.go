@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mrjvadi/antispamV2/shared/enumwords"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 )
@@ -25,18 +24,23 @@ import (
 // permissions) — see each render*Info function's own doc comment for the
 // real command/field it reads.
 //
-// Four of the spec's eighteen labels have no real backing capability
+// Two of the spec's eighteen labels have no real backing capability
 // anywhere in this codebase (grepped hard, see each comment below) and are
 // deliberately left out of the grid rather than wired to a button that
 // would do nothing: «ضد خیانت» (anti-betrayal/traitor-tracking — no such
 // feature exists; the closest real thing, sybil-detection's raid lockdown,
 // is a fleet-wide join-flood defense with no per-user "betrayal" concept),
-// «سختگیرانه» (strict mode — no Settings field or enforcement path names
-// this; DryRunEnabled is the closest "leniency" knob that exists, and it
-// is deliberately owner-only per its own doc comment, not exposable here),
 // and «قفل لیمیت» (lock limit — no rate-limit-style Settings field beyond
 // the per-content thresholds already exposed as their own locks/buttons
 // elsewhere).
+//
+// «سختگیرانه» (strict mode) WAS on that omitted list until 2026-09-03: the
+// user's own follow-up asked for exactly DigiAnti's shape — every
+// mode-capable lock's action picker (پاک کردن/اخطار/سکوت/مسدود) moved into
+// one combined screen instead of auto-expanding under each lock's own
+// toggle. That backing now exists (panellockmode.go's renderStrictModeSection,
+// reusing the same applyLockMode/PolicySpec write every lock already had),
+// so this grid gets a real route cell for it.
 
 const (
 	// panelAdvInfoPrefix + a key opens one read-only advanced-settings
@@ -46,6 +50,28 @@ const (
 	// renders nothing — for a real capability that exists but is
 	// deliberately not this tier's to change (see advNoticeToast).
 	panelAdvNoticePrefix = "pnl:adv:notice:"
+
+	// The prefixes below (2026-09-03) each open one *editable* advanced-
+	// settings screen — the user's own complaint that most of
+	// panelAdvInfoPrefix's screens were "cosmetic/display-only." Each is
+	// implemented in its own file (paneladvforcedjoin.go/paneladvwarn.go/
+	// paneladvnightmode.go/paneladvtextlength.go/paneladvflood.go/
+	// paneladvpermissions.go) alongside the render function that owns it.
+	panelAdvForcedJoinPrefix = "pnl:adv:fj:"
+	panelAdvWarnPrefix       = "pnl:adv:warn:"
+	panelAdvNightPrefix      = "pnl:adv:night:"
+	panelAdvTextLengthPrefix = "pnl:adv:tl:"
+	panelAdvFloodPrefix      = "pnl:adv:flood:"
+	panelAdvPermissionPrefix = "pnl:adv:perm:"
+	// panelAdvReportPrefix (2026-09-03) opens «گزارش تخلف»'s own editable
+	// screen — see paneladvreport.go. Unlike the six above it does not wrap
+	// an existing typed settings command: the three fields behind it are new
+	// and panel-only, so the write goes straight through UpdateSettings.
+	panelAdvReportPrefix = "pnl:adv:report:"
+	// panelAdvCleanupPrefix (2026-09-03) opens «پاکسازی گروه»'s own
+	// editable screen — see paneladvgroupcleanup.go. Also panel-only, no
+	// pre-existing typed command grammar behind it.
+	panelAdvCleanupPrefix = "pnl:adv:cleanup:"
 )
 
 // advGridKind distinguishes what a grid cell's button actually does.
@@ -110,6 +136,7 @@ func advNoticeCell(labelKey, key string) advGridCell {
 // review surface and belongs alongside it, not here.
 var advGridRows = [][]advGridCell{
 	{advRouteCell("cmd.panel_adv_temp_media", panelRouteLifetime)},
+	{advRouteCell("cmd.panel_adv_strict_mode", panelRouteStrict)},
 	{advToggleCell("captcha")},
 	{advInfoCell("cmd.panel_adv_forced_join", "forced_join"), advToggleCell("forced_add")},
 	{advToggleCell("welcome"), advInfoCell("cmd.panel_adv_warn_settings", "warn_settings")},
@@ -143,14 +170,17 @@ func advStatusLine(lang locale.Lang, labelKey, value string) string {
 }
 
 // activeLockNames lists every currently-enabled lock's display label,
-// across all three lock tables, honoring the same feature-kill-switch
-// visibility every toggle page already respects — the 2026-08-29 "show
-// only the locks that are actually on" requirement, extended past the
-// spec's own three-line example to the group's REAL, complete
-// configuration.
+// across all five lock tables — lockToggles, forwardLockToggles,
+// mediaLockToggles, textLockToggles, serviceLockToggles (the forward/media
+// tables were missing here until a structural-audit fix; see
+// TestAdvancedStatusHeaderReflectsRealSettings) — honoring the same
+// feature-kill-switch visibility every toggle page already respects — the
+// 2026-08-29 "show only the locks that are actually on" requirement,
+// extended past the spec's own three-line example to the group's REAL,
+// complete configuration.
 func (h *Handler) activeLockNames(ctx context.Context, lang locale.Lang, groupID int64, settings groupsettings.Settings) []string {
 	var names []string
-	for _, table := range [][]panelToggle{lockToggles, textLockToggles, serviceLockToggles} {
+	for _, table := range [][]panelToggle{lockToggles, forwardLockToggles, mediaLockToggles, textLockToggles, serviceLockToggles} {
 		for _, t := range h.visibleToggles(ctx, table) {
 			if t.Get(settings) {
 				names = append(names, t.Label(lang))
@@ -158,6 +188,19 @@ func (h *Handler) activeLockNames(ctx context.Context, lang locale.Lang, groupID
 		}
 	}
 	return names
+}
+
+// activeLocksSummary formats activeLockNames() as the one string both
+// تنظیمات پیشرفته's status header and قفل‌ها home's own status line show —
+// the joined display names, or the shared "none" wording when nothing is
+// on. Extracted 2026-09-03 so the two headers can never quietly drift apart
+// on what "active" means.
+func (h *Handler) activeLocksSummary(ctx context.Context, lang locale.Lang, groupID int64, settings groupsettings.Settings) string {
+	locks := h.activeLockNames(ctx, lang, groupID, settings)
+	if len(locks) == 0 {
+		return locale.TPlain(lang, "cmd.panel_adv_status_active_locks_empty")
+	}
+	return strings.Join(locks, "، ")
 }
 
 // renderAdvancedStatusHeader builds the live summary — 2026-08-29's fold-in
@@ -172,11 +215,7 @@ func (h *Handler) renderAdvancedStatusHeader(ctx context.Context, lang locale.La
 		}
 	}
 
-	locks := h.activeLockNames(ctx, lang, groupID, settings)
-	locksText := locale.TPlain(lang, "cmd.panel_adv_status_active_locks_empty")
-	if len(locks) > 0 {
-		locksText = strings.Join(locks, "، ")
-	}
+	locksText := h.activeLocksSummary(ctx, lang, groupID, settings)
 
 	lines := []string{
 		locale.T(lang, "cmd.panel_title_advanced"),
@@ -307,26 +346,11 @@ func permFlagLines(lang locale.Lang, snap *groupsettings.ChatPermissionsSnapshot
 func (h *Handler) renderAdvInfoRoute(ctx context.Context, lang locale.Lang, groupID int64, key string, settings groupsettings.Settings) (text, markup string, ok bool) {
 	switch key {
 	case "forced_join":
-		// Real field, real setter — «عضویت اجباری <کانال>»/«عضویت اجباری
-		// خاموش» (commands.SetForcedJoin, settingscommand.go). No boolean
-		// panelToggle represents a channel string, so this stays a
-		// read-only status + guidance screen, same precedent as every
-		// other value-setting panel.go's own doc comments already note
-		// (MaxLinksAllowed/MaxTextLength/ForcedJoinChannel).
-		if settings.ForcedJoinChannel == "" {
-			body := locale.T(lang, "cmd.panel_adv_info_forced_join_unset")
-			t, m := advInfoPage(lang, body)
-			return t, m, true
-		}
-		body := locale.T(lang, "cmd.panel_adv_info_forced_join_set", settings.ForcedJoinChannel)
-		t, m := advInfoPage(lang, body)
+		t, m := h.renderForcedJoinEditScreen(lang, settings)
 		return t, m, true
 
 	case "warn_settings":
-		action, secs := settings.EffectiveWarnLimitAction()
-		actionLabel, _ := enumwords.DisplayWord("lock_mode", string(lang), string(action))
-		body := locale.T(lang, "cmd.panel_adv_info_warn_settings", settings.WarnLimit, actionLabel, humanDuration(lang, secs))
-		t, m := advInfoPage(lang, body)
+		t, m := h.renderWarnSettingsEditScreen(lang, settings)
 		return t, m, true
 
 	case "tabchi":
@@ -339,63 +363,41 @@ func (h *Handler) renderAdvInfoRoute(ctx context.Context, lang locale.Lang, grou
 		return t, m, true
 
 	case "night_mode":
-		var body string
-		if settings.NightModeEnabled {
-			body = locale.T(lang, "cmd.panel_adv_info_night_mode_on", settings.NightModeStartHour, settings.NightModeEndHour)
-		} else {
-			body = locale.T(lang, "cmd.panel_adv_info_night_mode_off")
-		}
-		t, m := advInfoPage(lang, body)
+		t, m := h.renderNightModeEditScreen(lang, settings)
 		return t, m, true
 
 	case "flood":
-		maxMsgs := locale.TPlain(lang, "cmd.panel_adv_system_default")
-		if settings.FloodMaxMsgs != nil {
-			maxMsgs = fmt.Sprintf("%d", *settings.FloodMaxMsgs)
-		}
-		window := locale.TPlain(lang, "cmd.panel_adv_system_default")
-		if settings.FloodWindowSecs != nil {
-			window = fmt.Sprintf("%d", *settings.FloodWindowSecs)
-		}
-		body := locale.T(lang, "cmd.panel_adv_info_flood", maxMsgs, window)
-		t, m := advInfoPage(lang, body)
+		t, m := h.renderFloodEditScreen(ctx, lang, groupID, settings)
 		return t, m, true
 
 	case "text_length":
-		limit := locale.TPlain(lang, "cmd.panel_adv_system_default")
-		if settings.MaxTextLength != nil {
-			limit = fmt.Sprintf("%d", *settings.MaxTextLength)
-		}
-		body := locale.T(lang, "cmd.panel_adv_info_text_length", limit)
-		t, m := advInfoPage(lang, body)
+		t, m := h.renderTextLengthEditScreen(lang, settings)
 		return t, m, true
 
 	case "group_permissions":
-		var snap *groupsettings.ChatPermissionsSnapshot
-		if settings.ChatStatus != nil {
-			snap = settings.ChatStatus.Permissions
-		}
-		body := locale.T(lang, "cmd.panel_adv_info_group_permissions", permFlagLines(lang, snap))
-		t, m := advInfoPage(lang, body)
+		// Populates itself on demand (live getChat, Redis-cached) rather
+		// than depending on action-worker's chat_status_sweep — see
+		// refreshGroupPermissionsSnapshot's own doc comment.
+		t, m := h.renderGroupPermissionsEditScreen(lang, h.refreshGroupPermissionsSnapshot(ctx, groupID, settings))
 		return t, m, true
 
 	case "group_cleanup":
-		// «پاکسازی» (config/locale/commands.yaml's purge trigger, moderation_
-		// extra.go) is real and working — a reply-scoped bulk delete —
-		// but has no group-wide schedule/setting of its own, so this stays
-		// guidance rather than a fabricated toggle.
-		body := locale.T(lang, "cmd.panel_adv_info_group_cleanup")
-		t, m := advInfoPage(lang, body)
+		// Editable since 2026-09-03 (paneladvgroupcleanup.go): up to
+		// maxGroupCleanupSlots daily times, each deleting every message
+		// sent since the previous cleanup run. «پاکسازی» (config/locale/
+		// commands.yaml's purge trigger, moderation_extra.go) is unrelated
+		// and unchanged — a live, reply-scoped bulk delete, not a schedule.
+		t, m := h.renderGroupCleanupEditScreen(lang, settings)
 		return t, m, true
 
 	case "report_violation":
-		// «گزارش» (config/locale/commands.yaml's report trigger, report.go) is
-		// real and working — it relays a reply to every admin — but keeps
-		// no record of its own for a panel to count, so this is guidance
-		// rather than a live figure. «گزارشات» (this grid's OTHER report
-		// button) is the real live figure: صف بازبینی's pending count.
-		body := locale.T(lang, "cmd.panel_adv_info_report_violation")
-		t, m := advInfoPage(lang, body)
+		// Editable since 2026-09-03 (paneladvreport.go): «گزارش» (config/
+		// locale/commands.yaml's report trigger, report.go) was always real
+		// and working, but had no settings of any kind — it always ran and
+		// always tagged every admin. It now has a master switch and the two
+		// notification modes DigiAnti's own screen offers. «گزارشات» (this
+		// grid's OTHER report button) is unrelated: صف بازبینی's pending count.
+		t, m := h.renderReportViolationEditScreen(lang, settings)
 		return t, m, true
 
 	default:

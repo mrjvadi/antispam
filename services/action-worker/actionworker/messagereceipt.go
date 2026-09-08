@@ -7,7 +7,6 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
-	"github.com/mrjvadi/antispamV2/shared/pgstore"
 )
 
 // messagereceipt.go is plan 015 Phase D's first live-wiring step (items
@@ -33,9 +32,9 @@ import (
 // MESSAGE_LIFECYCLE_RECEIPTS_ENABLED only makes new receipt/job ROWS
 // start existing; nothing consumes them yet.
 
-// recordMessageReceipt persists a durable receipt (and, when the resolved
-// policy calls for eventual deletion, a paired cleanup job) for one
-// successful send. Called from finish() only when
+// recordMessageReceipt publishes a durable-receipt event (and, when the
+// resolved policy calls for eventual deletion, a paired cleanup job's worth
+// of information) for one successful send. Called from finish() only when
 // messageLifecycleReceiptsEnabled is true and sentRef.MessageID != 0 (a
 // real ActionSendMessage/ActionSendPhoto send — see execute()'s own
 // sentRef out-parameter, plan 062). Best-effort and fully non-critical,
@@ -43,8 +42,38 @@ import (
 // posture applied here to the same principle: a lost receipt degrades
 // this future feature's own bookkeeping, never the actual moderation/send
 // path that already succeeded before this function was ever called.
+//
+// Lever 2 batching (Bucket C item 3, this task): this used to call
+// w.pg.CreateMessageReceipt synchronously, inline, right here — one
+// Postgres transaction per successful send. It now publishes a
+// models.MessageReceiptRecordedEvent and returns; a dedicated NATS pull
+// consumer (services/action-worker/actionworker/messagereceiptbatch.go)
+// accumulates many of these across possibly many sends and writes them as
+// one Postgres transaction via pgstore.CreateMessageReceiptBatch.
+//
+// Staleness/functional-gap check (this task's own explicit requirement,
+// since this one is NOT purely a timing curiosity like the other two):
+// message_cleanup_jobs has NO real consumer anywhere in this repo today —
+// grepped fleet-wide, only messagecleanupmetrics.go's read-only shadow
+// sweep (Planned/Due/Overdue gauges) ever queries it; ClaimMessageCleanupJob/
+// ListDueMessageCleanupJobs/ListExpiredLeasedMessageCleanupJobs have zero
+// callers. Phase F (the real spare-capacity-gated deleter) was explicitly
+// sequenced for later and was never built — see this file's own top-of-file
+// doc comment ("item 5 ... explicitly NOT done here ... nothing yet reads
+// message_cleanup_jobs to actually delete a message"). So today, delaying a
+// receipt/job's arrival by up to the batch consumer's own max-wait changes
+// nothing observable: no scheduler is racing the job's own due_at, because
+// no scheduler reads this table for real deletion at all yet. The
+// pre-existing scheduler-task/in-process-timer path in worker.go's
+// sendWarnMessage remains the ONLY thing that actually auto-deletes a
+// message today, and it is completely independent of this table. This
+// WOULD become a real (if minor) functional consideration once Phase F
+// ships a real claim/execute consumer — a message whose due_at has already
+// passed by the time its receipt/job finally lands would need that
+// consumer to treat "overdue at creation" as "run now", not "skip" — flagged
+// here for whoever builds Phase F, not a gap this task introduces.
 func (w *Worker) recordMessageReceipt(ctx context.Context, req models.ActionRequest, sentRef TelegramMessageRef) {
-	if w.pg == nil || sentRef.MessageID == 0 {
+	if w.pub == nil || sentRef.MessageID == 0 {
 		return
 	}
 
@@ -63,20 +92,24 @@ func (w *Worker) recordMessageReceipt(ctx context.Context, req models.ActionRequ
 	// consumer of that event, out of scope for this pass same as item 5
 	// above.
 
-	receipt := pgstore.TelegramMessageReceipt{
-		ActionID:     idempotencyKeyFor(req),
-		ChatID:       sentRef.ChatID,
-		MessageID:    sentRef.MessageID,
-		SenderBotID:  sentRef.SenderBotID,
-		Surface:      surfaceForAction(req.Action),
-		SentAt:       sentRef.SentAt,
-		LifetimeMode: lifetimeMode,
-		DeleteDueAt:  deleteDueAt,
-		ThreadID:     sentRef.ThreadID,
+	evt := models.MessageReceiptRecordedEvent{
+		Envelope:          models.NewEventEnvelope("action-worker", 0, sentRef.SenderBotID),
+		ActionID:          idempotencyKeyFor(req),
+		ChatID:            sentRef.ChatID,
+		MessageID:         sentRef.MessageID,
+		SenderBotID:       sentRef.SenderBotID,
+		Surface:           surfaceForAction(req.Action),
+		SentAtUnix:        sentRef.SentAt.Unix(),
+		LifetimeMode:      lifetimeMode,
+		ThreadID:          sentRef.ThreadID,
+		DeadlineAfterSecs: int64(w.messageCleanupDeadlineAfter.Seconds()),
+	}
+	if deleteDueAt != nil {
+		evt.DeleteDueAtUnix = deleteDueAt.Unix()
 	}
 
-	if _, _, err := w.pg.CreateMessageReceipt(ctx, receipt, w.messageCleanupDeadlineAfter); err != nil {
-		w.log.Warn("message lifecycle: create receipt failed — non-critical",
+	if err := w.pub.Publish(ctx, models.SubjectMessageReceiptRecorded, evt); err != nil {
+		w.log.Warn("message lifecycle: receipt publish failed — non-critical",
 			logger.Error(err), logger.Int64("group_id", req.GroupID), logger.Int64("message_id", sentRef.MessageID))
 	}
 }

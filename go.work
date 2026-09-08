@@ -14,9 +14,12 @@ use (
 	./services/learning-worker
 	./services/locale-service
 	./services/message-analyzer
+	./services/orchestrator
 	./services/nsfw-model
 	./services/nsfw-scanner
 	./services/sybil-detection
+	./services/userbot-pool
+	./services/userbot-login
 	./services/utility-market
 	./shared
 	./tests

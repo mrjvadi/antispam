@@ -39,6 +39,19 @@ var privateAdminCommands = map[commands.ID]bool{
 	commands.Ping:             true,
 	commands.Bot:              true,
 	commands.BotStatus:        true,
+	// Userbotlogin (Plan 090, 2026-08-30): relays a super admin's answer
+	// during a services/userbot-pool account's interactive MTProto login
+	// — DM-only by nature (no group context at all), so it belongs here
+	// exactly like /global* above. Found live on the first real login
+	// attempt: without this entry, routePrivateAdminCommand silently
+	// dropped the message before it ever became a CommandEvent — no
+	// error anywhere in the pipeline, just nothing happening.
+	commands.Userbotlogin: true,
+	// JoinToLink (2026-08-31, root-admin-only, "works anywhere" — see
+	// commands.JoinToLink's own doc comment) is typed at the bot directly
+	// with no group context at all, exactly like Userbotlogin above —
+	// same "silently dropped without this entry" risk.
+	commands.JoinToLink: true,
 }
 
 // routePrivateAdminCommand recognizes any registered trigger word for one
@@ -81,23 +94,50 @@ func (d *Dispatcher) routePrivateAdminCommand(ctx context.Context, updateID int6
 	return d.pub.Publish(ctx, models.SubjectCommand, evt)
 }
 
-// recordGroupMember opportunistically upserts groups_members.go (010
+// recordGroupMember opportunistically records groups_members.go (010
 // migration): the only way this project learns "user X is in group Y"
 // without a full-membership push from Telegram, which doesn't exist. Best-
 // effort and non-blocking on purpose — unlike the username cache above,
-// this writes to a different database (Postgres, not Redis) with its own
-// failure modes, and a Postgres hiccup must never stop real anti-spam
-// message routing, so every error here is logged and swallowed, never
-// returned. Throttled via TryClaimGroupMemberSeen so an active chatter
-// costs one write per groupMemberSeenTTL window, not one per message.
-func (d *Dispatcher) recordGroupMember(ctx context.Context, chat rawChat, u *rawUser) {
-	if d.pg == nil || u == nil {
+// this ultimately writes to a different database (Postgres, not Redis)
+// with its own failure modes, and a Postgres hiccup must never stop real
+// anti-spam message routing, so every error here is logged and swallowed,
+// never returned. Throttled via TryClaimGroupMemberSeen so an active
+// chatter costs one publish per groupMemberSeenTTL window, not one per
+// message.
+//
+// Plan 091 phase 3 item 4 ("Lever 2" true cross-message batching, the
+// pattern explicitly requested: "instead of sending 10 update requests to
+// the database per second, send one batched request"): this used to call
+// d.pg.UpsertGroupMemberBatch synchronously, inline, right here — one
+// Postgres transaction per claimed sighting, still one round trip per
+// (group, user) pair even after phase 3 item 1's earlier 3-statement
+// collapse. It now just publishes a models.GroupMemberSeenEvent and
+// returns; a dedicated NATS pull consumer
+// (services/dispatcher/dispatcher/groupmemberbatch.go) accumulates many
+// of these across possibly many different messages/groups and writes them
+// as one Postgres transaction via UpsertGroupMemberBatchMulti. The claim
+// check below is unchanged — it is still the right gate for "is this
+// worth writing at all", now applied to "is this worth publishing at all"
+// instead.
+//
+// Staleness trade-off (documented explicitly, per this task's own
+// requirement): a group/user's very first-ever sighting can now take up
+// to the batch consumer's max-wait (or however long it takes N sightings
+// to accumulate fleet-wide) longer to land in group_members than before.
+// message-analyzer's Tabchi-ban fan-out (enforceTabchi, via
+// pgstore.GetGroupsForUser) could in theory miss a just-joined group
+// during that short window. This is the same class of accepted trade-off
+// this whole plan already establishes elsewhere (e.g. the in-process
+// cache TTLs in Lever 2 items 2-3) — not a new kind of risk, called out
+// here rather than silently accepted.
+func (d *Dispatcher) recordGroupMember(ctx context.Context, updateID int64, botID int64, chat rawChat, u *rawUser) {
+	if d.redis == nil || d.pub == nil || u == nil {
 		return
 	}
 	claimed, err := d.redis.TryClaimGroupMemberSeen(ctx, chat.ID, u.ID, d.groupMemberSeenTTL)
 	if err != nil {
 		// Previously silent — a Redis hiccup here meant this sighting was
-		// dropped with zero trace anywhere, unlike every upsert failure
+		// dropped with zero trace anywhere, unlike every publish failure
 		// two lines below it, which do log. Not fatal (best-effort
 		// tracking, see this function's own doc comment), but worth
 		// seeing when it happens.
@@ -107,24 +147,31 @@ func (d *Dispatcher) recordGroupMember(ctx context.Context, chat rawChat, u *raw
 	if !claimed {
 		return
 	}
-	// FK-safety: group_members references both groups(id) and users(id) —
-	// same "ensure the parent row exists first" convention events-manager
-	// already follows before RecordMemberAdd/RecordInviteJoin. Passing the
-	// real chat title/username here (not "" like the early version of
-	// this method did) is what actually populates groups.title/username
-	// now that UpsertGroup no longer blanks a known value with an empty
-	// one — this is one of the only places in the codebase that ever has
-	// a group's real title in hand at all.
-	if err := d.pg.UpsertGroup(ctx, chat.ID, chat.Title, chat.Username); err != nil {
-		d.log.Warn("group member tracking: upsert group failed", logger.Error(err))
-		return
+	// Passing the real chat title/username here (not "" like the early
+	// version of this method did) is what actually populates
+	// groups.title/username, since this is one of the only places in the
+	// codebase that ever has a group's real title in hand at all — the
+	// batch consumer's own UpsertGroupMemberBatchMulti call still applies
+	// the FK-safety group-then-user-then-membership order per row.
+	evt := models.GroupMemberSeenEvent{
+		Envelope:      models.NewEventEnvelope("dispatcher", updateID, botID),
+		GroupID:       chat.ID,
+		GroupTitle:    chat.Title,
+		GroupUsername: chat.Username,
+		UserID:        u.ID,
+		Username:      u.Username,
+		FirstName:     u.FirstName,
+		LastName:      u.LastName,
+		IsBot:         u.IsBot,
 	}
-	if err := d.pg.UpsertUser(ctx, u.ID, u.Username, u.FirstName, u.LastName, u.IsBot); err != nil {
-		d.log.Warn("group member tracking: upsert user failed", logger.Error(err))
-		return
-	}
-	if err := d.pg.UpsertGroupMember(ctx, chat.ID, u.ID); err != nil {
-		d.log.Warn("group member tracking: upsert membership failed", logger.Error(err))
+	if err := d.pub.Publish(ctx, models.SubjectGroupMemberSeen, evt); err != nil {
+		// Best-effort, matching this function's own pre-existing
+		// log-and-swallow philosophy for Postgres errors above: a NATS
+		// publish hiccup here must never block message routing either.
+		// The sighting is simply lost for this claim window — retried
+		// automatically the next time TryClaimGroupMemberSeen's TTL
+		// window reopens for this (group, user) pair.
+		d.log.Warn("group member tracking: publish failed", logger.Error(err))
 	}
 }
 
@@ -266,7 +313,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 		}
 	}
 
-	d.recordGroupMember(ctx, m.Chat, m.From)
+	d.recordGroupMember(ctx, updateID, resolveBotID(botLabel), m.Chat, m.From)
 
 	// ریپلای / ریپلای خارجی (plan 089 Phase 1): checked ahead of every
 	// content-specific branch below so a reply is caught regardless of
@@ -330,7 +377,7 @@ func (d *Dispatcher) routeMessage(ctx context.Context, updateID int64, m *rawMes
 			// Record the join itself, not just a later message from them —
 			// a member who joins and never speaks would otherwise stay
 			// completely untracked in group_members forever.
-			d.recordGroupMember(ctx, m.Chat, &u)
+			d.recordGroupMember(ctx, updateID, resolveBotID(botLabel), m.Chat, &u)
 			if err := d.publishJoin(ctx, updateID, m.Chat.ID, u.ID, m.From.ID, u.IsBot, u.Username, u.FirstName, m.Date); err != nil {
 				return err
 			}
@@ -609,6 +656,11 @@ func (d *Dispatcher) routeText(ctx context.Context, updateID int64, m *rawMessag
 		IsInlineBot:       m.isInlineBot(),
 		MessageThreadID:   m.MessageThreadID,
 		DispatchedAtUS:    time.Now().UnixMicro(),
+		// See models.TextEvent.IsAnonymousAdmin's own doc comment — this is
+		// the permission-recognition fix; BlockAnonymousAdmin's own
+		// m.SenderChat != nil check just above (line ~298) is unrelated and
+		// left untouched.
+		IsAnonymousAdmin: m.isAnonymousAdminSender(),
 		// Which bot received this message. Previously set only on the
 		// private-chat path, so every group command arrived with it empty —
 		// and any handler that needed to know which bot it was speaking as
@@ -623,6 +675,22 @@ func (d *Dispatcher) routeText(ctx context.Context, updateID int64, m *rawMessag
 	if isCommandCandidate(text) {
 		languages = d.commandLanguages(ctx, m.Chat.ID)
 		cmd, args = parseCommandForLanguages(text, languages...)
+	} else if first, rest := splitFirstToken(text); first != "" && d.redis != nil {
+		// Not a recognized global trigger and no "/"-style prefix — but a
+		// per-group custom alias (/setcommandword, «کلمه دستور») is always a
+		// single bare word by construction, and isCommandCandidate has no
+		// way to know about it (it only knows the global catalog). Found
+		// live 2026-09-05: an admin sets «کلمه دستور پینگ تست‌پینگ», gets a
+		// success confirmation with no mention of any prefix requirement,
+		// then typing bare «تست‌پینگ» silently does nothing while
+		// «/تست‌پینگ» works — because this whole block used to never run
+		// for the bare form. One extra Redis HGET (not a full settings
+		// fetch) against the raw first token, same cost class as the
+		// IncrMessageCount call already made unconditionally above.
+		if id, found, err := d.redis.ResolveGroupCommandTrigger(ctx, m.Chat.ID, first); err == nil && found {
+			cmd, args = id, rest
+			languages = []string{"en", "fa"}
+		}
 	}
 
 	// Forwarded text that happens to begin with /command is still forwarded

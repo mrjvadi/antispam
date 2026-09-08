@@ -3,10 +3,10 @@ package cmdhandler
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
-	"github.com/mrjvadi/antispamV2/shared/pgstore"
 )
 
 // moderationevidence.go captures what an admin's manual moderation
@@ -65,8 +65,29 @@ var manualModerationActions = map[models.ActionType]bool{
 // alongside one manual admin action. Strictly best-effort and never
 // blocking: an admin's ban must land whether or not learning bookkeeping
 // succeeds, so every failure is logged and swallowed.
+//
+// Lever 2 batching (Bucket C item 2, this task): the final write used to be
+// a synchronous h.pg.RecordModerationEvidence call, right here, inline —
+// one Postgres INSERT per manual admin action. It now publishes a
+// models.ModerationEvidenceRecordedEvent instead and returns; a dedicated
+// NATS pull consumer (services/command-handler/cmdhandler/
+// moderationevidencebatch.go) accumulates many of these across possibly
+// many admin actions fleet-wide and writes them as one Postgres transaction
+// via pgstore.RecordModerationEvidenceBatch. command-handler is the sole
+// caller of pgstore.RecordModerationEvidence anywhere in this repo (action-
+// worker, despite executing the admin's actual ban/mute/kick/warn, never
+// calls it), so command-handler is the consumer's natural home — same
+// "the sole publisher owns the consumer" placement groupmemberbatch.go's
+// own doc comment establishes.
+//
+// Staleness trade-off (documented explicitly): the learning-worker miner
+// (GetAdminActionedDomains/GetUniversalAdminActionedDomains) now sees a
+// manual action's evidence up to the batch consumer's own max-wait later
+// than before. The miner already runs periodically, not on every action, so
+// this is a timing curiosity, not a correctness change — see this task's
+// own status write-up in plans/091 for the full reasoning.
 func (h *Handler) recordModerationEvidence(ctx context.Context, groupID, targetID, adminID int64, action string) {
-	if h.pg == nil || h.redis == nil || groupID == 0 || targetID == 0 {
+	if h.pg == nil || h.redis == nil || h.pub == nil || groupID == 0 || targetID == 0 {
 		return
 	}
 
@@ -94,20 +115,66 @@ func (h *Handler) recordModerationEvidence(ctx context.Context, groupID, targetI
 	// messages had already drawn an automated violation — approximated
 	// here by the absence of a recent automated audit entry for this
 	// target, which is the cheapest honest signal available at this point.
+	//
+	// Still queried synchronously here, not deferred to the batch consumer:
+	// this read has nothing to do with the write this task decouples, and
+	// keeping it here means the published event already carries the fully
+	// resolved bot_missed verdict — the consumer only ever needs to write,
+	// never to make this same judgement call again with possibly staler
+	// audit_log data by the time its own batch fires.
 	botMissed := true
-	if recent, err := h.pg.RecentAutomatedActionExists(ctx, groupID, targetID); err == nil {
+	if recent, err := h.recentAutomatedActionExists(ctx, groupID, targetID); err == nil {
 		botMissed = !recent
 	}
 
-	if err := h.pg.RecordModerationEvidence(ctx, pgstore.ModerationEvidence{
+	evt := models.ModerationEvidenceRecordedEvent{
+		Envelope:  models.NewEventEnvelope("command-handler", 0, 0),
 		GroupID:   groupID,
 		UserID:    targetID,
 		AdminID:   adminID,
 		Action:    action,
 		BotMissed: botMissed,
 		Features:  blob,
-	}); err != nil {
-		h.log.Debug("moderation evidence: write failed", logger.Error(err),
+	}
+	if err := h.pub.Publish(ctx, models.SubjectModerationEvidenceRecorded, evt); err != nil {
+		h.log.Debug("moderation evidence: publish failed", logger.Error(err),
 			logger.Int64("group_id", groupID))
 	}
+}
+
+// recentAutomatedActionCacheTTL is the cache-aside window for
+// pgstore.RecentAutomatedActionExists — see
+// shared/redisstore/recentactioncache.go's own doc comment for why a short
+// TTL with no write-side invalidation is the right shape here (Bucket A
+// audit follow-up, 2026-09-08).
+const recentAutomatedActionCacheTTL = 5 * time.Second
+
+// recentAutomatedActionExists wraps pgstore.RecentAutomatedActionExists
+// with the same Redis cache-aside layer this task's other three caches
+// use — a cache hit costs one Redis round trip instead of one Postgres
+// round trip, on a call site that fires once per manual admin moderation
+// action (ban/mute/kick/warn), the same event a burst of raid cleanup
+// could fire many times in a few seconds. Fails open to "not recent"
+// (botMissed=true) on any error, matching this function's sole caller's
+// own existing fail-open behavior.
+func (h *Handler) recentAutomatedActionExists(ctx context.Context, groupID, userID int64) (bool, error) {
+	if h.redis != nil {
+		if cached, found, err := h.redis.GetRecentAutomatedActionCache(ctx, groupID, userID); err == nil && found {
+			return cached, nil
+		}
+	}
+	if h.pg == nil {
+		return false, nil
+	}
+	exists, err := h.pg.RecentAutomatedActionExists(ctx, groupID, userID)
+	if err != nil {
+		return false, err
+	}
+	if h.redis != nil {
+		if err := h.redis.SetRecentAutomatedActionCache(ctx, groupID, userID, exists, recentAutomatedActionCacheTTL); err != nil {
+			h.log.Warn("set recent-automated-action cache failed", logger.Error(err),
+				logger.Int64("group_id", groupID), logger.Int64("user_id", userID))
+		}
+	}
+	return exists, nil
 }

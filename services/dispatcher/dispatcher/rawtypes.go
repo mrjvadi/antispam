@@ -214,6 +214,38 @@ func (m *rawMessage) isInlineBot() bool {
 	return m.ViaBot != nil
 }
 
+// telegramAnonymousAdminUserID is Telegram's fixed, publicly documented
+// pseudo-user id ("GroupAnonymousBot") stamped onto From.ID whenever a
+// group admin with the "remain anonymous" right sends a message "as the
+// group" — never a real member's own id, so any permission check comparing
+// against it directly always fails for a genuine anonymous admin. See
+// isAnonymousAdminSender below, which is the fix for that.
+const telegramAnonymousAdminUserID = 1087968824
+
+// isAnonymousAdminSender reports whether this message was sent "as the
+// group" via Telegram's anonymous-admin feature — the same underlying
+// signal BlockAnonymousAdmin (routeMessage's own m.SenderChat != nil check,
+// ~line 298) already uses for a deliberate, separate content-lock feature,
+// but here used for the opposite purpose: recognizing the sender as a
+// group admin for permission checks, rather than blocking the post.
+//
+// SenderChat.ID == Chat.ID is the primary signal — it means "this message
+// was sent as THIS group itself," as opposed to sender_chat being present
+// for some other reason (e.g. a linked channel's discussion-group forward,
+// where sender_chat would be the channel, not the group). From.ID's fixed
+// pseudo-value is checked too, belt-and-suspenders, since Telegram always
+// sets it for this case but the two signals are independent in the Bot API
+// docs and only SenderChat is otherwise read anywhere in this package.
+func (m *rawMessage) isAnonymousAdminSender() bool {
+	if m == nil || m.SenderChat == nil {
+		return false
+	}
+	if m.SenderChat.ID == m.Chat.ID {
+		return true
+	}
+	return m.From != nil && m.From.ID == telegramAnonymousAdminUserID
+}
+
 type rawUser struct {
 	ID        int64  `json:"id"`
 	IsBot     bool   `json:"is_bot"`

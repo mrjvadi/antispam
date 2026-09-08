@@ -87,7 +87,11 @@ func renderLifetimeSection(lang locale.Lang, settings groupsettings.Settings) (t
 	for _, p := range lifetimePresets {
 		rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, p.LabelKey), CallbackData: panelLifetimeSetPrefix + p.Key}})
 	}
-	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteHome, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}})
+	// Reached only from تنظیمات پیشرفته's grid (advGridRows) — Back returns
+	// there, not to the home menu, matching every other sub-screen's
+	// convention of returning to its real immediate parent (bug found by a
+	// structural audit: this used to hardcode panelRouteHome).
+	rows = append(rows, []inlineButton{{Text: locale.TPlain(lang, "cmd.panel_back"), CallbackData: panelRouteAdv, Style: navButtonStyle("back"), IconCustomEmojiID: navButtonIconCustomEmojiID("back")}})
 
 	current := lifetimeCurrentLabel(lang, settings.MessageLifetimeDefault)
 	return locale.T(lang, "cmd.panel_lifetime_header", current), marshalKeyboard(rows)

@@ -26,7 +26,29 @@ func (w *Worker) handleDeleteMessageTask(ctx context.Context, payload []byte) er
 	if !ok {
 		return fmt.Errorf("bot %d not available on this worker", t.BotID)
 	}
-	return client.deleteMessage(ctx, t.ChatID, t.MessageID)
+	err := client.deleteMessage(ctx, t.ChatID, t.MessageID)
+	if err == nil {
+		return nil
+	}
+	// Same finding, same fix as handlePanelTimeoutTask just below (see its
+	// own doc comment for the original 2026-08-09 incident): whoever this
+	// task's target message belongs to may well have already deleted it
+	// themselves before the delayed cleanup fired — an admin manually
+	// clearing their own command message before command_cleanup_secs
+	// elapses is completely ordinary, not an error condition. Live-found
+	// 2026-09-05 testing /تنظیمات: every one of this session's own manual
+	// clean-up deletes (required so test content doesn't linger visibly
+	// in the group) races this exact scheduled task, and — unlike
+	// panel_timeout — it used to return the raw "message to delete not
+	// found" straight through, so the scheduler retried it with backoff
+	// and eventually dead-lettered it for a state that was already
+	// correct. taskTypeDeleteMessage backs 3 real call sites
+	// (mutetracking.go, scheduledposts.go, and the command-cleanup delay
+	// referenced above), all sharing this same benign race.
+	if ClassifyTelegramError(err) == ErrClassAlreadyApplied {
+		return nil
+	}
+	return err
 }
 
 // handleReopenGroupTask is the durable-scheduler handler for

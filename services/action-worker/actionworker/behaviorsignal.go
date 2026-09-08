@@ -6,7 +6,6 @@ import (
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
-	"github.com/mrjvadi/antispamV2/shared/redisstore"
 )
 
 // emitBehaviorSignal (plan 008 §7.3) fires only for the action types that
@@ -52,15 +51,19 @@ func (w *Worker) emitBehaviorSignalDirect(ctx context.Context, userID, groupID i
 }
 
 // reportFlood records a temporary FloodWait on a bot so the Bot Registry's
-// health-based selection deprioritizes it until the wait passes.
+// health-based selection deprioritizes it until the wait passes. Goes
+// through registry.ReportFlood, not ReportHealth: a 429 is a fact about
+// the bot's TOKEN (every instance sharing it is equally rate-limited), and
+// keeping it in its own bot-wide Redis key means it can never be clobbered
+// by this instance's (or any other instance's) very next plain pending
+// report — see shared/redisstore.ReportBotHealth's doc comment for the
+// clobbering bug this split fixes.
 func (w *Worker) reportFlood(ctx context.Context, botID int64, retryAfter int) {
 	if w.registry == nil {
 		return
 	}
-	if err := w.registry.ReportHealth(ctx, redisstore.BotHealth{
-		BotID:      botID,
-		FloodUntil: time.Now().Add(time.Duration(retryAfter+5) * time.Second),
-	}); err != nil {
+	until := time.Now().Add(time.Duration(retryAfter+5) * time.Second)
+	if err := w.registry.ReportFlood(ctx, botID, until); err != nil {
 		w.log.Warn("report flood health failed", logger.Error(err), logger.Int64("bot_id", botID))
 	}
 }

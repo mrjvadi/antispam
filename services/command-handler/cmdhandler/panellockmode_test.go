@@ -1,6 +1,7 @@
 package cmdhandler
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -64,7 +65,7 @@ func TestCurrentLockModeReflectsStoredPolicy(t *testing.T) {
 // TestLockModeRowRendersEveryOption guards the inline row: a missing
 // button is a mode an admin simply cannot reach from the panel.
 func TestLockModeRowRendersEveryOption(t *testing.T) {
-	row := lockModeRow(locale.Fa, groupsettings.Settings{}, "link")
+	row := lockModeRow(locale.Fa, groupsettings.Settings{}, "link", panelLockModePrefix)
 	if len(row) != len(panelLockModeOrder) {
 		t.Fatalf("row has %d buttons, want %d", len(row), len(panelLockModeOrder))
 	}
@@ -86,7 +87,7 @@ func TestLockModeRowMarksTheActiveMode(t *testing.T) {
 		"content.link": {Enabled: true, Delete: true, Action: models.PolicyActionMute},
 	}}
 	var marked []string
-	for _, b := range lockModeRow(locale.Fa, s, "link") {
+	for _, b := range lockModeRow(locale.Fa, s, "link", panelLockModePrefix) {
 		if strings.HasPrefix(b.Text, "✅") {
 			marked = append(marked, b.CallbackData)
 		}
@@ -174,6 +175,39 @@ func TestEveryLockPageIsReachable(t *testing.T) {
 	}
 }
 
+// TestLocksHomeShowsActiveLocksStatusLine is the 2026-09-03 UI-consistency
+// fix: قفل‌ها home used to be the one screen in the "live status before
+// click" family (لیست‌ها/تنظیمات پیشرفته/هوش مصنوعی already did this) with a
+// bare toggle grid and no summary at all. It must now show which locks are
+// currently on, using the exact same wording/computation تنظیمات پیشرفته's
+// own header already trusts (activeLocksSummary), and must say so honestly
+// when nothing is on rather than showing an empty list.
+func TestLocksHomeShowsActiveLocksStatusLine(t *testing.T) {
+	h := testRedesignHandler()
+
+	photoLabel, _, _ := findToggle("photo")
+	if photoLabel == nil {
+		t.Fatal("photo toggle not found")
+	}
+	on := groupsettings.Settings{BlockPhoto: true}
+	text, _ := h.renderLocksPage(context.Background(), locale.Fa, 1, on, 0, "")
+	if !strings.Contains(text, photoLabel.Label(locale.Fa)) {
+		t.Errorf("locks home should list the enabled photo lock by name: %q", text)
+	}
+	if !strings.Contains(text, locale.TPlain(locale.Fa, "cmd.panel_adv_status_active_locks")) {
+		t.Errorf("locks home should carry the same %q line تنظیمات پیشرفته uses: %q",
+			"cmd.panel_adv_status_active_locks", text)
+	}
+
+	// profanity defaults to on (nil BlockProfanity reads as enabled), so it
+	// must be explicitly disabled to reach a truly empty active-locks state.
+	off := false
+	text, _ = h.renderLocksPage(context.Background(), locale.Fa, 1, groupsettings.Settings{BlockProfanity: &off}, 0, "")
+	if !strings.Contains(text, locale.TPlain(locale.Fa, "cmd.panel_adv_status_active_locks_empty")) {
+		t.Errorf("a group with no locks enabled should show the shared empty-locks placeholder: %q", text)
+	}
+}
+
 // TestProfanityIsConfigurable is the user-facing shape of the same report:
 // the profanity lock must be present in the panel, togglable, and able to
 // carry an action mode.
@@ -182,10 +216,12 @@ func TestProfanityIsConfigurable(t *testing.T) {
 	if toggle == nil {
 		t.Fatal("the profanity lock is not in the panel at all")
 	}
-	// Since 2026-08-22 the text locks live behind their own «قفل متن»
-	// entry rather than in the flat locks list.
-	if header != "cmd.panel_title_text_locks" {
-		t.Errorf("profanity sits under %q, want the text-locks section", header)
+	// Since 2026-08-29 profanity moved BACK into the flat main locks list
+	// ("قفل کلمات رکیک هم بیا تو صفحه اصلی" — see lockToggles' own doc
+	// comment in panel.go), superseding the 2026-08-22 move into its own
+	// «قفل متن» entry this test used to check for.
+	if header != "cmd.panel_title_locks" {
+		t.Errorf("profanity sits under %q, want the main locks section", header)
 	}
 	if !lockSupportsMode("profanity") {
 		t.Error("profanity offers no action row, so it can only ever delete")

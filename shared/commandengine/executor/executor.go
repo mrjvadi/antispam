@@ -22,10 +22,13 @@ package executor
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/mrjvadi/antispamV2/shared/commandengine/parser"
 	"github.com/mrjvadi/antispamV2/shared/commandengine/registry"
 	"github.com/mrjvadi/antispamV2/shared/commandengine/resolver"
+	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/models"
 	"github.com/mrjvadi/antispamV2/shared/pgstore"
@@ -42,6 +45,19 @@ type Deps struct {
 	ResolveTarget resolver.TargetFunc
 	// IsProtectedTarget matches cmdhandler's (*Handler).isProtectedTarget.
 	IsProtectedTarget func(ctx context.Context, groupID, actorID, targetID int64) (blocked, isCreator bool, err error)
+	// IsFleetAccount matches pgstore.(*Store).IsFleetAccount — 2026-09-01
+	// fix for a real gap found live ("وقتی ادمین نباشه یکی از userbot ها
+	// botapi میتونه سکوت و همه چیز روش انجام بده"): handler.go's own
+	// generic tail has carried an identical fleet-account guard since plan
+	// 090, but every command already migrated to this declarative engine
+	// (ban/kick/mute/warn — config/commands/moderation/*.yaml) runs
+	// through Execute instead of ever reaching that tail, so none of them
+	// had it. A userbot account is only ever safe from this BECAUSE
+	// Telegram itself refuses to let a non-admin bot mute/ban/kick a
+	// fellow admin — the instant a userbot hasn't been promoted yet (or
+	// lost admin) in a given group, that natural protection is gone and
+	// this check is the only thing left guarding it.
+	IsFleetAccount func(ctx context.Context, targetID int64) (bool, error)
 	// Publish is the real action-queue publish (h.pub.Publish) — errors
 	// here are retryable (the caller decides whether to Nak).
 	Publish func(ctx context.Context, subject string, req models.ActionRequest) error
@@ -126,9 +142,11 @@ const (
 	DenyTargetNotFound   DenyReason = "target_not_found"
 	DenyProtectedOwner   DenyReason = "protected_owner"
 	DenyProtectedAdmin   DenyReason = "protected_admin"
+	DenyProtectedFleet   DenyReason = "protected_fleet"
 	DenyPublishFailed    DenyReason = "publish_failed"
 	DenyUnknownAction    DenyReason = "unknown_action"
 	DenyUnknownPermCheck DenyReason = "protected_target_check_failed"
+	DenyInvalidDuration  DenyReason = "invalid_duration"
 )
 
 // Result reports what Execute actually did — callers (cmdhandler's own
@@ -196,13 +214,34 @@ func Execute(ctx context.Context, deps Deps, def *registry.Definition, event mod
 	// correctly supporting the new reason argument alongside it.
 	parsedArgs, _ := parser.Parse(def.Arguments, argsForParsing)
 
+	// Found live 2026-09-06: an EXPLICIT "0" or negative duration ("سکوت
+	// 0", "سکوت -5") was silently accepted as a PERMANENT mute/ban — the
+	// exact same outcome as typing no duration at all. ParseDuration's own
+	// "bare number means minutes" fast path only fires for n > 0, and its
+	// Go-duration fallback treats a bare "0" (no unit) as a valid zero and
+	// a bare negative integer (no unit) as a parse failure — both land back
+	// on 0, indistinguishable from "not specified." An admin who typed an
+	// explicit non-positive number almost certainly did not mean "forever"
+	// (a typo, or testing what happens) — check the raw token BEFORE
+	// ParseDuration ever collapses that distinction away, and refuse
+	// outright instead of silently doing the most drastic possible thing.
+	rawDuration, hasDurationArg := parsedArgs["duration"]
+	if !hasDurationArg {
+		rawDuration = argsForParsing
+	}
+	if explicitNonPositiveDuration(rawDuration) {
+		if deps.Lang != nil && deps.PublishBestEffort != nil {
+			lang := deps.Lang(ctx, event.ChatID)
+			reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.invalid_duration")}
+			deps.PublishBestEffort(ctx, reply.ActionSubject(), reply)
+			deps.PublishBestEffort(ctx, cleanupRequest(event).ActionSubject(), cleanupRequest(event))
+		}
+		return Result{Deny: DenyInvalidDuration, TargetID: targetID, Action: action}, nil
+	}
+
 	var duration int
 	if deps.ParseDuration != nil {
-		if raw, ok := parsedArgs["duration"]; ok {
-			duration = deps.ParseDuration(raw)
-		} else {
-			duration = deps.ParseDuration(argsForParsing)
-		}
+		duration = deps.ParseDuration(rawDuration)
 	}
 	// A mute with no duration argument means permanent, exactly like ban —
 	// duration simply stays 0 here (models.ValidateDuration's own doc
@@ -238,6 +277,27 @@ func Execute(ctx context.Context, deps Deps, def *registry.Definition, event mod
 		}
 	}
 
+	// Refuse a harmful action against one of this fleet's own accounts —
+	// same ProtectedTargets-declared gate as the check just above, mirrors
+	// handler.go's identical (*Handler).handle fleet-account block byte
+	// for byte (see IsFleetAccount's own doc comment for why this had to
+	// be added here separately: every command already migrated to this
+	// engine skipped it entirely before this fix).
+	if len(def.Policy.ProtectedTargets) > 0 && targetID != 0 && deps.IsFleetAccount != nil {
+		isFleet, checkErr := deps.IsFleetAccount(ctx, targetID)
+		if checkErr != nil {
+			// Fail-open, same posture as every other live lookup here.
+		} else if isFleet {
+			if deps.Lang != nil && deps.PublishBestEffort != nil {
+				lang := deps.Lang(ctx, event.ChatID)
+				reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.mod_target_protected_fleet")}
+				deps.PublishBestEffort(ctx, reply.ActionSubject(), reply)
+				deps.PublishBestEffort(ctx, cleanupRequest(event).ActionSubject(), cleanupRequest(event))
+			}
+			return Result{Deny: DenyProtectedFleet, TargetID: targetID, Action: action}, nil
+		}
+	}
+
 	req := models.ActionRequest{
 		GroupID:   event.ChatID,
 		UserID:    targetID,
@@ -245,6 +305,11 @@ func Execute(ctx context.Context, deps Deps, def *registry.Definition, event mod
 		Action:    action,
 		Reason:    fmt.Sprintf("cmd:%s by admin:%d", event.Command, event.UserID),
 		Duration:  duration,
+		// ActorID (plan 090): the admin who issued this command — see
+		// models.ActionRequest.ActorID's own doc comment for why
+		// action-worker's Anti-Betrayal hook needs this to distinguish a
+		// genuine admin ban/mute from an automated one.
+		ActorID: event.UserID,
 	}
 	// «ارتقا پشمک شمشیری» — promote-and-set-title in one command, matching
 	// the old generic tail's own `if action == models.ActionPromote`
@@ -315,6 +380,22 @@ func Execute(ctx context.Context, deps Deps, def *registry.Definition, event mod
 	}
 
 	return Result{TargetID: targetID, Action: action, Duration: duration, Request: req, ParsedArgs: parsedArgs}, nil
+}
+
+// explicitNonPositiveDuration reports whether raw is a plain "0" or a
+// negative integer (Persian digits normalized first) — see this
+// function's own call site for why these two specific shapes need
+// rejecting ahead of ParseDuration rather than being left to it. Anything
+// else (empty string, "5", "5m", free text) is not this function's
+// concern — it returns false and lets ParseDuration's own established
+// behavior handle it exactly as before.
+func explicitNonPositiveDuration(raw string) bool {
+	raw = strings.TrimSpace(commands.NormalizeDecimalDigits(raw))
+	if raw == "" {
+		return false
+	}
+	n, err := strconv.Atoi(raw)
+	return err == nil && n <= 0
 }
 
 func cleanupRequest(event models.CommandEvent) models.ActionRequest {

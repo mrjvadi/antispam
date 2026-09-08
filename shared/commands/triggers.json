@@ -1,4 +1,16 @@
 {
+  "antibetrayal": {
+    "setconfig": {
+      "en": [
+        "antibetrayal"
+      ],
+      "fa": [
+        "ضد خیانت",
+        "تنظیم ضد خیانت"
+      ],
+      "id": "antibetraysettings"
+    }
+  },
   "autodelete": {
     "set": {
       "en": [
@@ -838,10 +850,13 @@
   "lock": {
     "do": {
       "en": [
-        "lock"
+        "lock",
+        "strictmode"
       ],
       "fa": [
-        "قفل"
+        "قفل",
+        "تنظیم سختگیرانه",
+        "سختگیرانه"
       ],
       "id": "lock"
     },
@@ -1018,6 +1033,19 @@
         "پاکسازی بی صدا"
       ],
       "id": "spurge"
+    }
+  },
+  "mintextlength": {
+    "set": {
+      "en": [
+        "setmintextlength",
+        "setminchar"
+      ],
+      "fa": [
+        "حداقل طول متن",
+        "حداقل کاراکتر"
+      ],
+      "id": "setmintextlength"
     }
   },
   "mute": {
@@ -1526,6 +1554,50 @@
         "تنظیم لقب"
       ],
       "id": "settitle"
+    }
+  },
+  "userbot": {
+    "do": {
+      "en": [
+        "userbotlogin"
+      ],
+      "fa": [
+        "ورود دستیار",
+        "ورود دستیار آنلاین"
+      ],
+      "id": "userbotlogin"
+    },
+    "install": {
+      "en": [
+        "installhelper",
+        "install helper"
+      ],
+      "fa": [
+        "نصب ربات کمکی",
+        "نصب کمکی"
+      ],
+      "id": "installhelper"
+    },
+    "joinall": {
+      "en": [
+        "joinallbots",
+        "joinall"
+      ],
+      "fa": [
+        "جوین همه یوزربات ها",
+        "جوین کل یوزربات ها"
+      ],
+      "id": "joinallbots"
+    },
+    "joinlink": {
+      "en": [
+        "jointolink"
+      ],
+      "fa": [
+        "پیوستن به لینک",
+        "جوین لینک"
+      ],
+      "id": "jointolink"
     }
   },
   "utility": {

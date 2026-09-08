@@ -24,6 +24,12 @@ const taskTypeAdminReconcile = "admin_reconcile_sweep"
 // sweep is ever pending regardless of how many action-worker replicas run.
 const adminReconcileDedupKey = "admin_reconcile_sweep:singleton"
 
+// adminReconcileCursorKey names this sweep's round-robin position in Redis
+// (redisstore.Store.GetAndAdvanceCursor) — distinct from
+// chatStatusSweepCursorKey so the two sweeps never share a rotation
+// position, matching the two independent in-process fields this replaces.
+const adminReconcileCursorKey = "admin_reconcile_sweep"
+
 // permissionsForReconciledAdmin mirrors events-manager's own
 // permissionsForPromotion (plan 074's fix) — a creator gets every bit
 // this project defines, a regular administrator gets exactly what
@@ -68,8 +74,22 @@ func (w *Worker) handleAdminReconcileTask(ctx context.Context, _ []byte) error {
 		return nil
 	}
 
-	groupID := groupIDs[w.reconcileCursor%len(groupIDs)]
-	w.reconcileCursor++
+	// The rotation position lives in Redis, not an in-process field — see
+	// worker.go's own doc comment on why (uneven fleet-wide coverage under
+	// horizontal scaling otherwise). A Redis failure here fails this tick
+	// closed (skip, log, try again next tick) rather than falling back to
+	// any in-process counter, which would silently reintroduce that exact
+	// bug.
+	if w.store == nil {
+		w.log.Warn("admin reconcile: no redis store wired — skipping tick")
+		return nil
+	}
+	cursor, err := w.store.GetAndAdvanceCursor(ctx, adminReconcileCursorKey, len(groupIDs))
+	if err != nil {
+		w.log.Warn("admin reconcile: cursor advance failed — skipping tick", logger.Error(err))
+		return nil
+	}
+	groupID := groupIDs[cursor]
 
 	candidates, err := w.registry.CandidateActionBots(ctx, groupID, botregistry.CapNone)
 	if err != nil || len(candidates) == 0 {

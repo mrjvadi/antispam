@@ -271,6 +271,71 @@ services:
       <<: *common-environment
       SERVICE: group-intelligence
 
+  # Plan 090 — real Telegram USER account (MTProto, not Bot API), logged
+  # in via a dedicated throwaway phone number, never personal. Requires
+  # USERBOT_API_ID/USERBOT_API_HASH (from https://my.telegram.org) and
+  # USERBOT_SESSION_ENC_KEY (openssl rand -hex 32) in .env — missing any
+  # of those, or SUPER_ADMIN_IDS, fails this one service's Start() only
+  # (see userbotpool.Service's own doc comment for why config is loaded
+  # lazily there, not eagerly here like group-intelligence above).
+  userbot-pool:
+    <<: *common
+    environment:
+      <<: *common-environment
+      SERVICE: userbot-pool
+
+  # Second, deliberately non-admin account (2026-08-30 explicit user
+  # request: "یه ربات کمکی دیگه ... اکشن های کاربران رو چک کنه یعنی ادمین
+  # نباشه" — a second helper account, left an ordinary member, to test
+  # what a regular (non-admin) group member actually experiences: the
+  # BlockPublicCommands lock, the generic permission gate's silent-deny
+  # path, etc. — none of which the first (admin) account can exercise.
+  # Same binary, same shared/userbotpool code, zero new code needed — the
+  # service was already built slot-scoped (USERBOT_ACCOUNT_ID) from Phase
+  # 0: session storage, the NATS login/agent relays, and RecordGroupMembership
+  # all key off this slot, so a second container with its own slot and its
+  # own phone number is a fully independent account, not a variant of the
+  # first. Needs its own USERBOT_ACCOUNT_ID_MEMBER-style phone/session —
+  # login is triggered the same way, via /userbotlogin member <phone>.
+  userbot-pool-member:
+    <<: *common
+    environment:
+      <<: *common-environment
+      SERVICE: userbot-pool
+      USERBOT_ACCOUNT_ID: member
+
+  # services/userbot-login (2026-08-30 explicit user request: "یه سرویس
+  # بساز که فقط کارش گرفتن شماره و سیو کردن سشن باشه" — a service whose
+  # only job is taking the phone number and saving the session). Run this
+  # to log a NEW slot in instead of relying on a userbot-pool container's
+  # own inline login: it does nothing but authorize + save the session,
+  # then idles — no group joining, no agent loop, so a login retry can
+  # never disturb an already-running pool member on a different slot.
+  # Once the session for USERBOT_ACCOUNT_ID is saved, the matching
+  # userbot-pool(-<slot>) service picks it up on its own next
+  # start/restart and skips login entirely.
+  userbot-login-member:
+    <<: *common
+    environment:
+      <<: *common-environment
+      SERVICE: userbot-login
+      USERBOT_ACCOUNT_ID: member
+
+  # orchestrator (2026-08-30 explicit user request): the ONLY service in
+  # this fleet with the Docker socket mounted in — see
+  # orchestratorsvc's own package doc comment for why that access is
+  # isolated here instead of added to command-handler. Handles
+  # /userbotlogin's "run <uuid>" step by launching a fresh
+  # userbot-login-<uuid> container via the Docker Engine API; needs no
+  # USERBOT_* config of its own, just NATS to receive the request.
+  orchestrator:
+    <<: *common
+    environment:
+      <<: *common-environment
+      SERVICE: orchestrator
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
   learning-worker:
     <<: *common
     environment:

@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"sync"
 	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
@@ -21,50 +20,6 @@ var droppedNonIngress = promauto.NewCounter(prometheus.CounterOpts{
 // instead of live Redis.
 type IngressRegistry interface {
 	AcquireOrRenewIngress(ctx context.Context, groupID, botID int64, leaseTTL time.Duration) (owned bool, err error)
-}
-
-type ownershipCacheEntry struct {
-	ownedUntil time.Time
-	ownerBot   int64
-}
-
-type ownershipCache struct {
-	mu      sync.Mutex
-	entries map[int64]ownershipCacheEntry
-	ttl     time.Duration
-}
-
-func newOwnershipCache(ttl time.Duration) *ownershipCache {
-	if ttl <= 0 {
-		ttl = 2 * time.Second
-	}
-	return &ownershipCache{entries: make(map[int64]ownershipCacheEntry), ttl: ttl}
-}
-
-func (c *ownershipCache) get(groupID, botID int64, now time.Time) (bool, bool) {
-	if c == nil {
-		return false, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[groupID]
-	if !ok || now.After(entry.ownedUntil) {
-		return false, false
-	}
-	return entry.ownerBot == botID, true
-}
-
-func (c *ownershipCache) put(groupID, botID int64, owned bool, now time.Time) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	owner := int64(0)
-	if owned {
-		owner = botID
-	}
-	c.entries[groupID] = ownershipCacheEntry{ownedUntil: now.Add(c.ttl), ownerBot: owner}
 }
 
 // ingressProbe extracts just enough from a raw Telegram update to make an
@@ -133,10 +88,10 @@ func probeUpdate(body []byte) (groupID int64, bypass bool, ok bool) {
 // allowIngress decides whether this bot may publish a raw update onto the
 // pipeline. A nil registry (single-bot/dev mode) or an unrecognized/private
 // update always passes. A Redis failure during the ownership check is
-// treated as "allow" — a cache hiccup must never silently blackhole a
-// group's traffic; ingress ownership is a load-reduction optimization, not
-// the pipeline's only correctness guarantee (Redis dedup still applies
-// downstream regardless).
+// treated as "allow" — an ownership-check hiccup must never silently
+// blackhole a group's traffic; ingress ownership is a load-reduction
+// optimization, not the pipeline's only correctness guarantee (Redis dedup
+// still applies downstream regardless).
 //
 // groupID/bypass/probeOK are the caller's own probe result (probeUpdate's
 // exact semantics — probeOK=false means "couldn't determine a group, let
@@ -146,26 +101,43 @@ func probeUpdate(body []byte) (groupID int64, bypass bool, ok bool) {
 // parse of the same bytes (found 2026-08-17 via a load-test CPU profile).
 // The polling path (poller.go) has no preflightUpdate pass to reuse — it
 // calls probeUpdate directly before this.
-func allowIngress(ctx context.Context, registry IngressRegistry, botID int64, leaseTTL time.Duration, groupID int64, bypass, probeOK bool, log *logger.Logger, caches ...*ownershipCache) bool {
+//
+// No local cache in front of registry.AcquireOrRenewIngress (removed
+// 2026-09-07). It used to be memoized per-process for up to
+// GATEWAY_INGRESS_CACHE_TTL (2s default) purely to avoid paying for a Redis
+// round trip on every single incoming update — but that memoization was
+// itself a second, unsynchronized copy of a fact Redis already owns: two
+// gateway instances (this service runs one Poller/Gateway per configured
+// bot, and the whole service is itself horizontally scaled — see
+// botmanager.go) could each cache a different answer for the same group for
+// up to that TTL, exactly the kind of cross-instance drift the project's
+// "no per-process state that must stay consistent across instances" rule
+// exists to prevent. A shared Redis-side cache-of-the-answer was considered
+// instead (per this task's own instructions) and rejected: the lease key
+// itself (shared/redisstore's ingressAcquireOrRenewScript) is already the
+// authoritative, TTL-bearing, cross-instance-shared fact — caching its
+// result in a second Redis key would just be a redundant copy of state
+// Redis already serves directly, for no round-trip savings (checking a
+// cache key costs the same one round trip as checking the real key).
+// Instead, AcquireOrRenewIngress was rewritten as a single atomic Lua
+// script (previously it was a bare SETNX, then on failure a separate renew
+// script, then a separate bare GET for the fencing token — up to three
+// round trips, and not even fully Lua-scripted per this project's own
+// standing rule). One script call is cheap enough to make on every accepted
+// update with no cache at all, so every gateway instance now always asks
+// Redis directly and gets the identical, current answer.
+func allowIngress(ctx context.Context, registry IngressRegistry, botID int64, leaseTTL time.Duration, groupID int64, bypass, probeOK bool, log *logger.Logger) bool {
 	if registry == nil {
 		return true
 	}
 	if !probeOK || bypass {
 		return true
 	}
-	var cache *ownershipCache
-	if len(caches) > 0 {
-		cache = caches[0]
-	}
-	if owned, cached := cache.get(groupID, botID, time.Now()); cached {
-		return owned
-	}
 	owned, err := registry.AcquireOrRenewIngress(ctx, groupID, botID, leaseTTL)
 	if err != nil {
 		log.Warn("gateway: ingress check failed — allowing through", logger.Int64("group_id", groupID), logger.Error(err))
 		return true
 	}
-	cache.put(groupID, botID, owned, time.Now())
 	if !owned {
 		droppedNonIngress.Inc()
 	}

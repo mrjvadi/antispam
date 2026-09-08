@@ -46,6 +46,22 @@ func (h *Handler) handleWarn(ctx context.Context, event models.CommandEvent, tar
 			h.log.Info("warn limit reached — escalation is non-restricting",
 				logger.Int64("user_id", targetID), logger.Int64("group_id", event.ChatID),
 				logger.String("escalation", string(escalation)))
+		} else if isFleet, checkErr := h.isFleetAccountCached(ctx, targetID); checkErr == nil && isFleet {
+			// Defense in depth (2026-09-03, found by a live test): the warn
+			// COMMAND now refuses a fleet target up front
+			// (commandengine/executor's ExecuteWarn), but escalation is the
+			// point where a warn actually becomes a mute/ban/kick at
+			// Telegram, and handleWarn is reachable from more than that one
+			// command path. Refusing here too means no counter, however it
+			// got incremented, can ever restrict one of this fleet's own
+			// accounts. Fail-open on a lookup error, matching every other
+			// fleet check in this package.
+			h.log.Warn("warn limit reached — escalation refused, target is a fleet account",
+				logger.Int64("user_id", targetID),
+				logger.Int64("group_id", event.ChatID),
+				logger.Int64("warn_count", warnCount),
+				logger.String("escalation", string(escalation)),
+			)
 		} else {
 			h.log.Warn("warn limit reached — escalating",
 				logger.Int64("user_id", targetID),

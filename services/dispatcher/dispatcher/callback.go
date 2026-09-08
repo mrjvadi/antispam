@@ -124,7 +124,17 @@ func (d *Dispatcher) routeCallbackQuery(ctx context.Context, updateID int64, cq 
 	// session (superpanel/panel-PV callbacks live in a private chat,
 	// which is never a real group).
 	if cq.Message.Chat.Type != "private" {
-		d.recordGroupMember(ctx, cq.Message.Chat, &cq.From)
+		// cq.Message.From is the message's own sender — for a message with
+		// an inline keyboard, that's always the bot that sent it, same
+		// resolution PanelCallbackEvent's own botID below uses; there is
+		// no botLabel in scope at this call site (unlike routeMessage's),
+		// so this reads the bot's id directly off the callback's message
+		// instead of resolveBotID(botLabel).
+		var memberBotID int64
+		if cq.Message.From != nil {
+			memberBotID = cq.Message.From.ID
+		}
+		d.recordGroupMember(ctx, updateID, memberBotID, cq.Message.Chat, &cq.From)
 	}
 
 	if strings.HasPrefix(cq.Data, panelCallbackPrefix) || strings.HasPrefix(cq.Data, panelCallbackPrefixPV) || strings.HasPrefix(cq.Data, superPanelCallbackPrefix) || strings.HasPrefix(cq.Data, settingsUICallbackPrefix) || strings.HasPrefix(cq.Data, helpCallbackPrefix) || strings.HasPrefix(cq.Data, langCallbackPrefix) {

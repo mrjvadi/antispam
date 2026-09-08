@@ -54,6 +54,9 @@
   "calendar": {
     "fallback": "🕒"
   },
+  "calendar_date": {
+    "fallback": "📅"
+  },
   "cancel": {
     "fallback": "✖️"
   },
@@ -208,6 +211,9 @@
   "joingate": {
     "fallback": "🚪"
   },
+  "key": {
+    "fallback": "🔑"
+  },
   "language": {
     "fallback": "🌐"
   },
@@ -228,6 +234,9 @@
   },
   "lock": {
     "fallback": "🔒"
+  },
+  "magnify": {
+    "fallback": "🔎"
   },
   "medal_bronze": {
     "fallback": "🥉"
@@ -293,6 +302,9 @@
   "pin": {
     "fallback": "📌"
   },
+  "ping": {
+    "fallback": "🏓"
+  },
   "plain_text": {
     "fallback": "📄"
   },
@@ -339,6 +351,9 @@
   "schedule": {
     "fallback": "🗓"
   },
+  "scroll": {
+    "fallback": "📜"
+  },
   "settings": {
     "fallback": "⚙️"
   },
@@ -374,6 +389,13 @@
   },
   "story": {
     "fallback": "📱"
+  },
+  "strict": {
+    "fallback": "✂️"
+  },
+  "strict_selected": {
+    "fallback": "🔵",
+    "style": "primary"
   },
   "success": {
     "fallback": "✅"

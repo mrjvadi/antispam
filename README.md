@@ -499,9 +499,11 @@ maximum text length, or numeric thresholds; use the corresponding setup/config
 commands for those values. Every panel callback is re-authorized, audited for
 state changes, and pinned to the callback's originating bot/message.
 
-Gateway ingress ownership uses a short local cache controlled by
-`GATEWAY_INGRESS_CACHE_TTL` (default `2s`). Redis remains authoritative and is
-rechecked after the TTL, so a lease transfer is bounded by that fencing window.
+Gateway ingress ownership is checked directly against Redis (a single atomic
+Lua script, `shared/redisstore`'s ingress acquire-or-renew) on every accepted
+update — no local per-instance cache sits in front of it, so every gateway
+instance always sees the current lease holder rather than a possibly-stale
+memoized answer.
 
 For a live integration run:
 

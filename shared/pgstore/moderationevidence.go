@@ -3,9 +3,12 @@ package pgstore
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/mrjvadi/antispamV2/shared/logger"
 )
 
 // moderationevidence.go stores and mines what an admin's manual decision
@@ -40,6 +43,78 @@ func (s *Store) RecordModerationEvidence(ctx context.Context, e ModerationEviden
 		VALUES ($1, $2, $3, $4, $5, $6)
 	`, e.GroupID, e.UserID, e.AdminID, e.Action, e.BotMissed, []byte(features))
 	return err
+}
+
+// RecordModerationEvidenceBatch is the cross-message batching counterpart
+// to RecordModerationEvidence (Lever 2 batching — see
+// models.ModerationEvidenceRecordedEvent's own doc comment and the consumer
+// at services/command-handler/cmdhandler/moderationevidencebatch.go),
+// mirroring UpsertGroupMemberBatchMulti's exact per-row SAVEPOINT shape: all
+// N rows run inside a single *sql.Tx, but each row gets its own SAVEPOINT,
+// so one row's failure rolls back only that row while every other row in
+// the same call still commits together.
+//
+// moderation_evidence has no foreign keys and no unique constraint any
+// valid ModerationEvidence could violate (unlike group_members' FK-safety
+// ordering), so in practice every row is expected to succeed here — this
+// exists for the same defensive reason UpsertGroupMemberBatchMulti's own
+// per-row isolation exists: a future schema change or a transient
+// per-statement error (e.g. a value too large for a column) must never sink
+// unrelated rows in the same batch.
+//
+// Returns (succeeded, nil) on a normal run, where succeeded[i] tells the
+// caller whether evidences[i] committed (Ack its NATS message) or was
+// rolled back to its savepoint (Nak it — redelivery is always safe: a
+// redelivered, already-landed row just becomes one more legitimate
+// evidence snapshot, not a correctness problem for this append-only mining
+// input). If err is non-nil (BeginTx failed, e.g. Postgres unreachable, or
+// the final Commit itself failed), succeeded is nil and the caller must
+// treat every message in the batch as failed — Nak the whole batch.
+func (s *Store) RecordModerationEvidenceBatch(ctx context.Context, evidences []ModerationEvidence) ([]bool, error) {
+	if len(evidences) == 0 {
+		return nil, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback() // no-op once Commit has succeeded below
+
+	succeeded := make([]bool, len(evidences))
+	for i, e := range evidences {
+		savepoint := fmt.Sprintf("me_batch_%d", i)
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
+			return nil, fmt.Errorf("savepoint %s: %w", savepoint, err)
+		}
+
+		features := e.Features
+		if len(features) == 0 {
+			features = json.RawMessage("[]")
+		}
+		if _, rowErr := tx.ExecContext(ctx, `
+			INSERT INTO moderation_evidence (group_id, user_id, admin_id, action, bot_missed, features)
+			VALUES ($1, $2, $3, $4, $5, $6)
+		`, e.GroupID, e.UserID, e.AdminID, e.Action, e.BotMissed, []byte(features)); rowErr != nil {
+			s.log.Warn("moderation evidence batch: row failed, rolling back to its savepoint",
+				logger.Error(rowErr), logger.Int64("group_id", e.GroupID), logger.Int64("user_id", e.UserID))
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+savepoint); rbErr != nil {
+				return nil, fmt.Errorf("rollback to savepoint %s after row error (%w): %w", savepoint, rowErr, rbErr)
+			}
+			succeeded[i] = false
+			continue
+		}
+
+		if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+savepoint); err != nil {
+			return nil, fmt.Errorf("release savepoint %s: %w", savepoint, err)
+		}
+		succeeded[i] = true
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return succeeded, nil
 }
 
 // recentAutomatedActionWindow bounds how far back an automated action

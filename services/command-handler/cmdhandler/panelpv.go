@@ -180,19 +180,32 @@ func preferAdminLanguage(languageCode string, fallback locale.Lang) locale.Lang 
 // admin manages, best-effort resolving a live title (falling back to the
 // numeric id, same "never block navigation on a lookup failure"
 // convention as لیست‌ها).
+// The per-group title lookups run concurrently (superAdminGroupRows →
+// groupLabels, parallel.go) rather than one after another: getChatTitle is
+// an uncached live Bot API call, so an admin managing pvGroupPickerLimit
+// groups used to cost up to 20 × the 10s http.Client timeout — 200s of one
+// JetStream processing slot for a single /panel, nearly seven times
+// CMD_ACK_WAIT. Rows keep their original order (labels come back indexed
+// by input position), and each label is still exactly what
+// resolveGroupLabel produced before, fallback included.
+// The cap is announced rather than silent (2026-09-03 audit fix): an admin
+// of more than pvGroupPickerLimit groups used to be shown the first 20 with
+// nothing saying the rest existed, so the missing groups read as "the bot
+// forgot them" — the same complaint that produced /superpanel's own group
+// pagination ("وقتی که گروه‌ها رو میزنم بقیه‌ی گروه‌ها رو نمیاره"). Paginating
+// this picker the way superPanelGroupsPageRoute does is the real fix and is
+// left as its own change; being honest about the cut is not.
 func (h *Handler) renderPVPicker(ctx context.Context, lang locale.Lang, groupIDs []int64) (text, markup string) {
-	rows := make([][]inlineButton, 0, len(groupIDs))
-	for i, id := range groupIDs {
-		if i >= pvGroupPickerLimit {
-			break
-		}
-		label := locale.TPlain(lang, "cmd.panelpv_group_fallback", id)
-		if title, err := h.getChatTitle(ctx, id); err == nil && strings.TrimSpace(title) != "" {
-			label = title
-		}
-		rows = append(rows, []inlineButton{{Text: label, CallbackData: fmt.Sprintf("%s%d:home", panelCallbackPrefixPV, id)}})
+	truncated := len(groupIDs) > pvGroupPickerLimit
+	if truncated {
+		groupIDs = groupIDs[:pvGroupPickerLimit]
 	}
-	return locale.T(lang, "cmd.panelpv_pick_header"), marshalKeyboard(rows)
+	rows := h.superAdminGroupRows(ctx, lang, groupIDs)
+	header := locale.T(lang, "cmd.panelpv_pick_header")
+	if truncated {
+		header += "\n" + locale.T(lang, "cmd.panelpv_pick_truncated", pvGroupPickerLimit)
+	}
+	return header, marshalKeyboard(rows)
 }
 
 // panelPVRequestArgs are the "/panel <arg>" values (any language) that
@@ -243,8 +256,8 @@ func (h *Handler) handlePanelSendToPV(ctx context.Context, event models.CommandE
 
 	var pendingReview, recommendations int64
 	if h.pg != nil {
-		pendingReview, _ = h.pg.CountPendingReviewQueue(ctx, groupID)
-		recommendations, _ = h.pg.CountRuleRecommendations(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate)
+		pendingReview, _ = h.countPendingReviewQueueCached(ctx, groupID)
+		recommendations, _ = h.countRuleRecommendationsCached(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate)
 	}
 	// showSettingsUIPilot is always false in PV: rewriteMarkupForPV/
 	// parsePVCallback only know how to carry group context through
@@ -315,8 +328,8 @@ func (h *Handler) handlePanelCommandPV(ctx context.Context, event models.Command
 		groupLang := preferAdminLanguage(event.LanguageCode, locale.Lang(snap.Settings.Language))
 		var pendingReview, recommendations int64
 		if h.pg != nil {
-			pendingReview, _ = h.pg.CountPendingReviewQueue(ctx, groupID)
-			recommendations, _ = h.pg.CountRuleRecommendations(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate)
+			pendingReview, _ = h.countPendingReviewQueueCached(ctx, groupID)
+			recommendations, _ = h.countRuleRecommendationsCached(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate)
 		}
 		text, markup = renderHome(groupLang, pendingReview, recommendations, false, h.routeFilter(ctx)) // see the other renderHome(..., false) call site's doc comment
 		markup = rewriteMarkupForPV(markup, groupID)

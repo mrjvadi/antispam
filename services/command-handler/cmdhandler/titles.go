@@ -50,7 +50,19 @@ func (h *Handler) resolveTitle(ctx context.Context, lang locale.Lang, groupID, u
 }
 
 // globalTitle reads a user's fleet-wide title, if any.
+//
+// Cache-aside layer added 2026-09-08 (Bucket A audit follow-up): resolveTitle
+// calls this on every /info and /id invocation (info.go), both public,
+// member-triggerable commands — not a narrow admin-only surface — while a
+// fleet-wide title only ever changes at a super admin's deliberate whim
+// (SetGlobalTitle). See shared/redisstore/globaltitlecache.go's own doc
+// comment for the TTL and invalidation reasoning.
 func (h *Handler) globalTitle(ctx context.Context, userID int64) (string, bool) {
+	if h.redis != nil {
+		if cached, found, err := h.redis.GetGlobalTitleCache(ctx, userID); err == nil && found {
+			return cached, cached != ""
+		}
+	}
 	if h.mongo == nil {
 		return "", false
 	}
@@ -59,6 +71,12 @@ func (h *Handler) globalTitle(ctx context.Context, userID int64) (string, bool) 
 		h.log.Warn("titles: global title lookup failed", logger.Error(err),
 			logger.Int64("user_id", userID))
 		return "", false
+	}
+	if h.redis != nil {
+		if err := h.redis.SetGlobalTitleCache(ctx, userID, title); err != nil {
+			h.log.Warn("titles: set global title cache failed", logger.Error(err),
+				logger.Int64("user_id", userID))
+		}
 	}
 	return title, found
 }

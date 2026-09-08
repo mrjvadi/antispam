@@ -31,6 +31,10 @@ type PipelineContext struct {
 	// Settings.MaxTextLength is set, else the rule's own constructor
 	// default (see LongTextRule.Evaluate).
 	MaxTextLength int
+	// MinTextLength backs ShortTextRule — the group's Settings.MinTextLength,
+	// or 0 when unset. Unlike MaxTextLength there is no system-default
+	// fallback: 0 means the rule does not run at all (see ShortTextRule).
+	MinTextLength int
 
 	// Precomputed I/O facts — fetched by the analyzer, never by a Rule.
 	FloodCount       int64

@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -611,6 +613,493 @@ func (s *Store) UpsertGroupMember(ctx context.Context, groupID, userID int64) er
 	return err
 }
 
+// UpsertGroupMemberBatch combines UpsertGroup + UpsertUser + UpsertGroupMember
+// into a single *sql.Tx (plan 091 phase 3, item 1) — dispatcher's
+// recordGroupMember previously paid for three sequential round trips (one
+// connection checkout each) to record one message's own sighting; this
+// collapses that to one connection checkout wrapping the same three
+// statements, in the same order (group, then user, then membership —
+// UpsertGroupMember's own FK-safety doc comment requires both parent rows to
+// exist first). The SQL for each statement is copy-identical to its
+// individual method above — no ON CONFLICT/column behavior changes, only the
+// number of round trips. Any statement's error rolls back the whole
+// transaction (including any earlier statement already run in this same
+// call) and is returned immediately — the later statement(s) are never
+// attempted, matching recordGroupMember's pre-existing
+// stop-on-first-failure/log-and-swallow contract at its call site.
+//
+// Superseded in production by UpsertGroupMemberBatchMulti below (plan 091
+// phase 3 item 4): recordGroupMember no longer calls this method directly
+// — it now publishes a models.GroupMemberSeenEvent instead, and a
+// dedicated NATS batch consumer calls UpsertGroupMemberBatchMulti with N
+// sightings collected across messages, not just this one message's own
+// three statements. Left in place (untouched, per that task's own
+// instructions) as a still-correct single-sighting helper and because its
+// own tests (tests/integration/upsertgroupmemberbatch_test.go) document
+// the FK-safety property UpsertGroupMemberBatchMulti's per-row savepoints
+// still depend on.
+func (s *Store) UpsertGroupMemberBatch(ctx context.Context, groupID int64, groupTitle, groupUsername string, userID int64, username, firstName, lastName string, isBot bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO groups (id, title, username) VALUES ($1, $2, $3)
+		ON CONFLICT (id) DO UPDATE SET
+			title = COALESCE(NULLIF(EXCLUDED.title, ''), groups.title),
+			username = COALESCE(NULLIF(EXCLUDED.username, ''), groups.username)
+	`, groupID, groupTitle, groupUsername); err != nil {
+		return fmt.Errorf("upsert group: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO users (id, username, first_name, last_name, is_bot) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (id) DO UPDATE SET
+			username = COALESCE(NULLIF(EXCLUDED.username, ''), users.username),
+			first_name = COALESCE(NULLIF(EXCLUDED.first_name, ''), users.first_name),
+			last_name = COALESCE(NULLIF(EXCLUDED.last_name, ''), users.last_name),
+			is_bot = EXCLUDED.is_bot,
+			updated_at = NOW()
+	`, userID, username, firstName, lastName, isBot); err != nil {
+		return fmt.Errorf("upsert user: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO group_members (group_id, user_id) VALUES ($1, $2)
+		ON CONFLICT (group_id, user_id) DO UPDATE SET last_seen = now()
+	`, groupID, userID); err != nil {
+		return fmt.Errorf("upsert group member: %w", err)
+	}
+
+	return tx.Commit()
+}
+
+// GroupMemberBatchLockTimeout bounds how long each row processed by
+// UpsertGroupMemberBatchMulti waits to acquire a row lock on groups/users
+// before that one row gives up and moves on (see the SET LOCAL lock_timeout
+// call at the top of that method) — a single hot/contended row must not
+// stall an entire cross-message batch of otherwise-independent sightings
+// indefinitely. A row that times out is rolled back to its own SAVEPOINT
+// and reported as failed (its NATS message gets Nak'd, so JetStream
+// redelivers it — the upserts are idempotent, so redelivery is always
+// safe, just slightly delayed). Exported (a var, not a const) so tests can
+// shorten it to make lock contention reproducible quickly; production code
+// should leave it at its default.
+var GroupMemberBatchLockTimeout = 3 * time.Second
+
+// GroupMemberSighting is one row for UpsertGroupMemberBatchMulti — the
+// cross-message batch-write counterpart to UpsertGroupMemberBatch's own
+// single-sighting-per-call version above. Field-for-field identical to
+// models.GroupMemberSeenEvent (shared/models/models.go); pgstore does not
+// import shared/models (no reverse dependency), so this is its own
+// duplicate of that shape rather than a shared type — the batch consumer
+// that unmarshals the NATS event is what maps one onto the other.
+type GroupMemberSighting struct {
+	GroupID       int64
+	GroupTitle    string
+	GroupUsername string
+	UserID        int64
+	Username      string
+	FirstName     string
+	LastName      string
+	IsBot         bool
+}
+
+// upsertGroupMemberRow runs the exact same three INSERT...ON CONFLICT
+// statements UpsertGroupMemberBatch above uses — copied verbatim rather
+// than shared via a common helper only because UpsertGroupMemberBatch
+// predates this method and the task that introduced
+// UpsertGroupMemberBatchMulti explicitly keeps UpsertGroupMemberBatch's own
+// body untouched. If the underlying groups/users/group_members schema or
+// column set ever changes, both copies need updating together.
+func upsertGroupMemberRow(ctx context.Context, tx *sql.Tx, sight GroupMemberSighting) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO groups (id, title, username) VALUES ($1, $2, $3)
+		ON CONFLICT (id) DO UPDATE SET
+			title = COALESCE(NULLIF(EXCLUDED.title, ''), groups.title),
+			username = COALESCE(NULLIF(EXCLUDED.username, ''), groups.username)
+	`, sight.GroupID, sight.GroupTitle, sight.GroupUsername); err != nil {
+		return fmt.Errorf("upsert group: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO users (id, username, first_name, last_name, is_bot) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (id) DO UPDATE SET
+			username = COALESCE(NULLIF(EXCLUDED.username, ''), users.username),
+			first_name = COALESCE(NULLIF(EXCLUDED.first_name, ''), users.first_name),
+			last_name = COALESCE(NULLIF(EXCLUDED.last_name, ''), users.last_name),
+			is_bot = EXCLUDED.is_bot,
+			updated_at = NOW()
+	`, sight.UserID, sight.Username, sight.FirstName, sight.LastName, sight.IsBot); err != nil {
+		return fmt.Errorf("upsert user: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO group_members (group_id, user_id) VALUES ($1, $2)
+		ON CONFLICT (group_id, user_id) DO UPDATE SET last_seen = now()
+	`, sight.GroupID, sight.UserID); err != nil {
+		return fmt.Errorf("upsert group member: %w", err)
+	}
+	return nil
+}
+
+// UpsertGroupMemberBatchMulti is the cross-message batching counterpart to
+// UpsertGroupMemberBatch: instead of one sighting per call (one message's
+// own event), it takes N sightings collected across possibly many messages
+// by the NATS batch consumer (services/dispatcher/dispatcher/
+// groupmemberbatch.go) — "instead of sending 10 update requests to the
+// database per second, send one batched request, then find out which ones
+// succeeded/failed" (this task's own founding requirement).
+//
+// All N rows run inside a single *sql.Tx, but each row gets its own
+// SAVEPOINT: a row that fails (e.g. it times out waiting for a lock — see
+// GroupMemberBatchLockTimeout above) is rolled back to its own SAVEPOINT
+// and marked failed in the returned slice; every other row's SAVEPOINT is
+// released and stays part of the same transaction, committed together by
+// the single COMMIT at the end. This is the property a plain "wrap
+// everything in one transaction with no savepoints" version would not
+// have: one bad row would abort the entire transaction, corresponding
+// exactly. Per this task's own explicit requirement, one bad message must
+// never sink the whole batch's worth of otherwise-good sightings.
+//
+// Returns (succeeded, nil) on a normal run, where succeeded[i] tells the
+// caller whether sightings[i] committed (Ack its NATS message) or was
+// rolled back to its savepoint (Nak it — JetStream redelivers, and the
+// underlying upserts are idempotent, so redelivery is always safe). If err
+// is non-nil (BeginTx failed, e.g. Postgres unreachable, or the final
+// Commit itself failed), succeeded is nil and the caller must treat every
+// message in the batch as failed — Nak the whole batch, per this task's
+// explicit "do not silently drop, redeliver the whole batch" requirement.
+//
+// # Optimistic bulk fast path, pessimistic per-row fallback
+//
+// The original implementation (still below, as upsertGroupMemberBatchPerRow)
+// ran one SAVEPOINT + three single-row INSERTs + one RELEASE SAVEPOINT per
+// sighting, all inside one *sql.Tx. That collapsed N sightings' worth of
+// round trips/connection-checkouts into one connection checkout (a real win
+// over the pre-batching code, which paid for a full round trip per
+// sighting), but it did nothing to shrink the actual number of SQL
+// statements Postgres has to plan and execute — a batch of 200 sightings
+// still sent ~600 individual statements, just inside one transaction
+// instead of 200. Under load this made dispatcher-groupmember-batch's own
+// Postgres-side execution time the slowest stage in the pipeline, behind
+// the very batching meant to speed it up.
+//
+// UpsertGroupMemberBatchMulti now tries a bulk fast path first: three
+// multi-row `INSERT ... VALUES (...),(...),... ON CONFLICT ... DO UPDATE`
+// statements — one for groups, one for users, one for group_members — each
+// carrying every (deduplicated) row in the batch in a single round trip to
+// Postgres, run inside one transaction and committed together. This is a
+// constant number of statements regardless of batch size, which is the
+// actual fix for the measured bottleneck.
+//
+// The cost of that speed is the per-row failure isolation the SAVEPOINT
+// design bought: a single bad row anywhere in a multi-row INSERT aborts
+// that whole statement (and, by extension, the whole bulk transaction) —
+// there is no per-row rollback inside one multi-row VALUES list. Since a
+// bulk failure is expected to be rare in practice (these are simple,
+// idempotent upserts from Telegram's own well-formed data — the only
+// realistic failure mode is Postgres being briefly unreachable or a lock
+// timeout on a hot row, not a malformed value), the fix keeps correctness
+// by treating any bulk failure as "start over": roll back the whole bulk
+// attempt and fall back to upsertGroupMemberBatchPerRow's existing
+// SAVEPOINT-per-row logic for this one batch, so a single bad sighting
+// still only costs that one row's own Nak/redelivery — never the rest of
+// the batch's good rows. The fallback is expected to be rare; when it does
+// trigger, it is exactly as correct (and exactly as slow) as the batch
+// write always was before this change.
+func (s *Store) UpsertGroupMemberBatchMulti(ctx context.Context, sightings []GroupMemberSighting) ([]bool, error) {
+	if len(sightings) == 0 {
+		return nil, nil
+	}
+
+	succeeded, bulkErr := s.upsertGroupMemberBatchBulk(ctx, sightings)
+	if bulkErr == nil {
+		return succeeded, nil
+	}
+
+	s.log.Warn("group member batch: bulk fast path failed, falling back to per-row savepoint processing",
+		logger.Error(bulkErr), logger.Int("batch_size", len(sightings)))
+	return s.upsertGroupMemberBatchPerRow(ctx, sightings)
+}
+
+// upsertGroupMemberBatchBulk is the optimistic fast path described in
+// UpsertGroupMemberBatchMulti's own doc comment above: exactly three
+// multi-row INSERT...ON CONFLICT statements (groups, users, group_members),
+// each carrying every row of the batch, run inside one transaction. It
+// either lands every sighting or lands none — a non-nil error here always
+// means the caller must roll the whole attempt back and retry via the
+// per-row fallback; there is no partial-success return from this path.
+//
+// Rows are deduplicated per target table before building each statement's
+// VALUES list: Postgres rejects a multi-row INSERT ... ON CONFLICT DO
+// UPDATE whose VALUES list names the same conflict target twice ("ON
+// CONFLICT DO UPDATE command cannot affect row a second time"), and a real
+// batch collected across many messages from the same busy group very
+// plausibly contains multiple sightings that share a group_id, a user_id,
+// or a full (group_id, user_id) pair. Dedup policy is last-sighting-wins:
+// sightings are processed in their original (arrival) order, and for each
+// key (group id / user id / (group id, user id) pair) the last sighting
+// seen for that key supplies the row's values — the same "most recent
+// wins" intuition as UpsertGroupMemberBatch's own COALESCE(NULLIF(...))
+// upsert semantics already apply across separate calls, just applied
+// within one batch before it is even sent.
+func (s *Store) upsertGroupMemberBatchBulk(ctx context.Context, sightings []GroupMemberSighting) ([]bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback() // no-op once Commit has succeeded below
+
+	// Same lock_timeout rationale as the per-row path — see
+	// GroupMemberBatchLockTimeout's own doc comment. A bulk multi-row
+	// statement can still block on a lock held by some unrelated writer
+	// (e.g. a concurrent single-sighting UpsertGroupMemberBatch call); if
+	// so, this whole bulk attempt times out and falls back rather than
+	// hanging the batch consumer indefinitely.
+	lockTimeoutSQL := fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", GroupMemberBatchLockTimeout.Milliseconds())
+	if _, err := tx.ExecContext(ctx, lockTimeoutSQL); err != nil {
+		return nil, fmt.Errorf("set lock_timeout: %w", err)
+	}
+
+	groupOrder, groupLatest := dedupeGroupRows(sightings)
+	if err := bulkUpsertGroups(ctx, tx, groupOrder, groupLatest); err != nil {
+		return nil, fmt.Errorf("bulk upsert groups: %w", err)
+	}
+
+	userOrder, userLatest := dedupeUserRows(sightings)
+	if err := bulkUpsertUsers(ctx, tx, userOrder, userLatest); err != nil {
+		return nil, fmt.Errorf("bulk upsert users: %w", err)
+	}
+
+	memberOrder := dedupeGroupMemberRows(sightings)
+	if err := bulkUpsertGroupMembers(ctx, tx, memberOrder); err != nil {
+		return nil, fmt.Errorf("bulk upsert group members: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+
+	succeeded := make([]bool, len(sightings))
+	for i := range succeeded {
+		succeeded[i] = true
+	}
+	return succeeded, nil
+}
+
+// groupUserKey identifies one group_members row's conflict target
+// ((group_id, user_id), the table's own PK/unique constraint).
+type groupUserKey struct {
+	groupID int64
+	userID  int64
+}
+
+// dedupeGroupRows collapses sightings to at most one row per GroupID,
+// last-sighting-wins, preserving each key's first-occurrence position so
+// the generated statement's row order is stable/deterministic across runs
+// of the same input (not semantically required, just easier to reason
+// about and test).
+func dedupeGroupRows(sightings []GroupMemberSighting) ([]int64, map[int64]GroupMemberSighting) {
+	order := make([]int64, 0, len(sightings))
+	latest := make(map[int64]GroupMemberSighting, len(sightings))
+	for _, s := range sightings {
+		if _, exists := latest[s.GroupID]; !exists {
+			order = append(order, s.GroupID)
+		}
+		latest[s.GroupID] = s
+	}
+	return order, latest
+}
+
+// dedupeUserRows is dedupeGroupRows' counterpart keyed by UserID.
+func dedupeUserRows(sightings []GroupMemberSighting) ([]int64, map[int64]GroupMemberSighting) {
+	order := make([]int64, 0, len(sightings))
+	latest := make(map[int64]GroupMemberSighting, len(sightings))
+	for _, s := range sightings {
+		if _, exists := latest[s.UserID]; !exists {
+			order = append(order, s.UserID)
+		}
+		latest[s.UserID] = s
+	}
+	return order, latest
+}
+
+// dedupeGroupMemberRows collapses sightings to distinct (group_id, user_id)
+// pairs. The group_members row itself carries no columns beyond that pair
+// (last_seen is set to now() by the statement, not from sighting data), so
+// there is no "latest wins" value to pick here — only the key needs
+// deduplicating.
+func dedupeGroupMemberRows(sightings []GroupMemberSighting) []groupUserKey {
+	order := make([]groupUserKey, 0, len(sightings))
+	seen := make(map[groupUserKey]bool, len(sightings))
+	for _, s := range sightings {
+		k := groupUserKey{groupID: s.GroupID, userID: s.UserID}
+		if !seen[k] {
+			order = append(order, k)
+			seen[k] = true
+		}
+	}
+	return order
+}
+
+// bulkUpsertGroups runs one multi-row INSERT ... ON CONFLICT for every
+// group in order/latest. Column list and ON CONFLICT/COALESCE(NULLIF(...))
+// semantics are copy-identical to UpsertGroup/upsertGroupMemberRow's own
+// single-row groups statement above — only the number of rows per
+// statement changes.
+func bulkUpsertGroups(ctx context.Context, tx *sql.Tx, order []int64, latest map[int64]GroupMemberSighting) error {
+	if len(order) == 0 {
+		return nil
+	}
+	var sb strings.Builder
+	sb.WriteString("INSERT INTO groups (id, title, username) VALUES ")
+	args := make([]any, 0, len(order)*3)
+	for i, groupID := range order {
+		sight := latest[groupID]
+		if i > 0 {
+			sb.WriteString(",")
+		}
+		n := i * 3
+		fmt.Fprintf(&sb, "($%d,$%d,$%d)", n+1, n+2, n+3)
+		args = append(args, sight.GroupID, sight.GroupTitle, sight.GroupUsername)
+	}
+	sb.WriteString(`
+		ON CONFLICT (id) DO UPDATE SET
+			title = COALESCE(NULLIF(EXCLUDED.title, ''), groups.title),
+			username = COALESCE(NULLIF(EXCLUDED.username, ''), groups.username)
+	`)
+	_, err := tx.ExecContext(ctx, sb.String(), args...)
+	return err
+}
+
+// bulkUpsertUsers is bulkUpsertGroups' counterpart for the users table —
+// same column list and ON CONFLICT/COALESCE(NULLIF(...)) semantics as
+// UpsertUser/upsertGroupMemberRow's own single-row users statement above.
+func bulkUpsertUsers(ctx context.Context, tx *sql.Tx, order []int64, latest map[int64]GroupMemberSighting) error {
+	if len(order) == 0 {
+		return nil
+	}
+	var sb strings.Builder
+	sb.WriteString("INSERT INTO users (id, username, first_name, last_name, is_bot) VALUES ")
+	args := make([]any, 0, len(order)*5)
+	for i, userID := range order {
+		sight := latest[userID]
+		if i > 0 {
+			sb.WriteString(",")
+		}
+		n := i * 5
+		fmt.Fprintf(&sb, "($%d,$%d,$%d,$%d,$%d)", n+1, n+2, n+3, n+4, n+5)
+		args = append(args, sight.UserID, sight.Username, sight.FirstName, sight.LastName, sight.IsBot)
+	}
+	sb.WriteString(`
+		ON CONFLICT (id) DO UPDATE SET
+			username = COALESCE(NULLIF(EXCLUDED.username, ''), users.username),
+			first_name = COALESCE(NULLIF(EXCLUDED.first_name, ''), users.first_name),
+			last_name = COALESCE(NULLIF(EXCLUDED.last_name, ''), users.last_name),
+			is_bot = EXCLUDED.is_bot,
+			updated_at = NOW()
+	`)
+	_, err := tx.ExecContext(ctx, sb.String(), args...)
+	return err
+}
+
+// bulkUpsertGroupMembers is bulkUpsertGroups' counterpart for the
+// group_members table — same ON CONFLICT semantics as
+// UpsertGroupMember/upsertGroupMemberRow's own single-row group_members
+// statement above.
+func bulkUpsertGroupMembers(ctx context.Context, tx *sql.Tx, pairs []groupUserKey) error {
+	if len(pairs) == 0 {
+		return nil
+	}
+	var sb strings.Builder
+	sb.WriteString("INSERT INTO group_members (group_id, user_id) VALUES ")
+	args := make([]any, 0, len(pairs)*2)
+	for i, k := range pairs {
+		if i > 0 {
+			sb.WriteString(",")
+		}
+		n := i * 2
+		fmt.Fprintf(&sb, "($%d,$%d)", n+1, n+2)
+		args = append(args, k.groupID, k.userID)
+	}
+	sb.WriteString(` ON CONFLICT (group_id, user_id) DO UPDATE SET last_seen = now()`)
+	_, err := tx.ExecContext(ctx, sb.String(), args...)
+	return err
+}
+
+// upsertGroupMemberBatchPerRow is the original SAVEPOINT-per-row
+// implementation (unchanged in behavior — see git history for
+// UpsertGroupMemberBatchMulti before this fallback was introduced), now
+// used only as the fallback path when upsertGroupMemberBatchBulk above
+// fails. All N rows run inside a single *sql.Tx, but each row gets its own
+// SAVEPOINT: a row that fails (e.g. it times out waiting for a lock — see
+// GroupMemberBatchLockTimeout above) is rolled back to its own SAVEPOINT
+// and marked failed in the returned slice; every other row's SAVEPOINT is
+// released and stays part of the same transaction, committed together by
+// the single COMMIT at the end. This is the property the bulk multi-row
+// path above does not have: one bad row inside a multi-row VALUES list
+// aborts that whole statement, which is exactly why a bulk failure falls
+// all the way back here instead of trying to salvage anything from the
+// failed bulk attempt.
+func (s *Store) upsertGroupMemberBatchPerRow(ctx context.Context, sightings []GroupMemberSighting) ([]bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback() // no-op once Commit has succeeded below
+
+	// SET LOCAL only applies for the lifetime of this transaction — see
+	// GroupMemberBatchLockTimeout's own doc comment for why this exists.
+	// Formatted directly (not a placeholder) because SET LOCAL does not
+	// accept bind parameters in Postgres; the value is our own duration,
+	// never user input, so this carries no injection risk.
+	lockTimeoutSQL := fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", GroupMemberBatchLockTimeout.Milliseconds())
+	if _, err := tx.ExecContext(ctx, lockTimeoutSQL); err != nil {
+		return nil, fmt.Errorf("set lock_timeout: %w", err)
+	}
+
+	succeeded := make([]bool, len(sightings))
+	for i, sight := range sightings {
+		savepoint := fmt.Sprintf("gm_batch_%d", i)
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
+			// Can't even open a savepoint — the transaction itself is in a
+			// bad state (e.g. connection dropped mid-batch). Fatal for the
+			// whole batch, not just this row: return an error so the
+			// caller Naks everything, same as a BeginTx failure above.
+			return nil, fmt.Errorf("savepoint %s: %w", savepoint, err)
+		}
+
+		if rowErr := upsertGroupMemberRow(ctx, tx, sight); rowErr != nil {
+			s.log.Warn("group member batch: row failed, rolling back to its savepoint",
+				logger.Error(rowErr),
+				logger.Int64("group_id", sight.GroupID),
+				logger.Int64("user_id", sight.UserID),
+			)
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+savepoint); rbErr != nil {
+				// Rolling back a savepoint should never itself fail; if it
+				// does, the transaction is unrecoverable — fail the whole
+				// batch rather than risk committing a corrupted tx.
+				return nil, fmt.Errorf("rollback to savepoint %s after row error (%w): %w", savepoint, rowErr, rbErr)
+			}
+			succeeded[i] = false
+			continue
+		}
+
+		if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+savepoint); err != nil {
+			return nil, fmt.Errorf("release savepoint %s: %w", savepoint, err)
+		}
+		succeeded[i] = true
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return succeeded, nil
+}
+
 // GetGroupsForUser returns every group userID has ever been seen active in
 // — /finduser's primary signal (services/command-handler/cmdhandler/
 // finduser.go).
@@ -723,6 +1212,48 @@ func (s *Store) UpsertBotRegistry(ctx context.Context, id int64, label, username
 			webhook_path = EXCLUDED.webhook_path, is_active = true
 	`, id, label, username, tokenHash, mode, webhookPath)
 	return err
+}
+
+// UserbotPresentInGroup reports whether any bots row with mode='userbot'
+// (services/userbot-pool's real MTProto accounts, distinct from the Bot-API
+// bots the rest of this table otherwise holds) has recorded membership of
+// groupID via RecordGroupMembership. Used by action-worker's /ping handler
+// (2026-08-31 explicit user request: "اگه userbot داخل اون گروه هم بود
+// باید مثل همون جواب api bot بیاد جواب بده" — if the userbot is also in
+// that group, it should reply too, the same way the Bot-API bot's reply
+// does) to decide whether to also relay the ping result through the
+// userbot. Answers only presence, not which account — every caller today
+// assumes the single "default" services/userbot-pool slot, same as
+// cmdhandler/purge.go's own userbotPurgeSlot constant; nothing yet persists
+// a bot_id → slot mapping for when a second account exists.
+func (s *Store) UserbotPresentInGroup(ctx context.Context, groupID int64) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM bot_group_permissions p
+			JOIN bots b ON b.id = p.bot_id
+			WHERE b.mode = 'userbot' AND p.group_id = $1
+		)
+	`, groupID).Scan(&found)
+	return found, err
+}
+
+// GetBotUsername returns a bots row's recorded @username (found=false if
+// the row doesn't exist, or exists with no username on file). Used by
+// services/userbot-pool to resolve which real Telegram user to add to a
+// group it just joined (2026-08-31, adding the fleet's own Bot-API bot to
+// the support group every userbot account now always joins) — a userbot's
+// real MTProto session can add any resolvable @username to a channel it's
+// in, something no Bot-API call can ever do for itself.
+func (s *Store) GetBotUsername(ctx context.Context, botID int64) (username string, found bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT username FROM bots WHERE id = $1`, botID).Scan(&username)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return username, username != "", nil
 }
 
 // TouchBotSeen updates last_seen_at for a bot label — called by the gateway

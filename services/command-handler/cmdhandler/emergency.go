@@ -36,11 +36,22 @@ func (h *Handler) handleUnderAttackCommand(ctx context.Context, event models.Com
 		return
 	}
 
+	// Found live 2026-09-06: an explicit "0"/negative duration argument
+	// used to just silently fall through to the default below (arg > 0
+	// was already false for both) with no feedback at all — an admin who
+	// typed "قرنطینه -5" expecting something specific got the plain
+	// default with no indication their number did nothing.
+	trimmedArgs := strings.ToLower(strings.TrimSpace(event.Args))
+	if explicitNonPositiveDuration(trimmedArgs) {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.invalid_duration"))
+		return
+	}
+
 	durationSecs := defaultEmergencyDurationSecs
 	if snap, err := h.settings.Get(ctx, event.ChatID); err == nil && snap.Settings.EmergencyDefaultDurationSecs != nil {
 		durationSecs = *snap.Settings.EmergencyDefaultDurationSecs
 	}
-	if arg := parseDuration(strings.ToLower(strings.TrimSpace(event.Args))); arg > 0 {
+	if arg := parseDuration(trimmedArgs); arg > 0 {
 		durationSecs = arg
 	}
 
@@ -124,6 +135,15 @@ func (h *Handler) handleUnverifyCommand(ctx context.Context, event models.Comman
 	if err := h.pg.RevokeVerification(ctx, targetID, event.UserID); err != nil {
 		h.log.Error("unverify: failed", logger.Error(err))
 		return
+	}
+	if h.redis != nil {
+		// events-manager's isGloballyVerified (emergency.go) caches
+		// pgstore.IsVerified for up to verifiedCacheTTL; invalidate here so
+		// a freshly-revoked user isn't waved through a captcha they should
+		// now see again for the rest of that window.
+		if err := h.redis.ClearVerifiedCache(ctx, targetID); err != nil {
+			h.log.Warn("unverify: clear verified cache failed", logger.Error(err), logger.Int64("user_id", targetID))
+		}
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unverify_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
 	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{

@@ -20,9 +20,11 @@ import (
 // convention (tests/unit/dispatcher is for exported API only).
 
 // noopDispatcher builds a *Dispatcher safe to call routeCallbackQuery on
-// for these tests: pg is nil, so recordGroupMember (called before the jg:
-// branch for non-private chats) no-ops immediately; pub is never reached
-// on a rejected callback, since rejection returns before Publish.
+// for these tests: redis and pub are both nil, so recordGroupMember
+// (called before the jg: branch for non-private chats) no-ops immediately
+// (see its own d.redis == nil || d.pub == nil guard); pub is never reached
+// on a rejected callback either way, since rejection returns before
+// Publish.
 func noopDispatcher(t *testing.T) *Dispatcher {
 	t.Helper()
 	return &Dispatcher{log: logger.Nop()}

@@ -133,4 +133,13 @@ func (m *Manager) checkProfileLinks(ctx context.Context, userID, groupID int64, 
 	}
 	m.log.Info("tabchi: profile link recorded",
 		logger.Int64("user_id", userID), logger.Int64("group_id", groupID))
+	// Same reasoning as manager.go's honeypot-evidence call: this can be
+	// the evidence that confirms the user, so message-analyzer's
+	// TabchiShouldBan cache-aside (tabchicache.go) must not keep serving a
+	// stale "not confirmed" answer for the rest of its TTL.
+	if m.redis != nil {
+		if err := m.redis.ClearTabchiStatusCache(ctx, userID); err != nil {
+			m.log.Debug("tabchi: status cache invalidation failed", logger.Error(err), logger.Int64("user_id", userID))
+		}
+	}
 }

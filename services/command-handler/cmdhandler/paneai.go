@@ -55,8 +55,16 @@ import (
 func (h *Handler) renderAIHome(ctx context.Context, lang locale.Lang, groupID int64, settings groupsettings.Settings) (text, markup string) {
 	var recommendations, pendingReview int64
 	if h.pg != nil {
-		recommendations, _ = h.pg.CountRuleRecommendations(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate)
-		pendingReview, _ = h.pg.CountPendingReviewQueue(ctx, groupID)
+		// Both halves of what renderRecommendations actually shows must be
+		// counted here, or the badge lies. Found live 2026-09-03: this read
+		// only CountRuleRecommendations, so a group whose pending proposals
+		// were all learning-worker findings saw «پیشنهادهای هوشمند (۰)» on
+		// this screen and three real, actionable rows behind it.
+		recommendations, _ = h.countRuleRecommendationsCached(ctx, groupID, recommendationMinSamples, recommendationMinDismissalRate)
+		if learned, err := h.pg.CountPendingLearningRecommendations(ctx, groupID); err == nil {
+			recommendations += learned
+		}
+		pendingReview, _ = h.countPendingReviewQueueCached(ctx, groupID)
 	}
 
 	lines := []string{

@@ -97,7 +97,7 @@ func Run(serviceName string, fn ServiceFunc) {
 	commands.Watch(ctx, js, log)
 
 	// ── Redis ─────────────────────────────────────────────────────────────────
-	redis := redisstore.New(base.Redis.Addr, base.Redis.Password, base.Redis.DB)
+	redis := redisstore.New(base.Redis.Addr, base.Redis.Password, base.Redis.DB, base.Redis.PoolSize, base.Redis.MinIdleConns)
 	if err := redis.Ping(ctx); err != nil {
 		log.Fatal("redis ping", logger.Error(err))
 	}
@@ -158,7 +158,7 @@ func Run(serviceName string, fn ServiceFunc) {
 		PG:         pg,
 		Mongo:      mongo,
 		Settings:   settings,
-		Features:   features.NewStore(mongo),
+		Features:   features.NewStoreWithRedis(mongo, redis, log),
 		Bots:       bots,
 		DeadLetter: dl,
 		Scheduler:  sched,

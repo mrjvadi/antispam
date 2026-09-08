@@ -136,6 +136,16 @@ func (h *Handler) handleTabchiStatusCallback(ctx context.Context, event models.P
 			logger.Int64("user_id", targetID), logger.String("status", status))
 		return "", "", locale.TPlain(lang, "cmd.panel_error"), true
 	}
+	// An admin override must be visible immediately, not after
+	// message-analyzer's TabchiShouldBan cache-aside (tabchicache.go) lets
+	// its TTL run out — a freshly-cleared user could otherwise still get
+	// banned, or a freshly-confirmed one keep posting, for the rest of the
+	// window.
+	if h.redis != nil {
+		if err := h.redis.ClearTabchiStatusCache(ctx, targetID); err != nil {
+			h.log.Debug("tabchi: status cache invalidation failed", logger.Error(err), logger.Int64("user_id", targetID))
+		}
+	}
 	h.log.Info("tabchi status set by admin",
 		logger.Int64("user_id", targetID), logger.String("status", status),
 		logger.Int64("by", event.UserID))

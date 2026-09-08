@@ -30,7 +30,7 @@ func isSettingsCommand(cmd string) bool {
 	switch id {
 	case commands.SetForward, commands.SetHashtag, commands.SetInline, commands.SetAutoDelete, commands.SetBotMessageDedup, commands.SetCommandCleanup, commands.SetLogChannel, commands.SetLanguage, commands.SetForcedJoin, commands.SetCaptchaType,
 		commands.SetEmergencyPolicy, commands.SetMaxTextLength, commands.SetFloodMax, commands.SetFloodWindow, commands.SetCaptchaMaxAttempts, commands.SetEmergencyDuration, commands.SetCaptchaKickSecs, commands.SetForcedAddCount,
-		commands.SetWarnLimit, commands.SetTempMedia:
+		commands.SetWarnLimit, commands.SetTempMedia, commands.SetMinTextLength:
 		return true
 	default:
 		return false
@@ -51,6 +51,19 @@ func (h *Handler) handleSettingsCommand(ctx context.Context, event models.Comman
 		h.log.Warn("invalid settings command argument",
 			logger.String("cmd", event.Command), safeobs.SafeString("args", event.Args), logger.Error(perr))
 		return nil // malformed input — don't retry, just skip
+	}
+
+	// /setforcedjoin's own pre-flight — see verifyForcedJoinChannel's own
+	// doc comment for the live lockout this closes. newVal == "" is the
+	// "off" path (parseSettingsCommand's SetForcedJoin case) and needs no
+	// check at all; only a real channel value does.
+	if field == "forced_join_channel" && newVal != "" {
+		if verr := h.verifyForcedJoinChannel(ctx, newVal); verr != nil {
+			h.log.Warn("setforcedjoin: channel verification failed",
+				logger.Int64("group_id", event.ChatID), safeobs.SafeString("channel", newVal), logger.Error(verr))
+			h.replyAndCleanup(ctx, event, locale.T(locale.Lang(before.Settings.Language), "cmd.setforcedjoin_channel_invalid", verr.Error()))
+			return nil
+		}
 	}
 
 	after, err := h.settings.UpdateSettings(ctx, event.ChatID, mutate)
@@ -91,7 +104,8 @@ var settingLabelKeys = map[string]string{
 	"log_channel_id": "settings.label.log_channel", "language": "settings.label.language",
 	"forced_join_channel": "settings.label.forced_join", "captcha_type": "settings.label.captcha_type",
 	"emergency_join_policy": "settings.label.emergency_policy", "max_text_length": "settings.label.max_text_length",
-	"flood_max_msgs": "settings.label.flood_max", "flood_window_secs": "settings.label.flood_window",
+	"min_text_length": "settings.label.min_text_length",
+	"flood_max_msgs":  "settings.label.flood_max", "flood_window_secs": "settings.label.flood_window",
 	"captcha_max_attempts": "settings.label.captcha_attempts", "emergency_default_duration_secs": "settings.label.emergency_duration",
 	"captcha_kick_secs": "settings.label.captcha_kick", "forced_add_count": "settings.label.forced_add_count",
 	"warn_limit": "settings.label.warn_limit", "temp_media_secs": "settings.label.temp_media",
@@ -105,7 +119,14 @@ func settingsConfirmation(lang locale.Lang, field, value string) string {
 	displayValue := value
 	if value == "true" {
 		displayValue = locale.T(lang, "settings.value.enabled")
-	} else if value == "false" {
+	} else if value == "false" || value == "" {
+		// value == "" catches every string-type setting cleared back to
+		// empty (found live 2026-09-06 testing /setforcedjoin's own "off"
+		// path: cmd.settings_confirm_value rendered "[ کانال عضویت اجباری ]
+		// روی [  ] تنظیم شد!" — a visibly empty bracket — instead of a
+		// real word, because nothing here ever handled the empty-string
+		// case before this fix; every other branch only special-cases a
+		// non-empty sentinel like "0" or "false").
 		displayValue = locale.T(lang, "settings.value.disabled")
 	} else if value == "0" && (field == "auto_delete_secs" || field == "bot_message_dedup_secs" || field == "command_cleanup_secs") {
 		displayValue = locale.T(lang, "settings.value.disabled")
@@ -642,6 +663,18 @@ func parseSettingsCommand(cmd, args string, current groupsettings.Settings) (fie
 		}
 		return "max_text_length", formatIntPtr(current.MaxTextLength), n,
 			func(s *groupsettings.Settings) { mutate(&s.MaxTextLength) }, nil
+
+	// SetMinTextLength (2026-09-03) — identical shape to SetMaxTextLength
+	// above; "0"/"off" clears the minimum, which here means the check is off
+	// entirely rather than falling back to a system default (Settings.
+	// MinTextLength has none — see its own doc comment).
+	case commands.SetMinTextLength:
+		n, mutate, perr := parseOptionalPositiveInt(args)
+		if perr != nil {
+			return "", "", "", nil, perr
+		}
+		return "min_text_length", formatIntPtr(current.MinTextLength), n,
+			func(s *groupsettings.Settings) { mutate(&s.MinTextLength) }, nil
 
 	case commands.SetTempMedia:
 		n, mutate, perr := parseOptionalPositiveInt(args)

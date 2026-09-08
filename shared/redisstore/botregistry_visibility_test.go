@@ -22,7 +22,7 @@ func realVisibilityTestRedis(t *testing.T) *Store {
 		t.Skipf("Redis not available: %v", err)
 	}
 	client.Close()
-	return New(addr, "", 0)
+	return New(addr, "", 0, 0, 0)
 }
 
 func TestBotVisibilityFacts_RoundTripsAndPreservesStartedAt(t *testing.T) {

@@ -22,6 +22,13 @@ import (
 // Each view is capped at listedUsersLimit rows. These are diagnostic
 // screens, not exports: a group with four thousand blacklist entries needs
 // a different tool, and an inline keyboard cannot render one anyway.
+//
+// The cap is now always ANNOUNCED (2026-09-03 audit fix). It used to be
+// silent: a group with 200 banned users saw exactly 30 rows with nothing
+// on the screen saying so, which reads as "the bot has lost the rest"
+// rather than "this page is capped." Every builder below runs its output
+// through truncateListLines, so no list can be trimmed without the reader
+// being told.
 
 const (
 	panelRouteListOwners   = "pnl:lists:owners"
@@ -78,8 +85,8 @@ var listMenu = []listEntry{
 			return h.vipLines(ctx, lang, g)
 		}},
 	{Route: panelRouteListFilters, LabelKey: "cmd.panel_list_filters", TitleKey: "cmd.panel_list_filters_title",
-		Lines: func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
-			return h.filterLines(ctx, g)
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+			return h.filterLines(ctx, lang, g)
 		}},
 	{Route: panelRouteListMuted, LabelKey: "cmd.panel_list_muted", TitleKey: "cmd.panel_list_muted_title",
 		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
@@ -98,16 +105,16 @@ var listMenu = []listEntry{
 			return h.warnedLines(ctx, lang, g)
 		}},
 	{Route: panelRouteListNotes, LabelKey: "cmd.panel_list_notes", TitleKey: "cmd.panel_list_notes_title", Alone: true,
-		Lines: func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
-			return h.noteLines(ctx, g)
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+			return h.noteLines(ctx, lang, g)
 		}},
 	{Route: panelRouteListUserOK, LabelKey: "cmd.panel_list_user_allowed", TitleKey: "cmd.panel_list_user_allowed_title",
-		Lines: func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
-			return h.settingListLines(ctx, g, "username")
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+			return h.settingListLines(ctx, lang, g, "username")
 		}},
 	{Route: panelRouteListFwdOK, LabelKey: "cmd.panel_list_fwd_allowed", TitleKey: "cmd.panel_list_fwd_allowed_title",
-		Lines: func(h *Handler, ctx context.Context, _ locale.Lang, g int64) []string {
-			return h.settingListLines(ctx, g, "forward")
+		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
+			return h.settingListLines(ctx, lang, g, "forward")
 		}},
 	{Route: panelRouteListSchedule, LabelKey: "cmd.panel_list_scheduled", TitleKey: "cmd.panel_list_scheduled_title", Alone: true,
 		Lines: func(h *Handler, ctx context.Context, lang locale.Lang, g int64) []string {
@@ -352,6 +359,43 @@ func (h *Handler) renderListRoute(ctx context.Context, lang locale.Lang, groupID
 // that cannot load should show as empty, not break the admin out of the
 // panel — and the reason is always logged, so an empty list that should not
 // be empty is diagnosable.
+//
+// The ones naming users resolve their whole page of labels in one
+// concurrent pass (h.userLabels, parallel.go) rather than calling userLabel
+// once per line in sequence. userLabel is backed by the Redis-cached
+// getChatMemberInfo, but a cold cache — the normal state the first time an
+// admin opens لیست‌ها after a restart — meant listedUsersLimit (30)
+// back-to-back live Bot API calls on one JetStream processing slot, up to
+// 30 × the 10s http.Client timeout, ten times CMD_ACK_WAIT. Truncation to
+// listedUsersLimit now happens BEFORE the lookups instead of via a break
+// inside the render loop, so the trimmed-off entries cost nothing at all;
+// the rendered lines, their order, and their id-fallback behavior are
+// unchanged.
+
+// truncateListLines is the one place لیست‌ها enforces — and admits to —
+// its per-page cap. lines may be longer than listedUsersLimit (the caller
+// built everything it had); anything past the cap is dropped and replaced
+// by a single explicit notice, so a trimmed page can never be mistaken for
+// a complete one. moreKnown lets a caller that could only ever fetch a
+// bounded window (the Postgres-backed lists, which ask for limit+1 rows
+// purely to learn whether a next row exists) report truncation without
+// materializing the whole table.
+func truncateListLines(lang locale.Lang, lines []string, moreKnown bool) []string {
+	if len(lines) <= listedUsersLimit && !moreKnown {
+		return lines
+	}
+	if len(lines) > listedUsersLimit {
+		lines = lines[:listedUsersLimit]
+	}
+	// locale.T, not TPlain: this line lands in the message BODY next to the
+	// TSafeHTML-rendered rows above it, not on a button.
+	return append(lines, locale.T(lang, "cmd.panel_list_truncated", listedUsersLimit))
+}
+
+// pgListWindow is the row count the Postgres-backed lists request: one
+// more than they will ever show, so len(rows) > listedUsersLimit answers
+// "is there anything past this page?" without a second COUNT query.
+const pgListWindow = listedUsersLimit + 1
 
 func (h *Handler) chatMemberLines(ctx context.Context, lang locale.Lang, groupID int64, status string) []string {
 	admins, err := h.getChatAdministrators(ctx, groupID)
@@ -359,6 +403,9 @@ func (h *Handler) chatMemberLines(ctx context.Context, lang locale.Lang, groupID
 		h.log.Warn("lists: getChatAdministrators failed", logger.Error(err), logger.Int64("group_id", groupID))
 		return nil
 	}
+	// No early break: getChatAdministrators is a single already-completed
+	// call, so building every matching line costs nothing extra and lets
+	// truncateListLines see the real total.
 	var out []string
 	for _, a := range admins {
 		if a.Status != status || a.IsBot {
@@ -366,11 +413,8 @@ func (h *Handler) chatMemberLines(ctx context.Context, lang locale.Lang, groupID
 		}
 		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_user_line",
 			locale.Mention(a.UserID, a.Name), a.UserID))
-		if len(out) >= listedUsersLimit {
-			break
-		}
 	}
-	return out
+	return truncateListLines(lang, out, false)
 }
 
 func (h *Handler) vipLines(ctx context.Context, lang locale.Lang, groupID int64) []string {
@@ -379,18 +423,24 @@ func (h *Handler) vipLines(ctx context.Context, lang locale.Lang, groupID int64)
 		h.log.Warn("lists: ListVIPs failed", logger.Error(err), logger.Int64("group_id", groupID))
 		return nil
 	}
-	out := make([]string, 0, len(vips))
-	for _, v := range vips {
-		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_user_line",
-			locale.Mention(v.UserID, h.userLabel(ctx, groupID, v.UserID)), v.UserID))
-		if len(out) >= listedUsersLimit {
-			break
-		}
+	truncated := len(vips) > listedUsersLimit
+	if truncated {
+		vips = vips[:listedUsersLimit]
 	}
-	return out
+	ids := make([]int64, len(vips))
+	for i, v := range vips {
+		ids[i] = v.UserID
+	}
+	labels := h.userLabels(ctx, groupID, ids)
+	out := make([]string, 0, len(vips))
+	for i, v := range vips {
+		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_user_line",
+			locale.Mention(v.UserID, labels[i]), v.UserID))
+	}
+	return truncateListLines(lang, out, truncated)
 }
 
-func (h *Handler) filterLines(ctx context.Context, groupID int64) []string {
+func (h *Handler) filterLines(ctx context.Context, lang locale.Lang, groupID int64) []string {
 	filters, err := h.settings.ListFilters(ctx, groupID)
 	if err != nil {
 		h.log.Warn("lists: ListFilters failed", logger.Error(err), logger.Int64("group_id", groupID))
@@ -399,62 +449,86 @@ func (h *Handler) filterLines(ctx context.Context, groupID int64) []string {
 	out := make([]string, 0, len(filters))
 	for _, f := range filters {
 		out = append(out, "• <code>"+escapeListText(f.Trigger)+"</code>")
-		if len(out) >= listedUsersLimit {
-			break
-		}
 	}
-	return out
+	return truncateListLines(lang, out, false)
 }
 
 func (h *Handler) mutedLines(ctx context.Context, lang locale.Lang, groupID int64) []string {
 	if h.pg == nil {
 		return nil
 	}
-	mutes, err := h.pg.ListActiveMutes(ctx, groupID, listedUsersLimit)
+	mutes, err := h.pg.ListActiveMutes(ctx, groupID, pgListWindow)
 	if err != nil {
 		h.log.Warn("lists: ListActiveMutes failed", logger.Error(err), logger.Int64("group_id", groupID))
 		return nil
 	}
-	out := make([]string, 0, len(mutes))
-	for _, m := range mutes {
-		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_user_line",
-			locale.Mention(m.UserID, h.userLabel(ctx, groupID, m.UserID)), m.UserID))
+	truncated := len(mutes) > listedUsersLimit
+	if truncated {
+		mutes = mutes[:listedUsersLimit]
 	}
-	return out
+	ids := make([]int64, len(mutes))
+	for i, m := range mutes {
+		ids[i] = m.UserID
+	}
+	labels := h.userLabels(ctx, groupID, ids)
+	out := make([]string, 0, len(mutes))
+	for i, m := range mutes {
+		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_user_line",
+			locale.Mention(m.UserID, labels[i]), m.UserID))
+	}
+	return truncateListLines(lang, out, truncated)
 }
 
 func (h *Handler) bannedLines(ctx context.Context, lang locale.Lang, groupID int64) []string {
 	if h.pg == nil {
 		return nil
 	}
-	entries, err := h.pg.ListBlacklist(ctx, listedUsersLimit)
+	entries, err := h.pg.ListBlacklist(ctx, pgListWindow)
 	if err != nil {
 		h.log.Warn("lists: ListBlacklist failed", logger.Error(err), logger.Int64("group_id", groupID))
 		return nil
 	}
-	out := make([]string, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_user_line",
-			locale.Mention(e.UserID, h.userLabel(ctx, groupID, e.UserID)), e.UserID))
+	truncated := len(entries) > listedUsersLimit
+	if truncated {
+		entries = entries[:listedUsersLimit]
 	}
-	return out
+	ids := make([]int64, len(entries))
+	for i, e := range entries {
+		ids[i] = e.UserID
+	}
+	labels := h.userLabels(ctx, groupID, ids)
+	out := make([]string, 0, len(entries))
+	for i, e := range entries {
+		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_user_line",
+			locale.Mention(e.UserID, labels[i]), e.UserID))
+	}
+	return truncateListLines(lang, out, truncated)
 }
 
 func (h *Handler) warnedLines(ctx context.Context, lang locale.Lang, groupID int64) []string {
 	if h.pg == nil {
 		return nil
 	}
-	warned, err := h.pg.ListWarnedUsers(ctx, groupID, listedUsersLimit)
+	warned, err := h.pg.ListWarnedUsers(ctx, groupID, pgListWindow)
 	if err != nil {
 		h.log.Warn("lists: ListWarnedUsers failed", logger.Error(err), logger.Int64("group_id", groupID))
 		return nil
 	}
-	out := make([]string, 0, len(warned))
-	for _, w := range warned {
-		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_warned_line",
-			locale.Mention(w.UserID, h.userLabel(ctx, groupID, w.UserID)), w.Count))
+	truncated := len(warned) > listedUsersLimit
+	if truncated {
+		warned = warned[:listedUsersLimit]
 	}
-	return out
+	ids := make([]int64, len(warned))
+	for i, w := range warned {
+		ids[i] = w.UserID
+	}
+	labels := h.userLabels(ctx, groupID, ids)
+	out := make([]string, 0, len(warned))
+	for i, w := range warned {
+		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_warned_line",
+			locale.Mention(w.UserID, labels[i]), w.Count))
+	}
+	return truncateListLines(lang, out, truncated)
 }
 
 func (h *Handler) exemptLines(ctx context.Context, lang locale.Lang, groupID int64) []string {
@@ -463,18 +537,24 @@ func (h *Handler) exemptLines(ctx context.Context, lang locale.Lang, groupID int
 		h.log.Warn("lists: ListExemptions failed", logger.Error(err), logger.Int64("group_id", groupID))
 		return nil
 	}
-	out := make([]string, 0, len(ids))
-	for _, e := range ids {
-		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_user_line",
-			locale.Mention(e.UserID, h.userLabel(ctx, groupID, e.UserID)), e.UserID))
-		if len(out) >= listedUsersLimit {
-			break
-		}
+	truncated := len(ids) > listedUsersLimit
+	if truncated {
+		ids = ids[:listedUsersLimit]
 	}
-	return out
+	userIDs := make([]int64, len(ids))
+	for i, e := range ids {
+		userIDs[i] = e.UserID
+	}
+	labels := h.userLabels(ctx, groupID, userIDs)
+	out := make([]string, 0, len(ids))
+	for i, e := range ids {
+		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_user_line",
+			locale.Mention(e.UserID, labels[i]), e.UserID))
+	}
+	return truncateListLines(lang, out, truncated)
 }
 
-func (h *Handler) noteLines(ctx context.Context, groupID int64) []string {
+func (h *Handler) noteLines(ctx context.Context, lang locale.Lang, groupID int64) []string {
 	if h.mongo == nil {
 		return nil
 	}
@@ -486,16 +566,13 @@ func (h *Handler) noteLines(ctx context.Context, groupID int64) []string {
 	out := make([]string, 0, len(notes))
 	for _, n := range notes {
 		out = append(out, "• <code>"+escapeListText(n.Trigger)+"</code>")
-		if len(out) >= listedUsersLimit {
-			break
-		}
 	}
-	return out
+	return truncateListLines(lang, out, false)
 }
 
 // settingListLines renders the two plain allowlists that live directly on
 // Settings rather than in a collection of their own.
-func (h *Handler) settingListLines(ctx context.Context, groupID int64, which string) []string {
+func (h *Handler) settingListLines(ctx context.Context, lang locale.Lang, groupID int64, which string) []string {
 	snap, err := h.settings.Get(ctx, groupID)
 	if err != nil {
 		h.log.Warn("lists: settings read failed", logger.Error(err), logger.Int64("group_id", groupID))
@@ -510,11 +587,8 @@ func (h *Handler) settingListLines(ctx context.Context, groupID int64, which str
 	out := make([]string, 0, len(values))
 	for _, v := range values {
 		out = append(out, "• <code>"+escapeListText(v)+"</code>")
-		if len(out) >= listedUsersLimit {
-			break
-		}
 	}
-	return out
+	return truncateListLines(lang, out, false)
 }
 
 func (h *Handler) scheduledPostLines(ctx context.Context, lang locale.Lang, groupID int64) []string {
@@ -530,11 +604,8 @@ func (h *Handler) scheduledPostLines(ctx context.Context, lang locale.Lang, grou
 	for _, p := range posts {
 		out = append(out, locale.TSafeHTML(lang, "cmd.panel_list_post_line",
 			p.ID, formatGroupDateTime(lang, p.NextRunAt), p.Status))
-		if len(out) >= listedUsersLimit {
-			break
-		}
 	}
-	return out
+	return truncateListLines(lang, out, false)
 }
 
 // escapeListText keeps arbitrary group content (a filter word, a note name)

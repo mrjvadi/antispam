@@ -27,7 +27,7 @@ func realGIServiceTestRedis(t *testing.T) *redisstore.Store {
 		t.Skipf("Redis not available: %v", err)
 	}
 	client.Close()
-	return redisstore.New(addr, "", 0)
+	return redisstore.New(addr, "", 0, 0, 0)
 }
 
 // testService constructs a Service against real Redis, with a nil

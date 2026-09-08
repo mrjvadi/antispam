@@ -170,10 +170,20 @@ func (h *Handler) handleFedAdminsCommand(ctx context.Context, event models.Comma
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedadmins_empty"))
 		return
 	}
-	lines := make([]string, 0, len(admins)+1)
-	lines = append(lines, locale.T(lang, "cmd.fedadmins_owner_line", locale.Mention(fed.OwnerID, h.userLabel(ctx, event.ChatID, fed.OwnerID))))
+	// Owner first, then every admin — resolved in one concurrent pass
+	// (parallel.go) rather than one live getChatMember after another; a
+	// federation can hold many admins and this is a plain read-only
+	// render. Output order is unchanged.
+	ids := make([]int64, 0, len(admins)+1)
+	ids = append(ids, fed.OwnerID)
 	for _, a := range admins {
-		lines = append(lines, locale.T(lang, "cmd.fedadmins_line", locale.Mention(a.UserID, h.userLabel(ctx, event.ChatID, a.UserID))))
+		ids = append(ids, a.UserID)
+	}
+	labels := h.userLabels(ctx, event.ChatID, ids)
+	lines := make([]string, 0, len(admins)+1)
+	lines = append(lines, locale.T(lang, "cmd.fedadmins_owner_line", locale.Mention(fed.OwnerID, labels[0])))
+	for i, a := range admins {
+		lines = append(lines, locale.T(lang, "cmd.fedadmins_line", locale.Mention(a.UserID, labels[i+1])))
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fedadmins_header", fed.Name, strings.Join(lines, "\n")))
 }
