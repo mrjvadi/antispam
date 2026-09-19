@@ -1,0 +1,144 @@
+groups:
+
+  # ── Gateway ───────────────────────────────────────────────────────────────────
+  - name: gateway
+    rules:
+      - alert: GatewayHighLatency
+        expr: histogram_quantile(0.99, rate(gateway_webhook_latency_seconds_bucket[1m])) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway p99 latency > 50ms"
+          description: "Webhook response time is {{ $value | humanizeDuration }}. Telegram may start timing out."
+
+      - alert: GatewayNATSPublishErrors
+        expr: rate(nats_publish_total{subject="telegram.updates.raw",status="error"}[2m]) > 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gateway failing to publish to NATS"
+          description: "{{ $value }} publish errors/s — the webhook now returns 503 on these (plan 010 §0A) so Telegram retries rather than losing the update, but a sustained rate means updates are being delayed and Telegram may eventually give up retrying."
+
+  # ── NATS JetStream ────────────────────────────────────────────────────────────
+  - name: nats
+    rules:
+      - alert: NATSConsumerLagHigh
+        expr: |
+          nats_consumer_num_pending{stream="TELEGRAM"} > 50000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NATS consumer lag > 50k messages"
+          description: "Consumer {{ $labels.consumer }} is {{ $value }} messages behind."
+
+      - alert: NATSConsumerLagCritical
+        expr: |
+          nats_consumer_num_pending{stream="TELEGRAM"} > 500000
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NATS consumer lag CRITICAL (>500k)"
+
+  # ── Action Worker ─────────────────────────────────────────────────────────────
+  - name: action-worker
+    rules:
+      - alert: TelegramRateLimitHigh
+        expr: rate(action_worker_rate_limit_total[5m]) > 0.5
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telegram 429 rate high"
+          description: "action-worker hitting Telegram rate limits at {{ $value }}/s across all groups — check action-worker logs for the specific group(s) (each 429 logs its own group_id there, not in this metric, to keep the metric's cardinality bounded)"
+
+      - alert: ActionWorkerErrorRate
+        expr: rate(action_worker_executed_total{status="error"}[5m]) > 2
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Action worker error rate > 2/s"
+          description: "{{ $value }} failed Telegram API calls per second"
+
+      - alert: ActionWorkerAPILatency
+        expr: histogram_quantile(0.95, rate(action_worker_api_latency_seconds_bucket[5m])) > 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telegram API p95 latency > 3s"
+
+  # ── Scheduler (plan 018 §Phase C.1) ─────────────────────────────────────────────
+  - name: scheduler
+    rules:
+      - alert: SchedulerTasksReachingDLQ
+        expr: increase(scheduler_tasks_dlq_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Scheduled task(s) exhausted their retry budget"
+          description: "{{ $value }} scheduled task(s) of type {{ $labels.task_type }} moved to the dead-letter queue in the last 15m — a durable operation (e.g. an unban, a captcha timeout) may never have run; check the scheduled_tasks table (status='dlq') and last_error for the reason"
+
+  # ── Message Analyzer ──────────────────────────────────────────────────────────
+  - name: message-analyzer
+    rules:
+      - alert: AnalyzerViolationSpike
+        expr: rate(analyzer_violations_total[5m]) > 100
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Violation detection spike > 100/s"
+          description: "Type: {{ $labels.type }} — possible raid or spam wave"
+
+      - alert: CrossGroupSpamDetected
+        expr: increase(analyzer_violations_total{type="cross_group_spam"}[5m]) > 10
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Cross-group spam wave detected"
+          description: "{{ $value }} cross-group violations in last 5 minutes"
+
+  # ── Sybil Detection ───────────────────────────────────────────────────────────
+  - name: sybil
+    rules:
+      - alert: RaidDetected
+        expr: increase(action_worker_executed_total{action="lock_group"}[2m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Group lockdown triggered (raid detected)"
+
+  # ── Infrastructure ────────────────────────────────────────────────────────────
+  - name: infra
+    rules:
+      - alert: RedisDown
+        expr: up{job="redis"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down — dedup and rate limiting disabled"
+
+      - alert: NATSDown
+        expr: up{job="nats"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NATS is down — entire pipeline stopped"
+
+      - alert: PodCrashLooping
+        expr: rate(kube_pod_container_status_restarts_total{namespace="tg-moderation"}[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod {{ $labels.pod }} is crash-looping"

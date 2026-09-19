@@ -111,6 +111,19 @@ func (s *Service) dispatchAgentOp(ctx context.Context, client *Client, req userb
 		}
 		return okResponse(map[string]any{"group_id": groupID, "title": title, "is_admin": isAdmin})
 
+	case "join_username":
+		var p struct {
+			Username string `json:"username"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil || p.Username == "" {
+			return errResponse(`invalid payload: need {"username": "..."}`)
+		}
+		groupID, title, _, isAdmin, err := s.joinAndRegisterByUsername(ctx, client, p.Username)
+		if err != nil {
+			return errResponse(err.Error())
+		}
+		return okResponse(map[string]any{"group_id": groupID, "title": title, "is_admin": isAdmin})
+
 	case "send_message":
 		var p struct {
 			ChatID           int64  `json:"chat_id"`
@@ -168,6 +181,32 @@ func (s *Service) dispatchAgentOp(ctx context.Context, client *Client, req userb
 			return errResponse(err.Error())
 		}
 		deleted, err := client.DeleteMessages(ctx, channel, p.MessageIDs)
+		if err != nil {
+			return errResponse(err.Error())
+		}
+		return okResponse(map[string]any{"deleted": deleted})
+
+	case "purge_user":
+		var p struct {
+			ChatID int64 `json:"chat_id"`
+			UserID int64 `json:"user_id"`
+			Limit  int   `json:"limit"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil || p.ChatID == 0 || p.UserID == 0 || p.Limit <= 0 {
+			return errResponse(`invalid payload: need {"chat_id": ..., "user_id": ..., "limit": ...}`)
+		}
+		channel, err := client.ResolveChannel(ctx, channelIDFromChatID(p.ChatID))
+		if err != nil {
+			return errResponse(err.Error())
+		}
+		ids, err := client.SearchUserMessageIDs(ctx, channel, p.UserID, p.Limit)
+		if err != nil {
+			return errResponse(err.Error())
+		}
+		if len(ids) == 0 {
+			return okResponse(map[string]any{"deleted": 0})
+		}
+		deleted, err := client.DeleteMessages(ctx, channel, ids)
 		if err != nil {
 			return errResponse(err.Error())
 		}

@@ -129,8 +129,15 @@ func (w *Worker) handleAdminReconcileTask(ctx context.Context, _ []byte) error {
 	// so the full telegramChatAdmin (status + rights) each ID came from
 	// would otherwise be lost by the time toAdd is available.
 	byUserID := make(map[int64]telegramChatAdmin, len(telegramAdmins))
+	// botTelegramAdmins is this same tick's bot half of telegramAdmins —
+	// reused below by the bot_group_permissions reconcile (plan's own
+	// "zero additional Telegram API calls" design) instead of a second,
+	// independent sweep.
+	var botTelegramAdmins []telegramChatAdmin
 	for _, a := range telegramAdmins {
-		if !a.IsBot {
+		if a.IsBot {
+			botTelegramAdmins = append(botTelegramAdmins, a)
+		} else {
 			humanTelegramAdminIDs = append(humanTelegramAdminIDs, a.UserID)
 			byUserID[a.UserID] = a
 		}
@@ -164,7 +171,113 @@ func (w *Worker) handleAdminReconcileTask(ctx context.Context, _ []byte) error {
 		}
 	}
 
+	// bot_group_permissions drift: reuses this same tick's telegramAdmins
+	// (botTelegramAdmins, already fetched above) rather than a second sweep
+	// — see this task's own doc comment for why a shared tick is enough
+	// here (no extra Telegram call, no extra Redis cursor, no extra
+	// scheduled-task type). Unlike group_admins this compares against
+	// Postgres directly (w.pg.GetBotGroupPermissions), since botregistry's
+	// Redis candidate cache is a write-through mirror of it, not an
+	// independent source of truth to diff against.
+	if w.pg != nil {
+		recordedBotPerms, err := w.pg.GetBotGroupPermissions(ctx, groupID)
+		if err != nil {
+			w.log.Warn("admin reconcile: GetBotGroupPermissions failed", logger.Int64("group_id", groupID), logger.Error(err))
+		} else {
+			botDiffs := diffBotPermissions(botTelegramAdmins, recordedBotPerms)
+			for _, d := range botDiffs {
+				if err := w.registry.RecordGroupMembership(ctx, d.BotID, groupID, d.CanBan, d.CanMute, d.CanDelete, d.CanRestrict); err != nil {
+					w.log.Warn("admin reconcile: RecordGroupMembership failed",
+						logger.Int64("group_id", groupID), logger.Int64("bot_id", d.BotID), logger.Error(err))
+				}
+			}
+			if len(botDiffs) > 0 {
+				w.log.Info("admin reconcile: bot permission drift corrected",
+					logger.Int64("group_id", groupID), logger.Int("corrected", len(botDiffs)))
+				_ = w.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+					GroupID: groupID,
+					Action:  "admin_reconcile_bot_permissions",
+					Reason:  fmt.Sprintf("corrected %d bot_group_permissions row(s) to match Telegram", len(botDiffs)),
+				})
+			}
+		}
+	}
+
 	return nil
+}
+
+// botPermissionDiff is one bot's corrected bot_group_permissions row —
+// diffBotPermissions' equivalent of diffAdmins' plain []int64 add/remove
+// lists, except each bot here needs a values write (not just a
+// presence/absence signal), so this carries the derived booleans too.
+type botPermissionDiff struct {
+	BotID       int64
+	CanBan      bool
+	CanMute     bool
+	CanDelete   bool
+	CanRestrict bool
+}
+
+// diffBotPermissions is handleAdminReconcileTask's pure decision core for
+// bot_group_permissions — mirrors diffAdmins' own "pure function + thin
+// I/O wrapper" shape for direct unit testing without a live Telegram/
+// Postgres round trip. telegramBotAdmins is this tick's bot half of
+// getChatAdministrators (a.IsBot == true); recorded is the group's
+// current bot_group_permissions rows (shared/pgstore.GetBotGroupPermissions
+// — every bot ever registered for this group, admin or not).
+//
+// Mapping convention matches shared/groupsettings.PermissionsFromTelegramRights
+// (the same file's own doc comment on why): Telegram's single
+// CanRestrictMembers ("restrict, ban or unban chat members") covers this
+// table's can_ban, can_mute and can_restrict columns alike; CanDeleteMessages
+// covers can_delete independently.
+//
+// Returns exactly the rows that need a RecordGroupMembership write to bring
+// Postgres back in line with Telegram: a real-rights row for every
+// currently-admin bot whose recorded value doesn't already match (a bot with
+// no prior row at all counts as "doesn't match" too — same as diffAdmins
+// treating an unseen ID as toAdd), plus an all-false row for every
+// previously-recorded bot no longer in the admin list (demoted to plain
+// member, or removed — either way it can no longer act with elevated
+// rights). A bot whose recorded row already matches its real current rights
+// is left untouched — no-op, not a redundant write/log, mirroring diffAdmins'
+// own "only report actual drift" discipline.
+func diffBotPermissions(telegramBotAdmins []telegramChatAdmin, recorded []pgstore.BotGroupPermission) []botPermissionDiff {
+	recordedByBot := make(map[int64]pgstore.BotGroupPermission, len(recorded))
+	for _, p := range recorded {
+		recordedByBot[p.BotID] = p
+	}
+
+	stillAdmin := make(map[int64]bool, len(telegramBotAdmins))
+	var diffs []botPermissionDiff
+	for _, a := range telegramBotAdmins {
+		stillAdmin[a.UserID] = true
+		want := botPermissionDiff{
+			BotID:       a.UserID,
+			CanBan:      a.CanRestrictMembers,
+			CanMute:     a.CanRestrictMembers,
+			CanDelete:   a.CanDeleteMessages,
+			CanRestrict: a.CanRestrictMembers,
+		}
+		if have, ok := recordedByBot[a.UserID]; ok &&
+			have.CanBan == want.CanBan && have.CanMute == want.CanMute &&
+			have.CanDelete == want.CanDelete && have.CanRestrict == want.CanRestrict {
+			continue
+		}
+		diffs = append(diffs, want)
+	}
+
+	for _, p := range recorded {
+		if stillAdmin[p.BotID] {
+			continue
+		}
+		if !p.CanBan && !p.CanMute && !p.CanDelete && !p.CanRestrict {
+			continue
+		}
+		diffs = append(diffs, botPermissionDiff{BotID: p.BotID})
+	}
+
+	return diffs
 }
 
 // diffAdmins is handleAdminReconcileTask's pure decision core — extracted

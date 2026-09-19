@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/docker/docker/api/types/container"
@@ -57,9 +58,30 @@ const inboxSlot = "orchestrator"
 // simply sit there, authorized but never actually running, answering
 // nothing. loginsvc now calls this itself the moment its own login
 // succeeds (see services/userbot-login/loginsvc/service.go).
+// stopOp stops whichever running container is currently serving slot,
+// however it was started — an orchestrator-launched one (launchOp/
+// launchPoolOp's own "antispam-<service>-<slot>" name) or one of the
+// fixed docker-compose services (userbot-pool/userbot-pool-member, whose
+// container names carry no slot at all). Added 2026-09-08, explicit user
+// request ("/userbotlogin default close"): a login stuck asking for a
+// phone/code the admin can't currently answer was previously only
+// escapable by waiting out NatsAuthenticator's own 10-minute ask()
+// timeout — and even then, every fixed/launched userbot container runs
+// with RestartPolicy "unless-stopped" (see launchContainer below; the
+// compose-defined ones carry the equivalent compose-level policy), so the
+// process just immediately restarts and re-asks, forever. Docker's own
+// SIGTERM on ContainerStop is enough to actually break that loop: this
+// project's every service (bootstrap.Run) already cancels its own ctx on
+// SIGTERM, which unblocks shared/userbotlogin.WaitForReply's own
+// ctx-derived wait immediately (same code path a real timeout takes) —
+// and critically, an EXPLICITLY stopped "unless-stopped" container is the
+// one case Docker's own restart policy promises not to restart on its
+// own, so the loop actually ends instead of just running one iteration
+// faster.
 const (
 	launchOp     = "launch_userbot_login"
 	launchPoolOp = "launch_userbot_pool"
+	stopOp       = "stop_userbot"
 )
 
 // dockerNetworkEnv/dockerImageEnv name the two facts about the deployment
@@ -175,6 +197,24 @@ func (s *Service) dispatch(ctx context.Context, req userbotagent.Request) userbo
 		}
 		data, _ := json.Marshal(map[string]any{"container_id": containerID})
 		return userbotagent.Response{OK: true, Payload: data}
+	case stopOp:
+		var p struct {
+			Slot string `json:"slot"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil || strings.TrimSpace(p.Slot) == "" {
+			return errResponse(`invalid payload: need {"slot": "..."}`)
+		}
+		s.log.Info("orchestrator: handling op", logger.String("op", req.Op), logger.String("slot", p.Slot))
+		containerNames, err := s.stopContainerForSlot(ctx, p.Slot)
+		if err != nil {
+			return errResponse(err.Error())
+		}
+		if len(containerNames) == 0 {
+			data, _ := json.Marshal(map[string]any{"stopped": false})
+			return userbotagent.Response{OK: true, Payload: data}
+		}
+		data, _ := json.Marshal(map[string]any{"stopped": true, "container_names": containerNames})
+		return userbotagent.Response{OK: true, Payload: data}
 	default:
 		return errResponse(fmt.Sprintf("unknown op %q", req.Op))
 	}
@@ -241,6 +281,78 @@ func (s *Service) launchContainer(ctx context.Context, slot, targetService strin
 		logger.String("slot", slot), logger.String("service", targetService),
 		logger.String("container_id", resp.ID), logger.String("container_name", containerName))
 	return resp.ID, nil
+}
+
+// stopContainerForSlot finds every RUNNING userbot-pool/userbot-login
+// container currently carrying USERBOT_ACCOUNT_ID=slot and stops each one
+// (graceful SIGTERM, Docker's own default ContainerStop grace period — no
+// kill, no removal, matching every other service's own graceful-shutdown
+// path). Returns every container name actually stopped.
+//
+// Two real bugs found live on this function's first production use
+// (2026-09-08), both fixed here:
+//
+//  1. USERBOT_ACCOUNT_ID is a FLEET-WIDE default from the shared .env file
+//     (see .env.example's own USERBOT_ACCOUNT_ID=default) — every service
+//     in this compose file inherits it via env_file, whether or not it has
+//     anything to do with userbot login, because docker-compose's
+//     environment inheritance has no way to say "only services that care
+//     about this var see it." The original version of this function
+//     matched on that env var ALONE, so "/userbotlogin default close"
+//     matched literally any running container that had never overridden
+//     it — which orchestrator's OWN container never does, so it matched
+//     and stopped ITSELF mid-request (confirmed live: the reply to that
+//     exact call failed with "context canceled" because the process
+//     shutting down cancelled the very ctx the reply was about to use).
+//     Fixed by additionally requiring SERVICE to be "userbot-pool" or
+//     "userbot-login" — the only two binary modes that ever actually run
+//     a login flow — so a container merely inheriting the same fleet-wide
+//     default without being one of those two is never a candidate.
+//  2. More than one real container can legitimately share one slot at
+//     once — e.g. slot "member" is simultaneously the long-running
+//     userbot-pool-member service AND a userbot-login-member login-only
+//     container, both stuck asking for the same phone/code. The original
+//     version stopped only the FIRST match it found and returned — found
+//     live: "/userbotlogin member close" silently left userbot-pool-member
+//     still running and still re-asking every 10 minutes, because
+//     ContainerList happened to return userbot-login-member first. Fixed
+//     by stopping every match, not just one.
+//
+// Matching on env rather than container name is still deliberate:
+// launchContainer's own containers are named "antispam-<service>-<slot>",
+// but the fixed docker-compose services (userbot-pool, userbot-pool-member)
+// carry their slot only via USERBOT_ACCOUNT_ID, never in the container
+// name — a name-pattern match would silently miss those.
+func (s *Service) stopContainerForSlot(ctx context.Context, slot string) ([]string, error) {
+	containers, err := s.docker.ContainerList(ctx, container.ListOptions{})
+	if err != nil {
+		return nil, errors.Wrap(err, "list containers")
+	}
+	wantAccount := "USERBOT_ACCOUNT_ID=" + slot
+	var stopped []string
+	for _, c := range containers {
+		info, err := s.docker.ContainerInspect(ctx, c.ID)
+		if err != nil {
+			s.log.Warn("orchestrator: stop_userbot inspect failed — skipping this container",
+				logger.String("container_id", c.ID), logger.Error(err))
+			continue
+		}
+		if info.Config == nil {
+			continue
+		}
+		isUserbotService := slices.Contains(info.Config.Env, "SERVICE=userbot-pool") || slices.Contains(info.Config.Env, "SERVICE=userbot-login")
+		if !isUserbotService || !slices.Contains(info.Config.Env, wantAccount) {
+			continue
+		}
+		name := strings.TrimPrefix(info.Name, "/")
+		if err := s.docker.ContainerStop(ctx, c.ID, container.StopOptions{}); err != nil {
+			return stopped, errors.Wrapf(err, "stop container %s", name)
+		}
+		s.log.Info("orchestrator: stopped container for slot",
+			logger.String("slot", slot), logger.String("container_id", c.ID), logger.String("container_name", name))
+		stopped = append(stopped, name)
+	}
+	return stopped, nil
 }
 
 // forwardedEnv copies this process's own environment (identical env_file

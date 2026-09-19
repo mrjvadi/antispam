@@ -27,7 +27,9 @@ cmd.userbotlogin_usage: '{emoji:idea} <b>Online Assistant Guide</b>
 
   {emoji:arrow_right} <code>/userbotlogin name [id/name] [name]</code> — set an assistant''s own name
 
-  {emoji:arrow_right} <code>/userbotlogin [id] [value]</code> — answer the phone/code/password it asked for'
+  {emoji:arrow_right} <code>/userbotlogin [id] [value]</code> — answer the phone/code/password it asked for
+
+  {emoji:arrow_right} <code>/userbotlogin [id] close</code> — close a stuck login (stops its container, it stops asking)'
 cmd.userbotlogin_new_done: '{emoji:key} <b>New Assistant</b>
 
   ─── ❖ ───
@@ -41,6 +43,11 @@ cmd.userbotlogin_run_done: '› Assistant ( %[1]s )
 
   ›› Its container is up!'
 cmd.userbotlogin_run_failed: '{emoji:denied} Launching assistant «%[1]s» failed: %[2]s'
+cmd.userbotlogin_close_done: '› Assistant ( %[1]s )
+
+  ›› Closed — container(s) %[2]s were stopped and won''t come back up asking again on their own. Restart it anytime with <code>/userbotlogin run %[1]s</code>.'
+cmd.userbotlogin_close_not_running: '{emoji:success} Assistant ( %[1]s ) had no running container to begin with — nothing to close.'
+cmd.userbotlogin_close_failed: '{emoji:denied} Closing assistant «%[1]s» failed: %[2]s'
 cmd.userbotlogin_type_usage: 'Usage: <code>/userbotlogin type [id/name] [type]</code>'
 cmd.userbotlogin_type_not_found: '{emoji:denied} No fully logged-in assistant found for «%[1]s» — check the id/name, and that its login actually finished.'
 cmd.userbotlogin_type_unknown: '{emoji:denied} «%[1]s» isn''t a known assistant type. Known types: %[2]s'
@@ -1823,6 +1830,11 @@ cmd.purge_done: '› Group
 
   ›› [ %[1]d ] message(s) deleted!'
 cmd.purge_no_userbot_suffix: '{emoji:idea} The helper bot isn''t in this group — only the first 100 were deleted.'
+cmd.del_user_done: '› User ( {mention} )
+
+  ›› [ %[1]d ] of their messages were deleted!'
+cmd.del_user_failed: '{emoji:denied} Deleting this user''s messages failed.'
+cmd.del_user_no_userbot: '{emoji:idea} This feature (deleting a specific user''s messages) only works with a helper bot — there isn''t one in this group. Add one with /installhelper.'
 cmd.warns_header: '{emoji:warn} <b>Warnings for {mention}</b>
 
   ─── ❖ ───

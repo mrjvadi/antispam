@@ -1,5 +1,3 @@
-version: "3.9"
-
 x-common-environment: &common-environment
     NATS_URL: "nats://nats:4222"
     REDIS_ADDR: "redis:6379"
@@ -16,6 +14,31 @@ x-common-environment: &common-environment
     OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
     OTEL_ENABLED: "true"
     LOG_LEVEL: "debug"
+
+# Per-container resource ceilings (2026-09-12, explicit user request, same
+# day a real incident on the old server ran the host's RAM+swap to zero:
+# two concurrent `docker build`/`docker compose build` invocations, with
+# no container-level limits anywhere in this file, drove load average
+# past 100 and made even SSH itself time out). These are hard ceilings a
+# single runaway container can never cross (Docker OOM-kills THAT
+# container, not the host), not reservations and not a tight aggregate
+# budget — every light Go service measured live under real benchmark load
+# this session sat at ~30-50MB RSS / 1-8% of one core, so 200M/0.5 cpu is
+# 4-6x headroom for normal operation while still making one runaway
+# process's blast radius "that one container gets killed and restarted by
+# `restart: unless-stopped`," not "the whole host thrashes into swap."
+# Summed across every container's own ceiling this file defines, the
+# worst case (everything spiking at once, which normal operation never
+# does) approaches this host's own ~7.6GB RAM — deliberately, since the
+# point is capping any ONE container, not pre-allocating the whole box;
+# `docker compose up`/Compose Specification honors `deploy.resources.limits`
+# without swarm mode. Tune with real production memory data over time
+# rather than guessing further from here.
+x-common-deploy: &common-deploy
+  resources:
+    limits:
+      cpus: "0.5"
+      memory: 200M
 
 x-common: &common
   image: tg-moderation:dev
@@ -35,6 +58,7 @@ x-common: &common
     mongo:
       condition: service_healthy
   restart: unless-stopped
+  deploy: *common-deploy
 
 services:
 
@@ -51,6 +75,11 @@ services:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8222/healthz"]
       interval: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
 
   # 2026-08-29: swapped Redis for DragonflyDB at explicit user request
   # (multi-threaded, Redis-wire-protocol-compatible — verified against
@@ -85,6 +114,14 @@ services:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "--no-auth-warning", "ping"]
       interval: 5s
       retries: 5
+    # Ceiling set above --maxmemory=1gb (dataset cap already enforced by
+    # Dragonfly itself, see the flag's own comment above) to leave room
+    # for the process's own overhead beyond just the dataset it holds.
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1200M
 
   postgres:
     image: postgres:16-alpine
@@ -100,22 +137,62 @@ services:
       test: ["CMD-SHELL", "pg_isready -U tgmod -d tgmod"]
       interval: 5s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
 
   mongo:
     image: mongo:7
     command: ["--auth"]
+    # Without these the root user is never created on a fresh volume, so
+    # --auth locks everything out and every service fails to authenticate.
+    # Only applied on first init of an empty volume; a no-op afterwards.
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: "${MONGO_USER}"
+      MONGO_INITDB_ROOT_PASSWORD: "${MONGO_PASSWORD}"
     ports: ["127.0.0.1:27017:27017"]
     volumes: [mongo-data:/data/db]
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
       interval: 5s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+
+  # Self-hosted Telegram Bot API. Previously run by hand with a bare
+  # `docker run` outside this file, with no restart policy — so after a
+  # host reboot it stayed dead and every service crash-looped on
+  # "no valid BOT_TOKENS configured". It belongs here so it restarts with
+  # the stack. No ports published: services reach it in-network as
+  # TELEGRAM_API_BASE=http://telegram-bot-api:8081.
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:latest
+    environment:
+      TELEGRAM_API_ID: "${TELEGRAM_API_ID}"
+      TELEGRAM_API_HASH: "${TELEGRAM_API_HASH}"
+    volumes: [telegram-bot-api-data:/var/lib/telegram-bot-api]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
 
   jaeger:
     image: jaegertracing/all-in-one:1.57
     ports: ["127.0.0.1:16686:16686", "127.0.0.1:4318:4318"]
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.3"
+          memory: 200M
 
   prometheus:
     image: prom/prometheus:v2.52.0
@@ -127,6 +204,11 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --web.enable-lifecycle
+    deploy:
+      resources:
+        limits:
+          cpus: "0.3"
+          memory: 300M
 
   grafana:
     image: grafana/grafana:10.4.0
@@ -137,6 +219,11 @@ services:
     volumes:
       - grafana-data:/var/lib/grafana
       - ./infra/grafana/dashboard.json:/var/lib/grafana/dashboards/tgmod.json:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "0.3"
+          memory: 200M
 
   # ── Services ──────────────────────────────────────────────────────────────
   gateway:
@@ -235,7 +322,17 @@ services:
       SERVICE: nsfw-model
       NSFW_HTTP_PORT: "8001"
       BOT_TOKEN: "${BOT_TOKEN}"
-    ports: ["8001:8001"]
+    # No ports: published — nsfw-scanner reaches this over the internal
+    # Docker network (http://nsfw-model:8001). Publishing it exposed an
+    # unauthenticated inference endpoint to the whole internet.
+    # Heavier than the common 200M default (image classification, not a
+    # plain message-routing loop) — explicit override replaces the merged
+    # x-common-deploy default, per YAML merge-key precedence.
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
 
   utility-market:
     <<: *common
@@ -387,6 +484,11 @@ services:
       - caddy-config:/config
     depends_on:
       - gateway
+    deploy:
+      resources:
+        limits:
+          cpus: "0.2"
+          memory: 64M
 
 volumes:
   caddy-data:
@@ -396,3 +498,8 @@ volumes:
   postgres-data:
   mongo-data:
   grafana-data:
+  # Pre-existing volume holding the Bot API server's registered-bot state.
+  # external so Compose attaches the real one instead of creating a
+  # project-prefixed empty copy.
+  telegram-bot-api-data:
+    external: true

@@ -2,6 +2,7 @@ package cmdhandler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
 	"github.com/mrjvadi/antispamV2/shared/pgstore"
+	"github.com/mrjvadi/antispamV2/shared/userbotagent"
 )
 
 // resolveDeleteTargetMessageID picks /del's real target: the replied-to
@@ -61,6 +63,21 @@ func (h *Handler) handleDeleteCommand(ctx context.Context, event models.CommandE
 			// a second implementation.
 			return h.handlePurgeCommand(ctx, event, false)
 		}
+	} else if n, err := commands.Atoi(strings.TrimSpace(event.Args)); err == nil && n > 0 && event.TargetID != 0 {
+		// Reply + a count = delete up to N of THAT specific user's own
+		// messages (2026-09-09, explicit user request: "حذف ۱۰۰ روی یه
+		// ریپلای باید پیام‌های همون شخص رو ۱۰۰ تا پاک کنه" — replying
+		// then giving a count should delete that many of the replied-to
+		// person's messages, not an id/date range). event.TargetID is
+		// already "resolved from reply or @mention" by dispatcher — the
+		// exact same field every other target-a-user command already
+		// relies on, no new plumbing needed on that side. This has no
+		// Bot-API equivalent at all (a bot token can never filter a
+		// chat's history by sender), so it only ever works via a real
+		// MTProto account already present in the group — see
+		// handleDeleteUserMessagesCommand's own doc comment for the
+		// no-userbot failure path.
+		return h.handleDeleteUserMessagesCommand(ctx, event, n)
 	}
 
 	targetMsgID := resolveDeleteTargetMessageID(event.ReplyToID, event.Args)
@@ -93,6 +110,71 @@ func (h *Handler) handleDeleteCommand(ctx context.Context, event models.CommandE
 		Reason:   fmt.Sprintf("deleted message %d", targetMsgID),
 	})
 	return nil
+}
+
+// handleDeleteUserMessagesCommand implements "reply + count" — delete up
+// to limit of the replied-to user's own messages (see handleDeleteCommand's
+// call site for the full rationale). This has no Bot-API path at all: no
+// Bot-API method can filter a chat's history by sender, only a real
+// MTProto account can (userbot-pool's "purge_user" op, backed by
+// messages.search — see client.SearchUserMessageIDs' own doc comment). If
+// no userbot account is present in this group, this fails outright rather
+// than silently falling back to something else, since there is no
+// "something else" that could approximate this — deliberately different
+// from /purge's own no-userbot behavior (a capped Bot-API range delete
+// still makes sense there; a capped Bot-API SENDER-FILTERED delete does
+// not exist to fall back to here).
+//
+// Detached into its own goroutine — same "a real MTProto round trip must
+// never risk this command's own ack deadline" reasoning as
+// installhelper.go's finishInstallHelper split.
+func (h *Handler) handleDeleteUserMessagesCommand(ctx context.Context, event models.CommandEvent, limit int) error {
+	lang := h.langFor(ctx, event.ChatID)
+	go h.finishDeleteUserMessages(ctx, event, lang, limit)
+	return nil
+}
+
+func (h *Handler) finishDeleteUserMessages(ctx context.Context, event models.CommandEvent, lang locale.Lang, limit int) {
+	present, err := h.pg.UserbotPresentInGroup(ctx, event.ChatID)
+	if err != nil {
+		h.log.Warn("del: userbot presence check failed — attempting anyway", logger.Error(err), logger.Int64("group_id", event.ChatID))
+		present = true
+	}
+	if !present {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.del_user_no_userbot"))
+		return
+	}
+
+	slot, err := h.resolveHelperSlot(ctx)
+	if err != nil {
+		h.log.Warn("del: resolving helper account failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.del_user_no_userbot"))
+		return
+	}
+
+	payload := map[string]any{"chat_id": event.ChatID, "user_id": event.TargetID, "limit": limit}
+	respPayload, err := userbotagent.Call(ctx, h.js, slot, "purge_user", payload, userbotJoinTimeout)
+	if err != nil {
+		h.log.Warn("del: purge_user failed", logger.Error(err), logger.Int64("group_id", event.ChatID), logger.Int64("target_id", event.TargetID))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.del_user_failed"))
+		return
+	}
+	var resp struct {
+		Deleted int `json:"deleted"`
+	}
+	if jsonErr := json.Unmarshal(respPayload, &resp); jsonErr != nil {
+		h.log.Warn("del: parsing purge_user response failed", logger.Error(jsonErr), logger.Int64("group_id", event.ChatID))
+	}
+
+	h.cleanupCommandMessage(ctx, event)
+	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+		GroupID:  event.ChatID,
+		TargetID: event.TargetID,
+		ActorID:  event.UserID,
+		Action:   "del",
+		Reason:   fmt.Sprintf("deleted %d of target's own messages (requested up to %d)", resp.Deleted, limit),
+	})
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.del_user_done", resp.Deleted, locale.Mention(event.TargetID, h.userLabel(ctx, event.ChatID, event.TargetID))))
 }
 
 // handlePinCommand pins the replied-to message — /pin always requires a

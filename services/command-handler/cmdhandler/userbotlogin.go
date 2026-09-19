@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -134,6 +135,19 @@ func (h *Handler) handleUserbotloginCommand(ctx context.Context, event models.Co
 		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.userbotlogin_answer_usage"))
 		return
 	}
+	// "<slot> close" (2026-09-08 explicit user request) — its own reserved
+	// value in this same slot-first shape, not a seventh top-level verb
+	// like "new"/"run"/"type"/"name": the admin already knows this exact
+	// "/userbotlogin <slot> ..." form from every question this command
+	// itself asks (see natsauth.go's phoneQuestion/codeQuestion/
+	// passwordQuestion), so closing a stuck one this same way is the
+	// smallest possible thing to remember. See handleUserbotloginClose's
+	// own doc comment for why stopping the container (not just relaying
+	// a value) is what actually ends the retry loop.
+	if strings.EqualFold(value, "close") {
+		h.handleUserbotloginClose(ctx, event.ChatID, botID, lang, slot)
+		return
+	}
 
 	if err := userbotlogin.PublishReply(ctx, h.js, slot, value); err != nil {
 		h.log.Warn("userbotlogin: publish reply failed", logger.Error(err))
@@ -222,6 +236,48 @@ func cutPrefixFold(s, prefix string) (rest string, ok bool) {
 		return "", false
 	}
 	return s[len(prefix):], true
+}
+
+// handleUserbotloginClose asks services/orchestrator (the only service
+// with the Docker socket — see that package's own doc comment) to stop
+// whichever running container currently carries USERBOT_ACCOUNT_ID=slot,
+// however it was started (an orchestrator-launched login container or one
+// of the fixed docker-compose services). This is deliberately NOT just
+// userbotlogin.PublishReply with some reserved sentinel value: every
+// container in this fleet (including these) runs with an
+// "unless-stopped"-shaped restart policy, so a login stuck asking for a
+// phone/code the admin can't currently answer would otherwise just keep
+// restarting and re-asking every time NatsAuthenticator's own ask()
+// eventually times out (10 minutes) — relaying a value, even a special
+// one, doesn't touch that loop at all. Actually stopping the container
+// does: Docker's SIGTERM cancels this project's own service ctx
+// (bootstrap.Run's standard shutdown path), which unblocks
+// shared/userbotlogin.WaitForReply immediately if a question was pending,
+// AND an explicitly-stopped "unless-stopped" container is the one case
+// Docker's own restart policy promises not to bring back on its own — the
+// loop actually ends, not just runs one iteration faster.
+func (h *Handler) handleUserbotloginClose(ctx context.Context, chatID, botID int64, lang locale.Lang, slot string) {
+	payload := map[string]string{"slot": slot}
+	raw, err := userbotagent.Call(ctx, h.js, orchestratorInboxSlot, "stop_userbot", payload, userbotCallTimeout)
+	if err != nil {
+		h.log.Warn("userbotlogin close: orchestrator stop failed", logger.Error(err), logger.String("slot", slot))
+		h.replyDM(ctx, chatID, botID, locale.T(lang, "cmd.userbotlogin_close_failed", slot, err.Error()))
+		return
+	}
+	var resp struct {
+		Stopped        bool     `json:"stopped"`
+		ContainerNames []string `json:"container_names"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		h.log.Warn("userbotlogin close: malformed orchestrator response", logger.Error(err), logger.String("slot", slot))
+		h.replyDM(ctx, chatID, botID, locale.T(lang, "cmd.userbotlogin_close_failed", slot, err.Error()))
+		return
+	}
+	if !resp.Stopped {
+		h.replyDM(ctx, chatID, botID, locale.T(lang, "cmd.userbotlogin_close_not_running", slot))
+		return
+	}
+	h.replyDM(ctx, chatID, botID, locale.T(lang, "cmd.userbotlogin_close_done", slot, strings.Join(resp.ContainerNames, "، ")))
 }
 
 // handleUserbotloginRun (re-)launches the container for an already-known

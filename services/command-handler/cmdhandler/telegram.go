@@ -268,6 +268,35 @@ func (h *Handler) getChatTitle(ctx context.Context, groupID int64) (string, erro
 	return result.Title, nil
 }
 
+// getChatUsername returns a group's own public @username via a live
+// getChat call ("" when the group has none — a private group, or a public
+// one that hasn't set one) — same shape/precedent as getChatTitle just
+// above. Used by /installhelper (2026-09-09) to decide whether the
+// userbot should join via a plain username (client.JoinPublicUsername,
+// services/userbot-pool's "join_username" op) instead of generating an
+// invite link — see that op's own doc comment for why a public group's
+// own username is preferred over an invite-hash link when one exists.
+func (h *Handler) getChatUsername(ctx context.Context, groupID int64) (string, error) {
+	if h.botToken == "" {
+		return "", fmt.Errorf("no bot token configured for getChat")
+	}
+
+	q := neturl.Values{}
+	q.Set("chat_id", fmt.Sprintf("%d", groupID))
+	raw, err := telegramapi.FetchJSON(ctx, h.httpClient, h.telegramAPIBase(), h.botToken, "getChat", q, 0)
+	if err != nil {
+		return "", err
+	}
+
+	var result struct {
+		Username string `json:"username"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", err
+	}
+	return result.Username, nil
+}
+
 // botNumericID returns this bot's own numeric Telegram id, resolved once
 // via getMe and cached for the process lifetime — same shape and same
 // justification as botUsername just above (a bot's id can never change

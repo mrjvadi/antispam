@@ -160,6 +160,75 @@ func (c *Client) JoinOrResolve(ctx context.Context, invite string) (groupID int6
 	return c.ResolveInvite(ctx, invite)
 }
 
+// JoinPublicUsername resolves a public group's own @username (no leading
+// "@") and joins it via channels.joinChannel — the correct MTProto
+// mechanism for a group that already has a public username, as opposed
+// to JoinByInvite's private-invite-hash path (messages.importChatInvite).
+//
+// Added 2026-09-09: /installhelper always created a fresh
+// createChatInviteLink and joined via that hash, even for a group that
+// already has a public username — found live, this self-hosted Bot API
+// server's invite-hash links for an already-public group came back
+// INVITE_HASH_EXPIRED on the very first join attempt, every single time,
+// even brand-new links (not a "the link went stale" problem — the
+// mechanism itself doesn't work reliably for this case on this server).
+// A public group's own username is a simpler, always-available join path
+// that sidesteps invite-link generation — and any quirk in it — entirely.
+// installhelper.go now prefers this path whenever the target group has a
+// username, falling back to the invite-link path only when it doesn't.
+func (c *Client) JoinPublicUsername(ctx context.Context, username string) (groupID int64, title string, channel *tg.InputChannel, err error) {
+	username = strings.TrimPrefix(strings.TrimSpace(username), "@")
+	if username == "" {
+		return 0, "", nil, errors.New("join public username: empty username")
+	}
+	var result tg.MessagesChatInviteJoinResultClass
+	err = withFloodWait(ctx, func() error {
+		resolved, resolveErr := c.raw.ContactsResolveUsername(ctx, &tg.ContactsResolveUsernameRequest{Username: username})
+		if resolveErr != nil {
+			return resolveErr
+		}
+		peerChannel, ok := resolved.Peer.(*tg.PeerChannel)
+		if !ok {
+			return errors.New("resolved username is not a channel/supergroup")
+		}
+		var ch *tg.Channel
+		for _, resolvedChat := range resolved.Chats {
+			if channelVal, ok := resolvedChat.(*tg.Channel); ok && channelVal.ID == peerChannel.ChannelID {
+				ch = channelVal
+				break
+			}
+		}
+		if ch == nil {
+			return errors.New("resolved username has no matching channel with an access hash")
+		}
+		input := &tg.InputChannel{ChannelID: ch.ID, AccessHash: ch.AccessHash}
+		joinResult, joinErr := c.raw.ChannelsJoinChannel(ctx, input)
+		if joinErr != nil {
+			return joinErr
+		}
+		result = joinResult
+		return nil
+	})
+	if err != nil {
+		return 0, "", nil, errors.Wrap(err, "join public username")
+	}
+	joinedOk, isOk := result.(*tg.MessagesChatInviteJoinResultOk)
+	if !isOk {
+		// *tg.MessagesChatInviteJoinResultWebView (a join gated behind a
+		// webview flow this account can't complete headlessly) or an
+		// unrecognized future variant — surfaced as a clear error rather
+		// than silently treated as success.
+		return 0, "", nil, errors.Errorf("join did not complete immediately (got %T) — this group's join flow needs manual handling", result)
+	}
+	ch, ok := extractChannel(joinedOk.Updates)
+	if !ok {
+		return 0, "", nil, errors.New("join succeeded but no channel found in the resulting updates")
+	}
+	channel = &tg.InputChannel{ChannelID: ch.ID, AccessHash: ch.AccessHash}
+	c.cacheChannel(channel)
+	return ch.ID, ch.Title, channel, nil
+}
+
 // InviteUserByUsername resolves username (a bare @handle, no leading "@")
 // to a real Telegram user and adds them to channel via
 // channels.inviteToChannel — the one MTProto call this project has a real
@@ -591,6 +660,95 @@ const maxDeleteMessagesPerCall = 100
 // specific ids landed, so "sent" is the practical count this project's
 // purge confirmations report, same assumption the existing Bot-API path
 // already makes.
+// resolveParticipantUser looks up a channel member's full *tg.User (most
+// importantly its AccessHash) via channels.getParticipant. Needed because
+// SearchUserMessageIDs' own messages.search call requires a real
+// InputPeerUser with a valid access hash for its FromID filter, and a bare
+// numeric user id alone (access_hash 0) is not a valid InputPeer for that
+// call the way it can be for a channel-scoped lookup like this one —
+// channels.getParticipant accepts a bare id specifically because it's
+// asking "is this id a member of THIS channel", which Telegram can answer
+// without the caller already knowing the hash.
+func (c *Client) resolveParticipantUser(ctx context.Context, channel *tg.InputChannel, userID int64) (*tg.User, error) {
+	var full *tg.ChannelsChannelParticipant
+	err := withFloodWait(ctx, func() error {
+		resp, innerErr := c.raw.ChannelsGetParticipant(ctx, &tg.ChannelsGetParticipantRequest{
+			Channel:     channel,
+			Participant: &tg.InputPeerUser{UserID: userID},
+		})
+		if innerErr != nil {
+			return innerErr
+		}
+		full = resp
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "get participant")
+	}
+	for _, u := range full.Users {
+		if user, ok := u.(*tg.User); ok && user.ID == userID {
+			return user, nil
+		}
+	}
+	return nil, errors.New("participant lookup returned no matching user")
+}
+
+// SearchUserMessageIDs returns up to limit message ids sent by userID in
+// channel, most recent first, via messages.search with a FromID filter —
+// the only MTProto mechanism (real account, not Bot API — no Bot API call
+// can filter a chat's message history by sender at all) capable of
+// answering "which of this group's messages came from this specific
+// user". Added 2026-09-09 (explicit user request: replying to a user and
+// giving /del or /purge a count should delete that many of THEIR
+// messages, not an arbitrary range). limit is also the hard cap on how
+// many ids this returns — a caller wanting "all of this user's messages"
+// still passes an explicit, bounded number, matching maxDeleteMessagesPerRequest's
+// own "no request this large by accident" reasoning in agentpolicy.go.
+func (c *Client) SearchUserMessageIDs(ctx context.Context, channel *tg.InputChannel, userID int64, limit int) ([]int, error) {
+	user, err := c.resolveParticipantUser(ctx, channel, userID)
+	if err != nil {
+		return nil, errors.Wrap(err, "resolve target user")
+	}
+	peer := &tg.InputPeerChannel{ChannelID: channel.ChannelID, AccessHash: channel.AccessHash}
+	fromPeer := &tg.InputPeerUser{UserID: user.ID, AccessHash: user.AccessHash}
+
+	var ids []int
+	err = withFloodWait(ctx, func() error {
+		result, searchErr := c.raw.MessagesSearch(ctx, &tg.MessagesSearchRequest{
+			Peer:   peer,
+			FromID: fromPeer,
+			Filter: &tg.InputMessagesFilterEmpty{},
+			Limit:  limit,
+		})
+		if searchErr != nil {
+			return searchErr
+		}
+		var msgs []tg.MessageClass
+		switch v := result.(type) {
+		case *tg.MessagesMessages:
+			msgs = v.Messages
+		case *tg.MessagesMessagesSlice:
+			msgs = v.Messages
+		case *tg.MessagesChannelMessages:
+			msgs = v.Messages
+		}
+		ids = make([]int, 0, len(msgs))
+		for _, m := range msgs {
+			if msg, ok := m.(*tg.Message); ok {
+				ids = append(ids, msg.ID)
+			}
+			if len(ids) >= limit {
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "search user messages")
+	}
+	return ids, nil
+}
+
 func (c *Client) DeleteMessages(ctx context.Context, channel *tg.InputChannel, ids []int) (deleted int, err error) {
 	for start := 0; start < len(ids); start += maxDeleteMessagesPerCall {
 		end := min(start+maxDeleteMessagesPerCall, len(ids))

@@ -10,6 +10,7 @@ import (
 
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
+	"github.com/mrjvadi/antispamV2/shared/pgstore"
 )
 
 // adminreconcile_test.go covers plan 037's admin reconciliation sweep.
@@ -171,5 +172,116 @@ func TestPermissionsForReconciledAdmin_MissingLookupIsZero(t *testing.T) {
 	// must degrade to no permissions, never a guess.
 	if got := permissionsForReconciledAdmin(telegramChatAdmin{}); got != 0 {
 		t.Fatalf("zero-value admin = %d, want 0", got)
+	}
+}
+
+// diffBotPermissions covers the bot_group_permissions half of the sweep
+// (this task's whole point): unlike diffAdmins' plain add/remove ID lists,
+// each result here carries the real per-capability rights Telegram
+// reported, not a hardcoded true/false block.
+
+func TestDiffBotPermissions_PartialRightsNotApproximated(t *testing.T) {
+	// The exact live bug this closes: a bot with can_delete_messages=true,
+	// can_restrict_members=false must be written as exactly that — not
+	// rounded up to all-true or down to all-false.
+	got := diffBotPermissions(
+		[]telegramChatAdmin{{UserID: 8835321982, IsBot: true, CanDeleteMessages: true, CanRestrictMembers: false}},
+		[]pgstore.BotGroupPermission{{BotID: 8835321982, CanBan: false, CanMute: false, CanDelete: false, CanRestrict: false}},
+	)
+	if len(got) != 1 {
+		t.Fatalf("got %d diffs, want 1: %+v", len(got), got)
+	}
+	want := botPermissionDiff{BotID: 8835321982, CanBan: false, CanMute: false, CanDelete: true, CanRestrict: false}
+	if got[0] != want {
+		t.Errorf("diff = %+v, want %+v", got[0], want)
+	}
+}
+
+func TestDiffBotPermissions_NewBotGetsRealRights(t *testing.T) {
+	// No prior recorded row at all (e.g. this reconcile pass is the first
+	// thing to ever see this bot) still counts as drift — same as
+	// diffAdmins treating an unseen ID as toAdd.
+	got := diffBotPermissions(
+		[]telegramChatAdmin{{UserID: 42, IsBot: true, CanDeleteMessages: true, CanRestrictMembers: true}},
+		nil,
+	)
+	if len(got) != 1 {
+		t.Fatalf("got %d diffs, want 1: %+v", len(got), got)
+	}
+	want := botPermissionDiff{BotID: 42, CanBan: true, CanMute: true, CanDelete: true, CanRestrict: true}
+	if got[0] != want {
+		t.Errorf("diff = %+v, want %+v", got[0], want)
+	}
+}
+
+func TestDiffBotPermissions_DroppedAdminGetsZeroed(t *testing.T) {
+	// A bot previously recorded with real permissions but no longer even
+	// in the admin list (demoted to plain member, or removed outright)
+	// must be zeroed out — it can't act with elevated rights any more.
+	got := diffBotPermissions(
+		nil,
+		[]pgstore.BotGroupPermission{{BotID: 99, CanBan: true, CanMute: true, CanDelete: true, CanRestrict: true}},
+	)
+	if len(got) != 1 {
+		t.Fatalf("got %d diffs, want 1: %+v", len(got), got)
+	}
+	want := botPermissionDiff{BotID: 99}
+	if got[0] != want {
+		t.Errorf("diff = %+v, want %+v (all false)", got[0], want)
+	}
+}
+
+func TestDiffBotPermissions_AlreadyZeroedDroppedBotIsNoOp(t *testing.T) {
+	// A previously-demoted bot already recorded as all-false must not
+	// trigger a redundant write/log every single tick forever.
+	got := diffBotPermissions(
+		nil,
+		[]pgstore.BotGroupPermission{{BotID: 99}},
+	)
+	if len(got) != 0 {
+		t.Errorf("got %d diffs, want 0 (already zeroed): %+v", len(got), got)
+	}
+}
+
+func TestDiffBotPermissions_MatchingRecordIsNoOp(t *testing.T) {
+	// A bot whose recorded row already matches its real current Telegram
+	// rights must not be re-written or re-logged every tick — quiet unless
+	// something actually moved, same discipline as diffAdmins/
+	// handleAdminReconcileTask's own toAdd/toRemove logging gate.
+	got := diffBotPermissions(
+		[]telegramChatAdmin{{UserID: 7, IsBot: true, CanDeleteMessages: true, CanRestrictMembers: false}},
+		[]pgstore.BotGroupPermission{{BotID: 7, CanBan: false, CanMute: false, CanDelete: true, CanRestrict: false}},
+	)
+	if len(got) != 0 {
+		t.Errorf("got %d diffs, want 0 (already matches): %+v", len(got), got)
+	}
+}
+
+func TestDiffBotPermissions_MixedAddChangeAndRemove(t *testing.T) {
+	telegramBotAdmins := []telegramChatAdmin{
+		{UserID: 1, IsBot: true, CanDeleteMessages: true, CanRestrictMembers: true},  // unchanged, already recorded correctly
+		{UserID: 2, IsBot: true, CanDeleteMessages: false, CanRestrictMembers: true}, // drifted: recorded delete=true, real=false
+	}
+	recorded := []pgstore.BotGroupPermission{
+		{BotID: 1, CanBan: true, CanMute: true, CanDelete: true, CanRestrict: true},
+		{BotID: 2, CanBan: true, CanMute: true, CanDelete: true, CanRestrict: true},
+		{BotID: 3, CanBan: true, CanMute: true, CanDelete: true, CanRestrict: true}, // no longer an admin at all
+	}
+	got := diffBotPermissions(telegramBotAdmins, recorded)
+	if len(got) != 2 {
+		t.Fatalf("got %d diffs, want 2: %+v", len(got), got)
+	}
+	byBot := make(map[int64]botPermissionDiff, len(got))
+	for _, d := range got {
+		byBot[d.BotID] = d
+	}
+	if d, ok := byBot[2]; !ok || d.CanDelete || !d.CanBan || !d.CanMute || !d.CanRestrict {
+		t.Errorf("bot 2 diff = %+v, want CanBan/CanMute/CanRestrict=true CanDelete=false", d)
+	}
+	if d, ok := byBot[3]; !ok || (d != (botPermissionDiff{BotID: 3})) {
+		t.Errorf("bot 3 diff = %+v, want all-false zeroing", d)
+	}
+	if _, ok := byBot[1]; ok {
+		t.Errorf("bot 1 should be a no-op (already matches), got a diff")
 	}
 }

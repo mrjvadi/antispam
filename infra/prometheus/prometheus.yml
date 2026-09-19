@@ -1,0 +1,48 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yaml
+
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      - targets: ["gateway:9090"]
+
+  - job_name: dispatcher
+    static_configs:
+      - targets: ["dispatcher:9090"]
+
+  - job_name: message-analyzer
+    static_configs:
+      - targets: ["message-analyzer:9090"]
+
+  - job_name: command-handler
+    static_configs:
+      - targets: ["command-handler:9090"]
+
+  - job_name: events-manager
+    static_configs:
+      - targets: ["events-manager:9090"]
+
+  - job_name: sybil-detection
+    static_configs:
+      - targets: ["sybil-detection:9090"]
+
+  - job_name: nsfw-scanner
+    static_configs:
+      - targets: ["nsfw-scanner:9090"]
+
+  - job_name: utility-market
+    static_configs:
+      - targets: ["utility-market:9090"]
+
+  - job_name: action-worker
+    static_configs:
+      - targets: ["action-worker:9090"]
+
+  - job_name: nats
+    static_configs:
+      - targets: ["nats:8222"]
+    metrics_path: /metrics

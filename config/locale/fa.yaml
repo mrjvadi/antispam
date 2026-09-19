@@ -27,7 +27,9 @@ cmd.userbotlogin_usage: '{emoji:idea} <b>راهنمای دستیار آنلای�
 
   {emoji:arrow_right} <code>/userbotlogin name [شناسه/اسم] [اسم]</code> — تعیین اسم یه دستیار
 
-  {emoji:arrow_right} <code>/userbotlogin [شناسه] [مقدار]</code> — پاسخ به شماره/کد/رمزی که دستیار خواسته'
+  {emoji:arrow_right} <code>/userbotlogin [شناسه] [مقدار]</code> — پاسخ به شماره/کد/رمزی که دستیار خواسته
+
+  {emoji:arrow_right} <code>/userbotlogin [شناسه] close</code> — بستن یه لاگین گیرکرده (کانتینرش متوقف می‌شه، دیگه سؤال نمی‌پرسه)'
 cmd.userbotlogin_new_done: '{emoji:key} <b>دستیار جدید</b>
 
   ─── ❖ ───
@@ -41,6 +43,11 @@ cmd.userbotlogin_run_done: '› دستیار ( %[1]s )
 
   ›› کانتینرش بالا اومد!'
 cmd.userbotlogin_run_failed: '{emoji:denied} راه‌اندازی دستیار «%[1]s» با خطا مواجه شد: %[2]s'
+cmd.userbotlogin_close_done: '› دستیار ( %[1]s )
+
+  ›› بسته شد — کانتینر(های) %[2]s متوقف شدن و دیگه خودشون بالا نمیان و دوباره سؤال نمی‌پرسن. هر وقت خواستی، با <code>/userbotlogin run %[1]s</code> دوباره راهش بنداز.'
+cmd.userbotlogin_close_not_running: '{emoji:success} دستیار ( %[1]s ) از قبل هیچ کانتینر در حال اجرایی نداشت — چیزی برای بستن نبود.'
+cmd.userbotlogin_close_failed: '{emoji:denied} بستن دستیار «%[1]s» با خطا مواجه شد: %[2]s'
 cmd.userbotlogin_type_usage: 'استفاده: <code>/userbotlogin type [شناسه/اسم] [نوع]</code>'
 cmd.userbotlogin_type_not_found: '{emoji:denied} هیچ دستیار کاملاً لاگین‌شده‌ای با «%[1]s» پیدا نشد — شناسه/اسم رو چک کن، و اینکه لاگینش واقعاً تموم شده باشه.'
 cmd.userbotlogin_type_unknown: '{emoji:denied} «%[1]s» نوع شناخته‌شده‌ای نیست. نوع‌های موجود: %[2]s'
@@ -1823,6 +1830,11 @@ cmd.purge_done: '› گروه
 
   ›› [ %[1]d ] پیام حذف شد!'
 cmd.purge_no_userbot_suffix: '{emoji:idea} ربات کمکی تو این گروه نیست، فقط ۱۰۰ تای اول حذف شد.'
+cmd.del_user_done: '› کاربر ( {mention} )
+
+  ›› [ %[1]d ] پیام ازش حذف شد!'
+cmd.del_user_failed: '{emoji:denied} حذف پیام‌های این کاربر با خطا مواجه شد.'
+cmd.del_user_no_userbot: '{emoji:idea} این قابلیت (حذف پیام‌های یه کاربر خاص) فقط با ربات کمکی کار می‌کنه — تو این گروه ربات کمکی نیست. با /installhelper اضافه‌ش کن.'
 cmd.warns_header: '{emoji:warn} <b>اخطارهای {mention}</b>
 
   ─── ❖ ───

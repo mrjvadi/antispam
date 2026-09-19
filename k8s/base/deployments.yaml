@@ -1,0 +1,669 @@
+---
+# ── Shared ConfigMap (همه podها این رو mount میکنن) ──────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shared-config
+  namespace: tg-moderation
+data:
+  NATS_URL: "nats://nats.tg-moderation.svc.cluster.local:4222"
+  NATS_STREAM: "TELEGRAM"
+  NATS_PUBLISH_TIMEOUT: "500ms"
+  NATS_ACK_WAIT: "30s"
+  NATS_MAX_DELIVER: "5"
+  NATS_MAX_ACK_PENDING: "1000"
+  REDIS_ADDR: "redis.tg-moderation.svc.cluster.local:6379"
+  REDIS_DB: "0"
+  REDIS_DEDUP_TTL: "120s"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger-collector.observability.svc.cluster.local:4318"
+  OTEL_ENABLED: "true"
+  LOG_LEVEL: "info"
+  # Analyzer tuning
+  CROSS_GROUP_THRESHOLD: "3"
+  CROSS_GROUP_TTL: "120s"
+  LONG_TEXT_THRESHOLD: "4000"
+  MAX_LINKS_ALLOWED: "3"
+  FLOOD_MAX_MSGS: "10"
+  FLOOD_WINDOW: "10s"
+  # Sybil
+  RAID_THRESHOLD: "10"
+  RAID_WINDOW: "10s"
+  LOCK_DURATION: "300s"
+  # Market
+  MARKET_SYMBOLS: "BTC,ETH,BNB,SOL,XAU"
+  BINANCE_INTERVAL: "30s"
+  MARKET_PRICE_TTL: "60s"
+  # NSFW
+  NSFW_INFERENCE_URL: "http://nsfw-model.tg-moderation.svc.cluster.local:8001/predict"
+  NSFW_INFERENCE_TIMEOUT: "10s"
+  # Locale (only locale-service reads LOCALE_LANG_DIR; not set here since it
+  # requires a volume/ConfigMap mount — add it directly on that Deployment's
+  # env if the override feature is used. Every service works with it unset.)
+  # The repo's settings/ folder (README there) is the canonical local
+  # source for this — e.g. `kubectl create configmap locale-settings
+  # --from-file=settings/` and mount it on locale-service's Deployment at
+  # LOCALE_LANG_DIR's path, same fa.json/en.json/emoji.json/commands.json/
+  # extra/ layout docker-compose already mounts directly.
+  LOCALE_RELOAD_INTERVAL: "15m"
+
+---
+# ── Gateway Deployment ────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: tg-moderation
+  labels: {app: gateway}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: gateway}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  template:
+    metadata:
+      labels: {app: gateway}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - name: SERVICE
+              value: gateway
+            - name: HTTP_PORT
+              value: "8080"
+            # `tg-moderation-runtime` is created out-of-band by the operator or
+            # ExternalSecrets. Never commit its values to this repository.
+            - name: TELEGRAM_SECRET_TOKEN
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: TELEGRAM_SECRET_TOKEN}
+            - name: BOT_TOKEN_BOT1
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT1, optional: true}
+            - name: BOT_TOKEN_BOT2
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT2, optional: true}
+            - name: BOT_TOKEN_BOT3
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT3, optional: true}
+            - name: BOT_TOKEN_BOT4
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT4, optional: true}
+            - name: BOT_TOKEN_BOT5
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT5, optional: true}
+            - name: BOT_TOKEN_BOT6
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT6, optional: true}
+            - name: BOT_TOKEN_BOT7
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT7, optional: true}
+            - name: BOT_TOKEN_BOT8
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT8, optional: true}
+            - name: BOT_TOKEN_BOT9
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT9, optional: true}
+            - name: BOT_TOKEN_BOT10
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN_BOT10, optional: true}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          # NSFW model downloads Telegram files and therefore needs the
+          # externally provisioned bot token, never a literal value.
+          # The scanner itself also needs this token for model requests.
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 9090}
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "200m", memory: "128Mi"}
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 5
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65534
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: tg-moderation
+spec:
+  selector: {app: gateway}
+  ports:
+    - {name: http, port: 80, targetPort: 8080}
+
+---
+# ── Dispatcher Deployment ─────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dispatcher
+  namespace: tg-moderation
+  labels: {app: dispatcher}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: dispatcher}
+  template:
+    metadata:
+      labels: {app: dispatcher}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: dispatcher}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "100m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}
+          ports:
+            - {name: metrics, containerPort: 9090}
+
+---
+# ── Message Analyzer — با KEDA scaler ────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: message-analyzer
+  namespace: tg-moderation
+  labels: {app: message-analyzer}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: message-analyzer}
+  template:
+    metadata:
+      labels: {app: message-analyzer}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: message-analyzer}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          volumeMounts:
+            - {name: profanity, mountPath: /etc/profanity, readOnly: true}
+          resources:
+            requests: {cpu: "100m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}
+          ports:
+            - {name: metrics, containerPort: 9090}
+      volumes:
+        - name: profanity
+          configMap: {name: profanity-list}
+
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: message-analyzer-scaler
+  namespace: tg-moderation
+spec:
+  scaleTargetRef: {name: message-analyzer}
+  minReplicaCount: 2
+  maxReplicaCount: 20
+  cooldownPeriod: 30
+  triggers:
+    - type: nats-jetstream
+      metadata:
+        natsServerMonitoringEndpoint: "nats.tg-moderation.svc.cluster.local:8222"
+        account: "$G"
+        stream: "TELEGRAM"
+        consumer: "message-analyzer"
+        lagThreshold: "100"
+
+---
+# ── Command Handler ────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: command-handler
+  namespace: tg-moderation
+  labels: {app: command-handler}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: command-handler}
+  template:
+    metadata:
+      labels: {app: command-handler}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: command-handler}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "200m", memory: "128Mi"}
+
+---
+# ── Sybil Detection ────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sybil-detection
+  namespace: tg-moderation
+  labels: {app: sybil-detection}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: sybil-detection}
+  template:
+    metadata:
+      labels: {app: sybil-detection}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: sybil-detection}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "200m", memory: "128Mi"}
+
+---
+# ── NSFW Scanner ──────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nsfw-scanner
+  namespace: tg-moderation
+  labels: {app: nsfw-scanner}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: nsfw-scanner}
+  template:
+    metadata:
+      labels: {app: nsfw-scanner}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: nsfw-scanner}
+            - name: BOT_TOKEN
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "200m", memory: "256Mi"}
+          limits: {cpu: "2", memory: "2Gi"}  # GPU-heavy
+
+---
+# ── NSFW Model Deployment ────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nsfw-model
+  namespace: tg-moderation
+  labels: {app: nsfw-model}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: nsfw-model}
+  template:
+    metadata:
+      labels: {app: nsfw-model}
+    spec:
+      containers:
+        - name: model
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: nsfw-model}
+            - {name: NSFW_HTTP_PORT, value: "8001"}
+            - name: BOT_TOKEN
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKEN}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          ports:
+            - {name: http, containerPort: 8001}
+          livenessProbe:
+            httpGet: {path: /health, port: 8001}
+            initialDelaySeconds: 10
+          readinessProbe:
+            httpGet: {path: /health, port: 8001}
+            initialDelaySeconds: 5
+          resources:
+            requests: {cpu: "200m", memory: "512Mi"}
+            limits: {cpu: "2", memory: "2Gi"}
+
+---
+# ── Events Manager Deployment ────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: events-manager
+  namespace: tg-moderation
+  labels: {app: events-manager}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: events-manager}
+  template:
+    metadata:
+      labels: {app: events-manager}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: events-manager}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "100m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}
+
+---
+# ── Utility Market ─────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: utility-market
+  namespace: tg-moderation
+  labels: {app: utility-market}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: utility-market}
+  template:
+    metadata:
+      labels: {app: utility-market}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: utility-market}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+          limits: {cpu: "200m", memory: "128Mi"}
+
+---
+# ── Behavior Analyzer ────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: behavior-analyzer
+  namespace: tg-moderation
+  labels: {app: behavior-analyzer}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: behavior-analyzer}
+  template:
+    metadata:
+      labels: {app: behavior-analyzer}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: behavior-analyzer}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "200m", memory: "128Mi"}
+
+---
+# ── Action Worker ─────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: action-worker
+  namespace: tg-moderation
+  labels: {app: action-worker}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: action-worker}
+  template:
+    metadata:
+      labels: {app: action-worker}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: action-worker}
+            - name: BOT_TOKENS
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: BOT_TOKENS}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "100m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}
+          ports:
+            - {name: metrics, containerPort: 9090}
+
+---
+# ── Data Fetcher ───────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-fetcher
+  namespace: tg-moderation
+  labels: {app: data-fetcher}
+spec:
+  replicas: 1  # singleton — فقط یه instance قیمت fetch کنه
+  selector:
+    matchLabels: {app: data-fetcher}
+  template:
+    metadata:
+      labels: {app: data-fetcher}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: data-fetcher}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+          limits: {cpu: "200m", memory: "128Mi"}
+
+---
+# ── Locale Service ───────────────────────────────────────────────────────────
+# Singleton — the sole owner of LOCALE_LANG_DIR (mount a ConfigMap/volume of
+# *.json overrides here if that feature is used); publishes the merged
+# catalog over JetStream KV for every other deployment's shared/locale.Watch
+# to pick up. No LOCALE_LANG_DIR mount is required at all: every service
+# ships the embedded fa/en catalog and works correctly with none configured.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: locale-service
+  namespace: tg-moderation
+  labels: {app: locale-service}
+spec:
+  replicas: 1  # singleton — one writer for the catalog KV bucket is enough
+  selector:
+    matchLabels: {app: locale-service}
+  template:
+    metadata:
+      labels: {app: locale-service}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: locale-service}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "25m", memory: "32Mi"}
+            limits: {cpu: "100m", memory: "64Mi"}
+
+---
+# ── Group Intelligence Deployment (plan 011 §18 Phase C, plans 049/053/056/060) ─
+# A durable JetStream consumer on v1.tg.message.observed — noncritical
+# per §8.4 (log-and-continue on any per-event Redis error once running),
+# but its own startup config (GROUPINTEL_HMAC_KEY above all — uid_hash
+# cannot be computed without it) is fail-fast, matching every other
+# consumer that needs a required secret (see gateway's
+# TELEGRAM_SECRET_TOKEN above). Every other GROUPINTEL_* tunable
+# (giservice/config.go's own LoadConfig) has a safe default and is left
+# unset here, same precedent as command-handler/sybil-detection leaving
+# their own tunables on defaults rather than duplicating every value into
+# this manifest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: group-intelligence
+  namespace: tg-moderation
+  labels: {app: group-intelligence}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: group-intelligence}
+  template:
+    metadata:
+      labels: {app: group-intelligence}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      containers:
+        - name: worker
+          image: yourregistry/tg-moderation:latest
+          env:
+            - {name: SERVICE, value: group-intelligence}
+            - name: GROUPINTEL_HMAC_KEY
+              valueFrom:
+                secretKeyRef: {name: tg-moderation-runtime, key: GROUPINTEL_HMAC_KEY}
+          envFrom:
+            - configMapRef: {name: shared-config}
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "200m", memory: "128Mi"}
+
+---
+# ── NSFW Model Service ────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: nsfw-model
+  namespace: tg-moderation
+spec:
+  selector: {app: nsfw-model}
+  ports:
+    - {name: http, port: 8001, targetPort: 8001}
+
+---
+# ── Availability and scaling safeguards ──────────────────────────────────────
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+  namespace: tg-moderation
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app: gateway}}
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: events-manager
+  namespace: tg-moderation
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app: events-manager}}
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: action-worker
+  namespace: tg-moderation
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app: action-worker}}
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway
+  namespace: tg-moderation
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: gateway}
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: action-worker
+  namespace: tg-moderation
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: action-worker}
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+
+---
+# ── Ingress (فقط gateway expose میشه) ─────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gateway-ingress
+  namespace: tg-moderation
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [bot.yourdomain.com]
+      secretName: gateway-tls
+  rules:
+    - host: bot.yourdomain.com
+      http:
+        paths:
+          - path: /webhook
+            pathType: Prefix
+            backend:
+              service: {name: gateway, port: {number: 80}}

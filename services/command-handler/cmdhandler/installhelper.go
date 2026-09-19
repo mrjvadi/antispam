@@ -108,23 +108,46 @@ type joinInviteResult struct {
 func (h *Handler) handleInstallHelperCommand(ctx context.Context, event models.CommandEvent) {
 	lang := h.langFor(ctx, event.ChatID)
 
-	// createInviteLink (telegram.go) is a direct, synchronous Bot-API call
-	// — the same "runs straight from command-handler, not through
-	// action-worker" precedent /newlink already established, needed here
-	// because the freshly created link's URL must be in hand before the
-	// next step (asking the userbot to join it) can even begin.
-	link, err := h.createInviteLink(ctx, event.ChatID, "install-helper", 0, 0, false)
-	if err != nil {
-		h.log.Warn("installhelper: creating invite link failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
-		h.replyInstallHelper(ctx, event, lang, "cmd.installhelper_link_failed")
-		return
-	}
-
 	slot, err := h.resolveHelperSlot(ctx)
 	if err != nil {
 		h.log.Warn("installhelper: resolving helper account failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
 		h.replyInstallHelper(ctx, event, lang, "cmd.installhelper_join_failed")
 		return
+	}
+
+	// Prefer joining via the group's own public @username
+	// (client.JoinPublicUsername, userbot-pool's "join_username" op) over
+	// generating an invite link, whenever the group has one. Found live
+	// 2026-09-09: for an already-public group, a freshly created
+	// createChatInviteLink came back INVITE_HASH_EXPIRED on the very
+	// first join attempt, every single time (not a "link went stale"
+	// problem — the mechanism itself is unreliable here) — a public
+	// group's own username is a simpler, always-available join path that
+	// sidesteps invite-link generation, and whatever quirk is in it,
+	// entirely. getChatUsername failing or returning "" (private group)
+	// falls back to the original invite-link flow unchanged.
+	op, payload := "join_invite", map[string]string{"invite": ""}
+	if username, err := h.getChatUsername(ctx, event.ChatID); err != nil {
+		h.log.Warn("installhelper: checking for a public username failed — falling back to an invite link",
+			logger.Error(err), logger.Int64("group_id", event.ChatID))
+	} else if username != "" {
+		op, payload = "join_username", map[string]string{"username": username}
+	}
+
+	if op == "join_invite" {
+		// createInviteLink (telegram.go) is a direct, synchronous Bot-API
+		// call — the same "runs straight from command-handler, not
+		// through action-worker" precedent /newlink already established,
+		// needed here because the freshly created link's URL must be in
+		// hand before the next step (asking the userbot to join it) can
+		// even begin.
+		link, err := h.createInviteLink(ctx, event.ChatID, "install-helper", 0, 0, false)
+		if err != nil {
+			h.log.Warn("installhelper: creating invite link failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
+			h.replyInstallHelper(ctx, event, lang, "cmd.installhelper_link_failed")
+			return
+		}
+		payload = map[string]string{"invite": link}
 	}
 
 	// Everything past this point is detached — same fix, and for the same
@@ -142,16 +165,18 @@ func (h *Handler) handleInstallHelperCommand(ctx context.Context, event models.C
 	// command makes already goes out asynchronously through
 	// replyInstallHelper's own publishBestEffort, so the admin sees exactly
 	// the same messages, in the same order, whichever goroutine sends them.
-	go h.finishInstallHelper(ctx, event, lang, link, slot)
+	go h.finishInstallHelper(ctx, event, lang, op, payload, slot)
 }
 
 // finishInstallHelper is handleInstallHelperCommand's own continuation,
 // split out so the command handler itself can return (and get acked)
 // immediately — see that function's own doc comment for why. The behavior
 // from here down, including every log line, audit-log write, locale key and
-// early return, is unchanged from when this ran inline.
-func (h *Handler) finishInstallHelper(ctx context.Context, event models.CommandEvent, lang locale.Lang, link, slot string) {
-	respPayload, err := userbotagent.Call(ctx, h.js, slot, "join_invite", map[string]string{"invite": link}, userbotJoinTimeout)
+// early return, is unchanged from when this ran inline — op/payload is the
+// only thing that varies between the invite-link and public-username join
+// paths (see the caller's own doc comment for why one is preferred).
+func (h *Handler) finishInstallHelper(ctx context.Context, event models.CommandEvent, lang locale.Lang, op string, payload map[string]string, slot string) {
+	respPayload, err := userbotagent.Call(ctx, h.js, slot, op, payload, userbotJoinTimeout)
 	if err != nil {
 		h.log.Warn("installhelper: userbot join failed", logger.Error(err), logger.Int64("group_id", event.ChatID))
 		h.replyInstallHelper(ctx, event, lang, "cmd.installhelper_join_failed")

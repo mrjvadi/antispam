@@ -187,9 +187,34 @@ func (s *Service) ensureAuthorized(ctx context.Context, tgClient *telegram.Clien
 // -100-prefixed chat_id convention before persisting it, which is what
 // produced the stray duplicate group rows found live 2026-08-31.
 func (s *Service) joinAndRegister(ctx context.Context, client *Client, targetInvite string) (groupID int64, title string, channel *tg.InputChannel, isAdmin bool, err error) {
-	rawGroupID, title, channel, err := client.JoinOrResolve(ctx, targetInvite)
+	return s.joinAndRegisterVia(ctx, client, func() (int64, string, *tg.InputChannel, error) {
+		return client.JoinOrResolve(ctx, targetInvite)
+	})
+}
+
+// joinAndRegisterByUsername mirrors joinAndRegister exactly, except the
+// join itself goes through client.JoinPublicUsername (channels.joinChannel
+// on a resolved public username) instead of a private invite-hash link —
+// see that method's own doc comment for why /installhelper now prefers
+// this path whenever the target group has a username. Every step past the
+// join itself (admin check, promote-me announcement, DB registration,
+// roster sync) is identical, so both entry points share joinAndRegisterVia
+// rather than duplicating that sequence a second time.
+func (s *Service) joinAndRegisterByUsername(ctx context.Context, client *Client, username string) (groupID int64, title string, channel *tg.InputChannel, isAdmin bool, err error) {
+	return s.joinAndRegisterVia(ctx, client, func() (int64, string, *tg.InputChannel, error) {
+		return client.JoinPublicUsername(ctx, username)
+	})
+}
+
+// joinAndRegisterVia is joinAndRegister/joinAndRegisterByUsername's shared
+// body — join is whichever MTProto join call the caller already selected;
+// everything from here down (admin check, promote-me, group_members/
+// bot_group_permissions registration, roster sync) is identical regardless
+// of which mechanism actually put this account in the group.
+func (s *Service) joinAndRegisterVia(ctx context.Context, client *Client, join func() (int64, string, *tg.InputChannel, error)) (groupID int64, title string, channel *tg.InputChannel, isAdmin bool, err error) {
+	rawGroupID, title, channel, err := join()
 	if err != nil {
-		return 0, "", nil, false, errors.Wrap(err, "join by invite")
+		return 0, "", nil, false, errors.Wrap(err, "join group")
 	}
 	groupID = chatIDFromChannelID(rawGroupID)
 	s.log.Info("userbot-pool: joined group", logger.Int64("group_id", groupID))

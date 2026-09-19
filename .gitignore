@@ -3,25 +3,38 @@
 /antispamV2
 /cmd
 /bin/
+*.test
+*.exe
 
 # Test artifacts
 coverage.out
 coverage.html
 
-# Local env
+# ── Secrets ───────────────────────────────────────────────────────────────
+# .env holds live bot tokens, Postgres/Mongo passwords, USERBOT_SESSION_ENC_KEY
+# and TELEGRAM_API_HASH. This repo is public — nothing resembling a credential
+# may ever land in it.
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+*.session
+*.session.json
+/userbot-sessions/
+/server-backups/
 
-# Local-only project material
+# ── Local-only project material ───────────────────────────────────────────
+# Kept out deliberately: working notes and 3.5MB of third-party product
+# screenshots (Rose / DigiAnti / GroupHelp) used only as feature references.
 /.agents/
 /advisor-plans/
-/db/
-/infra/
-/k8s/
 /plans/
 /png/
-/scripts/
-/tests/
-/AGENTS.md
-/CHANGELOG.md
-/prog.md
-/spec/
+
+# OS / editor noise
+.DS_Store
+.idea/
+.vscode/
+*.swp

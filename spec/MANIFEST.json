@@ -1,0 +1,16 @@
+{
+  "project": "NILGuard",
+  "documents": 44,
+  "includes": [
+    "menus",
+    "texts",
+    "fa.json",
+    "global admin",
+    "group admin",
+    "commands",
+    "locks",
+    "lock policies",
+    "architecture",
+    "testing"
+  ]
+}

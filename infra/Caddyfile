@@ -1,0 +1,60 @@
+# Public edge for the webhook-mode bots. Caddy terminates TLS (automatic
+# Let's Encrypt certificates for the hostname below) and forwards to the
+# gateway's HTTP_PORT=8080 inside the compose network.
+#
+# This file previously existed only on the old server, created by hand and
+# never committed — so a server migration silently lost it and caddy could
+# not start. It lives in the repo now; change the hostname here rather than
+# editing the copy on any server.
+#
+# Bots in "polling" mode (BOT_MODE_<LABEL>=polling) never touch this path —
+# they dial Telegram outbound and need no public hostname at all.
+
+tele.ir32.site {
+	encode gzip
+
+	# Gateway registers one handler per bot label: /webhook/bot1, /webhook/bot2, …
+	handle /webhook/* {
+		reverse_proxy gateway:8080
+	}
+
+	handle /health* {
+		reverse_proxy gateway:8080
+	}
+
+	# Nothing else is public.
+	handle {
+		respond "not found" 404
+	}
+}
+
+# baseProg's CDN service (internal/services/cdn) — raw upload/serve listener,
+# separate from baseProg's own JSON API (which stays off the public internet,
+# reached only via SSH tunnel). Reverse-proxied straight to the app
+# container by its compose container name, since baseProg's app joins this
+# antispam_default network too (see baseProg's docker-compose.server.yml).
+#
+# POST /upload requires the service's own X-API-Key (httpapi.AuthMiddleware,
+# API_KEYS in baseProg's .env) — Caddy adds no auth of its own here, the app
+# already refuses an unkeyed upload. GET /f/<id>/<filename> is deliberately
+# public with no key: the unguessable id is what makes a link usable as a
+# CDN URL at all, same as any other CDN.
+cdn.ir404.site {
+	encode gzip
+
+	handle /health* {
+		reverse_proxy baseprog-app-1:8095
+	}
+
+	handle /upload {
+		reverse_proxy baseprog-app-1:8095
+	}
+
+	handle /f/* {
+		reverse_proxy baseprog-app-1:8095
+	}
+
+	handle {
+		respond "not found" 404
+	}
+}

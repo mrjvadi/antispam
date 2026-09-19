@@ -1,0 +1,15 @@
+-- ── Fleet account custom tag (generalized "Helper" title) ───────────────────
+-- events-manager's handleUserbotJoin (services/events-manager/eventsmanager/
+-- userbotjoin.go) has always stamped a hardcoded "Helper" custom admin
+-- title on the one userbot account this fleet runs today, via a Go
+-- constant. This column generalizes that to a per-account, DB-stored tag
+-- so a future second (or Nth) fleet account can carry its own distinct
+-- title instead of every account collapsing onto the same literal string.
+--
+-- Nullable, no default: an account with no tag set here falls back to the
+-- existing hardcoded "Helper" at the call site (userbotjoin.go), so this
+-- migration alone changes no observable behavior for the one account that
+-- already works today. Named to match models.ActionRequest.CustomTitle
+-- (shared/models/models.go) — same concept, just persisted per bots row
+-- instead of carried fresh on each ActionPromote request.
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS custom_title TEXT;

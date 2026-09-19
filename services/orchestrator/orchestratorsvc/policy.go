@@ -52,6 +52,15 @@ var policies = map[string]*opPolicy{
 		// socket, so it gets the identical cap.
 		limiter: rate.NewLimiter(rate.Every(5*time.Second), 3),
 	},
+	stopOp: {
+		// Same payload shape (just a slot) as launchOp — validateLaunch's
+		// character/length rules are exactly what a legitimate slot must
+		// satisfy either way, no separate validator needed.
+		validate: validateLaunch,
+		// A human closing a stuck login by hand — same "handful of these
+		// per session, at typing speed" reasoning as launchOp.
+		limiter: rate.NewLimiter(rate.Every(5*time.Second), 3),
+	},
 }
 
 // opPolicyFor returns op's policy and whether it exists at all — a

@@ -55,6 +55,12 @@ var agentPolicies = map[string]*opPolicy{
 		// comment on the incident that motivated it) — capped hard.
 		limiter: rate.NewLimiter(rate.Every(30*time.Second), 2),
 	},
+	"join_username": {
+		validate: validateJoinUsername,
+		// Same real-Telegram-join flood sensitivity as join_invite, same
+		// cap.
+		limiter: rate.NewLimiter(rate.Every(30*time.Second), 2),
+	},
 	"send_message": {
 		validate: validateSendMessage,
 		limiter:  rate.NewLimiter(rate.Every(2*time.Second), 5),
@@ -74,6 +80,13 @@ var agentPolicies = map[string]*opPolicy{
 		// A real button press is a deliberate, one-at-a-time human action
 		// — this cap matches that, not a rapid-fire automation pace.
 		limiter: rate.NewLimiter(rate.Every(2*time.Second), 5),
+	},
+	"purge_user": {
+		validate: validatePurgeUser,
+		// A messages.search + up-to-maxDeleteMessagesPerRequest deletes in
+		// one op — same class of real-account cost as delete_messages
+		// itself, same cap.
+		limiter: rate.NewLimiter(rate.Every(10*time.Second), 3),
 	},
 	"delete_messages": {
 		validate: validateDeleteMessages,
@@ -98,6 +111,34 @@ var agentPolicies = map[string]*opPolicy{
 // unbounded: a caller asking to delete thousands of messages in one shot
 // is a bug or abuse, not a real moderation action.
 const maxDeleteMessagesPerRequest = 2000
+
+// validatePurgeUser mirrors validateDeleteMessages' shape — limit is
+// capped at the same maxDeleteMessagesPerRequest a bare id-list delete
+// already enforces, since purge_user's own search step can return at
+// most that many ids before DeleteMessages ever sees them.
+func validatePurgeUser(payload json.RawMessage) error {
+	var p struct {
+		ChatID int64 `json:"chat_id"`
+		UserID int64 `json:"user_id"`
+		Limit  int   `json:"limit"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf(`invalid payload: need {"chat_id": ..., "user_id": ..., "limit": ...}`)
+	}
+	if p.ChatID >= 0 {
+		return fmt.Errorf("chat_id must be a group/channel id (negative)")
+	}
+	if p.UserID <= 0 {
+		return fmt.Errorf("user_id is required")
+	}
+	if p.Limit <= 0 {
+		return fmt.Errorf("limit must be positive")
+	}
+	if p.Limit > maxDeleteMessagesPerRequest {
+		return fmt.Errorf("limit %d exceeds the %d-per-request cap", p.Limit, maxDeleteMessagesPerRequest)
+	}
+	return nil
+}
 
 func validateDeleteMessages(payload json.RawMessage) error {
 	var p struct {
@@ -155,6 +196,35 @@ func validateJoinInvite(payload json.RawMessage) error {
 	// out.
 	if !strings.Contains(invite, "t.me/") && !strings.HasPrefix(invite, "tg://") && !isPlausibleInviteHash(invite) {
 		return fmt.Errorf("does not look like a t.me invite link or hash")
+	}
+	return nil
+}
+
+// validateJoinUsername mirrors validateJoinInvite's own shape — a bare
+// username (with or without a leading "@") has a much simpler valid
+// character set than an invite hash, per Telegram's own username rules
+// (5-32 chars, letters/digits/underscore, must start with a letter) — but
+// this only rejects what could never possibly be valid, not every rule
+// Telegram itself enforces server-side.
+func validateJoinUsername(payload json.RawMessage) error {
+	var p struct {
+		Username string `json:"username"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf(`invalid payload: need {"username": "..."}`)
+	}
+	username := strings.TrimPrefix(strings.TrimSpace(p.Username), "@")
+	if username == "" {
+		return fmt.Errorf("username must not be empty")
+	}
+	if len(username) > 32 {
+		return fmt.Errorf("username is implausibly long (%d chars)", len(username))
+	}
+	for _, r := range username {
+		isAllowed := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
+		if !isAllowed {
+			return fmt.Errorf("username contains a character Telegram usernames never do: %q", r)
+		}
 	}
 	return nil
 }
