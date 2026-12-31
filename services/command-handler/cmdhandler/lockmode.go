@@ -267,11 +267,14 @@ func (h *Handler) handleLockModeCommand(ctx context.Context, event models.Comman
 	h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
 	h.cleanupCommandMessage(ctx, event)
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "lock_mode",
 		Reason:   fmt.Sprintf("%s -> %s", toggle.Key, mode),
 		Metadata: map[string]any{"lock": toggle.Key, "policy_key": string(policyKey), "mode": mode, "duration_seconds": durationSeconds, "version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 }
 
 // defaultLockModeMuteSeconds is how long "قفل X سکوت" mutes for when the

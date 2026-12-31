@@ -3,6 +3,7 @@ package actionworker_test
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mrjvadi/antispamV2/services/action-worker/actionworker"
@@ -69,6 +70,14 @@ func TestCoalesceActions_BanSupersedesMuteAndWarn(t *testing.T) {
 	if len(out) != 2 {
 		t.Errorf("expected exactly 2 coalesced actions (Delete + Ban), got %d: %v", len(out), actions)
 	}
+	// Court category 5: each winner keeps its own reason; the
+	// superseded Warn/Mute reasons ("flood") never merge into them.
+	for _, r := range out {
+		want := map[models.ActionType]string{models.ActionBan: "cross-group spam", models.ActionDelete: "nsfw"}[r.Action]
+		if r.Reason != want {
+			t.Errorf("%s winner reason = %q, want its own %q (no merged reasons)", r.Action, r.Reason, want)
+		}
+	}
 }
 
 func TestCoalesceActions_DedupesRepeatedDelete(t *testing.T) {
@@ -80,17 +89,26 @@ func TestCoalesceActions_DedupesRepeatedDelete(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("expected Delete to be deduped to one execution, got %d", len(out))
 	}
-	if out[0].Reason != "flood; link spam" {
-		t.Errorf("expected merged reason, got %q", out[0].Reason)
+	// Court category 5: reasons are never concatenated onto the
+	// winner — the surviving Delete keeps its own reason and the
+	// superseded member is recorded separately by aggregate().
+	if out[0].Reason != "flood" {
+		t.Errorf("winner must keep its own reason %q, got %q", "flood", out[0].Reason)
+	}
+	if strings.Contains(out[0].Reason, "link spam") {
+		t.Errorf("superseded member's reason must not be merged into the winner, got %q", out[0].Reason)
 	}
 }
 
-// TestCoalesceActions_MergesUnrelatedSendMessages is the concrete
-// consequence of the key collision documented in TestAggregationKeyFor
-// above: without SkipAggregation, two independent ActionSendMessage
-// requests silently become one, with one of the two texts lost from the
-// final Reason (only the concatenation survives, not which was "first").
-func TestCoalesceActions_MergesUnrelatedSendMessages(t *testing.T) {
+// TestCoalesceActions_UnrelatedSendMessagesKeepWinnerReason is the
+// concrete consequence of the key collision documented in
+// TestAggregationKeyFor above: without SkipAggregation, two
+// independent ActionSendMessage requests still coalesce to one
+// execution — which is why SkipAggregation exists — but since the
+// fix court (category 5) the winner keeps only its own reason; the
+// superseded member is audited separately by aggregate() instead of
+// its text being concatenated onto (and lost inside) the winner.
+func TestCoalesceActions_UnrelatedSendMessagesKeepWinnerReason(t *testing.T) {
 	reqs := []models.ActionRequest{
 		{GroupID: -100, Action: models.ActionSendMessage, Reason: "settings changed"},
 		{GroupID: -100, Action: models.ActionSendMessage, Reason: "log entry"},
@@ -99,8 +117,11 @@ func TestCoalesceActions_MergesUnrelatedSendMessages(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("expected the two sends to merge into one, got %d: %v", len(out), out)
 	}
-	if out[0].Reason != "settings changed; log entry" {
-		t.Errorf("expected merged reason, got %q", out[0].Reason)
+	if out[0].Reason != "settings changed" {
+		t.Errorf("winner must keep its own reason %q, got %q", "settings changed", out[0].Reason)
+	}
+	if strings.Contains(out[0].Reason, "log entry") {
+		t.Errorf("superseded send's text must not be merged into the winner, got %q", out[0].Reason)
 	}
 }
 

@@ -104,6 +104,20 @@ type Handler struct {
 	moderationEvidenceBatchAckWait       time.Duration
 	moderationEvidenceBatchMaxAckPending int
 	log                                  *logger.Logger
+	// Test seams for the immunity/audit/publish paths (immunity.go).
+	// Nil in production: checkTargetImmunity reads the real settings
+	// snapshot + Telegram, writeAudit writes to pgstore, publishChecked
+	// publishes through h.pub, and the review-queue seams read/resolve
+	// through pgstore. They exist because none of those stores can be
+	// faked from this package, and the court-ordered refusal/counting
+	// behavior must be regression-testable without live services.
+	immunityLookup func(ctx context.Context, groupID, targetID int64) (immune bool, kind string, err error)
+	dryRunLookup   func(ctx context.Context, groupID int64) (bool, error)
+	auditWrite     func(ctx context.Context, entry pgstore.AuditEntry) error
+	publishAction  func(ctx context.Context, subject string, req models.ActionRequest) error
+	reviewList     func(ctx context.Context, groupID int64, limit int) ([]pgstore.ReviewQueueEntry, error)
+	reviewResolve  func(ctx context.Context, id, resolvedBy int64, status string) (pgstore.ReviewQueueEntry, error)
+	listPresent    func(ctx context.Context, groupID, targetID int64, kind string) (bool, error)
 }
 
 func New(js jetstream.JetStream, pub *publisher.Publisher, redis *redisstore.Store, pg *pgstore.Store, mongo *mongostore.Store, settings *groupsettings.Store, feats *features.Store, bots *botregistry.Store, dl *deadletter.Store, sched *scheduler.Store, cfg sharedcfg.NATSConfig, log *logger.Logger) *Handler {
@@ -217,6 +231,24 @@ func replyToCommandInvocation(ctx context.Context, req models.ActionRequest) mod
 // exactly what silently failed to happen.
 func (h *Handler) publishBestEffort(ctx context.Context, subject string, v any) {
 	if req, ok := v.(models.ActionRequest); ok {
+		// Named service delete (court §1.2): deleting the admin's own
+		// command message or the bot's own panel message is service
+		// cleanup, not punishment — stamp the exact producer for the
+		// reason so the final gate can tell it apart from a punitive
+		// delete of a user's message. "panel closed" is panel cleanup,
+		// not command cleanup (round-2 fix: it previously carried the
+		// misleading command-cleanup stamp).
+		if req.Action == models.ActionDelete && req.Producer == "" {
+			switch req.Reason {
+			case "command message cleanup", "disabled command invocation":
+				req.Producer = models.ProducerServiceCommandCleanup
+			case "panel closed":
+				req.Producer = models.ProducerServicePanelCleanup
+			}
+			if req.Producer != "" && req.AuthorID == 0 {
+				req.AuthorID = req.UserID
+			}
+		}
 		req = replyToCommandInvocation(ctx, req)
 		if req.Action == models.ActionDelete && req.Reason == "command message cleanup" && req.DeleteAfterSeconds == 0 {
 			var publish bool
@@ -226,6 +258,15 @@ func (h *Handler) publishBestEffort(ctx context.Context, subject string, v any) 
 			}
 		}
 		v = req
+	}
+	if h.publishAction != nil {
+		if req, ok := v.(models.ActionRequest); ok {
+			_ = h.publishAction(ctx, subject, req)
+			return
+		}
+	}
+	if h.pub == nil {
+		return
 	}
 	if err := h.pub.Publish(ctx, subject, v); err != nil {
 		if req, ok := v.(models.ActionRequest); ok {
@@ -376,7 +417,7 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		if disabled, deleteInvocation := h.isCommandDisabledForGroup(ctx, event.ChatID, event.Command); disabled {
 			if deleteInvocation {
 				cleanup := models.ActionRequest{
-					GroupID: event.ChatID, MessageID: event.MessageID,
+					GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID,
 					Action: models.ActionDelete, Reason: "disabled command invocation",
 				}
 				h.publishBestEffort(ctx, cleanup.ActionSubject(), cleanup)
@@ -583,6 +624,14 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 			logger.Int64("user_id", event.UserID),
 			logger.Int64("group_id", event.ChatID),
 		)
+		// Court category 7: a rejected command for a KNOWN admin gets a
+		// short reason (here: permission). Silence stays for strangers,
+		// so the bot does not advertise capabilities to non-admins.
+		if event.ChatID < 0 && h.isKnownAdmin(ctx, event.ChatID, event.UserID, event.IsAnonymousAdmin) {
+			reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage,
+				Reason: locale.T(h.langFor(ctx, event.ChatID), "cmd.panel_no_permission")}
+			h.publishBestEffort(ctx, reply.ActionSubject(), reply)
+		}
 		_ = msg.Ack()
 		return
 	}
@@ -1185,6 +1234,12 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 				logger.Error(err),
 				logger.String("cmd", event.Command),
 			)
+			// The caller already passed the admin gate, so they are a
+			// known admin owed the short reason (court category 7).
+			reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage,
+				Reason: targetNotFoundText(h.langFor(ctx, event.ChatID))}
+			h.publishBestEffort(ctx, reply.ActionSubject(), reply)
+			h.cleanupCommandMessage(ctx, event)
 			_ = msg.Ack()
 			return
 		}
@@ -1274,19 +1329,37 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		}
 	}
 
-	// ── Protect the group creator and fellow admins from harmful actions ─────
-	// See isProtectedTarget's own doc comment for the incident this closes.
-	if harmfulModerationActions[action] && targetID != 0 {
-		blocked, targetIsCreator, checkErr := h.isProtectedTarget(ctx, event.ChatID, event.UserID, targetID)
-		if checkErr != nil {
-			h.log.Warn("target-protection check failed — allowing (fail-open, same as other live-Telegram lookups)", logger.Error(checkErr), logger.Int64("group_id", event.ChatID), logger.Int64("target_id", targetID))
-		} else if blocked {
-			lang := h.langFor(ctx, event.ChatID)
-			key := "cmd.mod_target_protected_admin"
-			if targetIsCreator {
-				key = "cmd.mod_target_protected_owner"
+	// ── Immunity gate (fix-COURT.md §1.2): creator/admin/VIP/exempt are
+	// immune to a manual punitive command; unknown immunity refuses too
+	// (fail-closed). Demote is step one of the two-step route and gets
+	// the hierarchy gate instead (creator absolute, fellow admin only
+	// by the creator) — see isDemoteProtectedTarget.
+	if targetID != 0 && (harmfulModerationActions[action] || action == models.ActionDemote) {
+		var proceed bool
+		var kind string
+		var unknown bool
+		if action == models.ActionDemote {
+			// Demote skips the immunity gate, not dry-run (category 6).
+			proceed, kind, unknown = h.gateDryRun(ctx, event.ChatID, event.UserID, targetID, string(action), producerManual)
+			if proceed {
+				blocked, isCreator, checkErr := h.isDemoteProtectedTarget(ctx, event.ChatID, event.UserID, targetID)
+				unknown = checkErr != nil
+				proceed = !blocked && !unknown
+				if isCreator {
+					kind = immunityCreator
+				} else if blocked {
+					kind = immunityAdmin
+				}
+				if !proceed {
+					h.auditRefusal(ctx, event.ChatID, event.UserID, targetID, string(action), producerManual, kind, unknown)
+				}
 			}
-			reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, key)}
+		} else {
+			proceed, kind, unknown = h.gatePunitiveTarget(ctx, event.ChatID, event.UserID, targetID, string(action), producerManual)
+		}
+		if !proceed {
+			reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage,
+				Reason: immunityRefusalText(h.langFor(ctx, event.ChatID), kind, unknown)}
 			h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 			h.cleanupCommandMessage(ctx, event)
 			_ = msg.Ack()
@@ -1305,7 +1378,16 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	// set as the creator/admin protection block above (ban/kick/mute/warn).
 	if harmfulModerationActions[action] && targetID != 0 {
 		if isFleet, checkErr := h.isFleetAccountCached(ctx, targetID); checkErr != nil {
-			h.log.Warn("fleet-account target check failed — allowing (fail-open, same as other live lookups)", logger.Error(checkErr), logger.Int64("target_id", targetID))
+			// Fail-closed, same as the immunity gate: unknown standing
+			// never publishes a punitive action.
+			h.log.Warn("fleet-account target check failed — refusing (fail-closed)", logger.Error(checkErr), logger.Int64("target_id", targetID))
+			h.auditRefusal(ctx, event.ChatID, event.UserID, targetID, string(action), producerManual, "", true)
+			reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage,
+				Reason: immunityRefusalText(h.langFor(ctx, event.ChatID), "", true)}
+			h.publishBestEffort(ctx, reply.ActionSubject(), reply)
+			h.cleanupCommandMessage(ctx, event)
+			_ = msg.Ack()
+			return
 		} else if isFleet {
 			lang := h.langFor(ctx, event.ChatID)
 			reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.mod_target_protected_fleet")}
@@ -1340,7 +1422,10 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 		// field, which is the actual live path for most of these commands
 		// today (this generic tail is a fallback — see commandengine.go's
 		// own doc comment).
-		ActorID: event.UserID,
+		ActorID:    event.UserID,
+		Producer:   producerManual,
+		AuthorID:   targetID,
+		DecisionID: fmt.Sprintf("cmd:%d:%d:%s", event.ChatID, event.MessageID, event.Command),
 	}
 
 	// «ارتقا پشمک شمشیری» — promote and set that admin's custom title in
@@ -1357,6 +1442,23 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	// requests could otherwise arrive in either order, and the message was
 	// sent even when the action itself failed.
 	req.ConfirmText = h.modActionConfirmText(ctx, event, action, targetID, duration)
+
+	// Audit intent BEFORE publishing a punitive/demote action: if the
+	// audit write fails, nothing is published and the command Naks —
+	// an unaudited punishment must never report success (court
+	// categories 3 and 7). The row says outcome=queued; the execution
+	// outcome itself is action-worker's record.
+	if harmfulModerationActions[action] || action == models.ActionDemote {
+		if err := h.writeAudit(ctx, pgstore.AuditEntry{
+			GroupID: event.ChatID, TargetID: targetID, ActorID: event.UserID,
+			Action: string(action), Reason: req.Reason,
+			Metadata: map[string]any{"command": event.Command, "args": safeobs.SafeString("args", event.Args).Val, "duration": duration, "producer": producerManual, "outcome": "queued"},
+		}); err != nil {
+			h.log.Error("audit write failed — punitive action not published", logger.Error(err))
+			h.dl.HandleNak(ctx, msg, h.cfg.MaxDeliver, 0, models.SubjectCommand, err)
+			return
+		}
+	}
 
 	if err := h.pub.Publish(ctx, req.ActionSubject(), req); err != nil {
 		h.log.Error("publish action", logger.Error(err))
@@ -1378,7 +1480,7 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	// invocation got cleaned up. harmfulModerationActions is the same set
 	// already gated above by the owner/admin target-protection check.
 	if harmfulModerationActions[action] && event.ReplyToID != 0 {
-		del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.ReplyToID, Action: models.ActionDelete, Reason: fmt.Sprintf("cmd:%s target message cleanup", event.Command)}
+		del := models.ActionRequest{GroupID: event.ChatID, UserID: targetID, MessageID: event.ReplyToID, Action: models.ActionDelete, Reason: fmt.Sprintf("cmd:%s target message cleanup", event.Command), ActorID: event.UserID, Producer: producerManual, AuthorID: targetID}
 		h.publishBestEffort(ctx, del.ActionSubject(), del)
 	}
 
@@ -1402,15 +1504,20 @@ func (h *Handler) handle(ctx context.Context, msg jetstream.Msg) {
 	}
 	h.publishBestEffort(ctx, cleanup.ActionSubject(), cleanup)
 
-	// Audit log
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-		GroupID:  event.ChatID,
-		TargetID: targetID,
-		ActorID:  event.UserID,
-		Action:   string(action),
-		Reason:   req.Reason,
-		Metadata: map[string]any{"command": event.Command, "args": safeobs.SafeString("args", event.Args).Val, "duration": duration},
-	})
+	// Audit log (punitive/demote already wrote its intent row above,
+	// before publishing; this row covers the remaining actions).
+	if !(harmfulModerationActions[action] || action == models.ActionDemote) {
+		if err := h.writeAudit(ctx, pgstore.AuditEntry{
+			GroupID:  event.ChatID,
+			TargetID: targetID,
+			ActorID:  event.UserID,
+			Action:   string(action),
+			Reason:   req.Reason,
+			Metadata: map[string]any{"command": event.Command, "args": safeobs.SafeString("args", event.Args).Val, "duration": duration, "producer": producerManual},
+		}); err != nil {
+			h.log.Error("audit write failed", logger.Error(err), logger.String("action", string(action)))
+		}
+	}
 
 	h.log.Info("command executed",
 		logger.String("cmd", event.Command),

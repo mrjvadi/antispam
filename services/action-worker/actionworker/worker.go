@@ -165,6 +165,20 @@ type Worker struct {
 	messageReceiptBatchAckWait       time.Duration
 	messageReceiptBatchMaxAckPending int
 	log                              *logger.Logger
+	// Test hooks for the final gate / terminal recorder (gate.go). Nil in
+	// production: immunity reads groupsettings, audit writes Postgres,
+	// pause checks read Redis/Postgres, warn counting writes Postgres.
+	immunityCheck     func(ctx context.Context, groupID, userID int64) (groupsettings.ImmunityResult, error)
+	dryRunCheck       func(ctx context.Context, groupID int64) (bool, error)
+	auditWrite        func(ctx context.Context, e pgstore.AuditEntry) error
+	groupPausedCheck  func(ctx context.Context, groupID int64) (bool, error)
+	globalPausedCheck func(ctx context.Context) bool
+	addWarnHook       func(ctx context.Context, groupID, userID int64, reason string) (int64, error)
+	globalGroupIDs    func(ctx context.Context) ([]int64, error)
+	blacklistAdd      func(ctx context.Context, userID int64, reason string) error
+	publishAction     func(ctx context.Context, req models.ActionRequest) error
+	captchaPending    func(ctx context.Context, groupID, userID int64) (bool, error)
+	joinPending       func(ctx context.Context, groupID, userID int64) (bool, error)
 }
 
 func New(
@@ -409,22 +423,82 @@ func IdempotencyKeyFor(req models.ActionRequest) string {
 	return idempotencyKeyFor(req)
 }
 
-// idempotencyKeyFor returns the producer's key if it set one, otherwise
-// derives a stable default from the request itself (prog.md §32): message-
-// scoped actions key on group+message+action, user-scoped actions (ban/mute
-// applied directly, not via a specific message) key on group+user+action,
-// and global actions key on user+action since they have no single group.
+// idempotencyKeyFor derives the dedup claim key (prog.md §32, fix-COURT.md
+// category 5). The base key is the historical group+message/user+action
+// shape; every meaningful discriminator the producer stamped is appended
+// so a genuinely new decision is not eaten as a duplicate inside the TTL:
+// DecisionID (a re-ban after an unban is a new decision), Producer,
+// ActorID, AuthorID and Duration (a mute of a different length is a
+// different action). A redelivery of the same decision repeats all of
+// them and still dedups. An explicit producer key is namespaced by
+// producer+group+action when a Producer is stamped, so one producer's key
+// cannot collide with another group's; a bare legacy key is kept verbatim
+// for compatibility with already-published requests.
 func idempotencyKeyFor(req models.ActionRequest) string {
 	if req.IdempotencyKey != "" {
+		if req.Producer != "" {
+			return fmt.Sprintf("%s:%d:%s:%s", req.Producer, req.GroupID, req.Action, req.IdempotencyKey)
+		}
 		return req.IdempotencyKey
 	}
-	if req.Global {
-		return fmt.Sprintf("global:%d:%s", req.UserID, req.Action)
+	var base string
+	switch {
+	case req.Global:
+		base = fmt.Sprintf("global:%d:%s", req.UserID, req.Action)
+	case req.MessageID != 0:
+		base = fmt.Sprintf("%d:%d:%s", req.GroupID, req.MessageID, req.Action)
+	default:
+		base = fmt.Sprintf("%d:%d:%s", req.GroupID, req.UserID, req.Action)
 	}
-	if req.MessageID != 0 {
-		return fmt.Sprintf("%d:%d:%s", req.GroupID, req.MessageID, req.Action)
+	if req.DecisionID != "" {
+		base += ":dec:" + req.DecisionID
 	}
-	return fmt.Sprintf("%d:%d:%s", req.GroupID, req.UserID, req.Action)
+	if req.Producer != "" {
+		base += ":prod:" + req.Producer
+	}
+	if req.ActorID != 0 {
+		base += fmt.Sprintf(":actor:%d", req.ActorID)
+	}
+	if req.AuthorID != 0 && req.AuthorID != req.UserID {
+		base += fmt.Sprintf(":author:%d", req.AuthorID)
+	}
+	if req.Duration != 0 {
+		base += fmt.Sprintf(":dur:%d", req.Duration)
+	}
+	return base
+}
+
+// releaseCounterpartClaim frees the dedup claim of the action an
+// unban/unlock just undid, so a legacy request without a DecisionID can
+// ban/mute the same user again inside the TTL instead of being silently
+// eaten as a duplicate (fix-COURT.md D-07). Best-effort and logged.
+func (w *Worker) releaseCounterpartClaim(ctx context.Context, req models.ActionRequest) {
+	if w.store == nil {
+		return
+	}
+	var counterpart models.ActionType
+	switch req.Action {
+	case models.ActionUnban:
+		counterpart = models.ActionBan
+	case models.ActionUnlock:
+		counterpart = models.ActionMute
+	default:
+		return
+	}
+	probe := req
+	probe.Action = counterpart
+	probe.IdempotencyKey = ""
+	probe.DecisionID = ""
+	probe.Duration = 0
+	for _, key := range []string{
+		idempotencyKeyFor(probe),
+		fmt.Sprintf("%d:%d:%s", req.GroupID, req.UserID, counterpart),
+	} {
+		if err := w.store.ReleaseActionIdempotency(ctx, key); err != nil && w.log != nil {
+			w.log.Warn("release counterpart idempotency claim failed",
+				logger.Error(err), logger.String("idempotency_key", key))
+		}
+	}
 }
 
 // isBotMessageAction identifies actions whose visible side effect is a new
@@ -523,6 +597,37 @@ func capabilityFor(action models.ActionType) botregistry.Capability {
 	}
 }
 
+// nakOrDeadLetter routes a retryable failure through the dead-letter
+// store (which Terms with a record at MaxDeliver), tolerating a missing
+// store in tests by Nak-ing directly.
+func (w *Worker) nakOrDeadLetter(ctx context.Context, msg jetstream.Msg, delay time.Duration, subj string, cause error) {
+	if w.dl != nil {
+		w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, delay, subj, cause)
+		return
+	}
+	_ = msg.NakWithDelay(delay)
+}
+
+func (w *Worker) groupPaused(ctx context.Context, groupID int64) (bool, error) {
+	if w.groupPausedCheck != nil {
+		return w.groupPausedCheck(ctx, groupID)
+	}
+	if w.store == nil {
+		return false, nil
+	}
+	return w.store.IsGroupPaused(ctx, groupID)
+}
+
+func (w *Worker) globalPaused(ctx context.Context) bool {
+	if w.globalPausedCheck != nil {
+		return w.globalPausedCheck(ctx)
+	}
+	if w.pg == nil && w.store == nil {
+		return false
+	}
+	return w.globalAutomationPaused(ctx)
+}
+
 func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 	ctx = tracer.FromNATSHeaders(ctx, msg.Headers())
 	ctx, span := tracer.Start(ctx, "handle")
@@ -536,6 +641,7 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 	}
 
 	subj := req.ActionSubject()
+	w.logActionStart(req)
 
 	// Action Aggregation (prog.md §18): buffer this request under a key
 	// shared by every rule/service opining on the same message/user, so
@@ -545,7 +651,9 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 	// (aggregationWindow == 0) falls straight through to normal handling.
 	// Independent sends are never moderation opinions about one underlying
 	// message. Aggregating them by group:0 used to merge unrelated replies and
-	// was itself a major source of missing/garbled bot output.
+	// was itself a major source of missing/garbled bot output. The merged
+	// action re-enters the same pause/immunity/claim/audit chain in
+	// executeAggregated — aggregation bypasses nothing (fix-COURT.md D-02).
 	independentSend := req.Action == models.ActionSendMessage || req.Action == models.ActionSendPhoto || req.Action == models.ActionSendDocument || req.Action == models.ActionSendRichMessage
 	if w.store != nil && w.aggregationWindow > 0 && !req.SkipAggregation && !independentSend {
 		if handled := w.aggregate(ctx, msg, req); handled {
@@ -553,57 +661,85 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 		}
 	}
 
-	// Per-group pause check
-	if paused, _ := w.store.IsGroupPaused(ctx, req.GroupID); paused {
-		w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 10*time.Second, subj, nil)
+	// Per-group pause check (429 backoff). A paused group retries later;
+	// this is not a terminal disposition, so no audit row per retry.
+	if paused, err := w.groupPaused(ctx, req.GroupID); err != nil {
+		w.log.Warn("group pause check failed — proceeding", logger.Error(err), logger.Int64("group_id", req.GroupID))
+	} else if paused {
+		w.logActionEnd(req, "group_pause_retry", nil)
+		w.nakOrDeadLetter(ctx, msg, 10*time.Second, subj, nil)
 		return
 	}
 
-	// Fleet-wide automation pause (/globalpause, root-tier only — see
-	// cmdhandler/globaladmin.go): gates only AUTOMATED actions (Rule Engine
-	// / structural locks, RuleName != ""), never a human admin's own /ban,
-	// /warn, etc. (RuleName == ""). Dropped with a plain Ack, not a Nak —
-	// this is a deliberate skip, not a transient failure to retry.
-	if req.RuleName != "" && w.pg != nil {
-		if paused := w.globalAutomationPaused(ctx); paused { // Redis cache-aside — see globalpausecache.go
-			w.log.Info("automated action skipped — global automation pause is on",
-				logger.String("action", string(req.Action)), logger.Int64("group_id", req.GroupID), logger.String("rule", req.RuleName))
-			_ = msg.Ack()
+	// Fleet-wide automation pause (/globalpause, root-tier only): gates
+	// only AUTOMATED actions (no human actor), never a manual command or
+	// fan-out carrying its ActorID. Dropped with a recorded pause_drop
+	// disposition, not a silent Ack.
+	if isAutomatedRequest(req) && w.globalPaused(ctx) {
+		if err := w.recordTerminal(ctx, req, 0, nil, "pause_drop", "pause_drop", nil, true); err != nil {
+			w.nakOrDeadLetter(ctx, msg, 0, subj, err)
 			return
 		}
+		_ = msg.Ack()
+		return
+	}
+
+	// Final immunity gate (fix-COURT.md §1): immune or unknown target
+	// means no Telegram call, with the refusal recorded. Manual requests
+	// are gated too; only a named service delete is exempt.
+	if gate := w.checkImmunityGate(ctx, req); gate.blocked {
+		extra := map[string]any{"immunity_reason": gate.result.Reason, "immunity_state": gate.result.State.String()}
+		if gate.err != nil {
+			extra["gate_error"] = gate.err.Error()
+		}
+		if err := w.recordTerminal(ctx, req, 0, nil, gate.outcome, gate.outcome, extra, true); err != nil {
+			w.nakOrDeadLetter(ctx, msg, 0, subj, err)
+			return
+		}
+		_ = msg.Ack()
+		return
 	}
 
 	candidates, err := w.candidateBotsFor(ctx, req)
 	if err != nil {
 		w.log.Error("candidate bot lookup failed", logger.Error(err), logger.Int64("group_id", req.GroupID))
-		w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 0, subj, err)
+		w.logActionEnd(req, "retry", err)
+		w.nakOrDeadLetter(ctx, msg, 0, subj, err)
 		return
 	}
 	if len(candidates) == 0 {
 		w.log.Warn("no eligible action bot for group — retrying later",
 			logger.Int64("group_id", req.GroupID), logger.String("action", string(req.Action)))
-		w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 15*time.Second, subj, errors.New("no eligible action bot"))
+		w.logActionEnd(req, "retry", errors.New("no eligible action bot"))
+		w.nakOrDeadLetter(ctx, msg, 15*time.Second, subj, errors.New("no eligible action bot"))
 		return
 	}
 
 	// Action-execution idempotency (prog.md §32): a redelivered/duplicate
-	// ActionRequest for the same decision becomes a no-op ack instead of a
-	// second Telegram call. Every candidate bot shares the same key, so this
-	// check happens once up front rather than per-candidate.
-	//
-	// Claimed here — after the pause/candidate-lookup checks, not before them
-	// (found 2026-08-15: claiming earlier meant a Nak'd-and-retried message,
-	// e.g. because the group was paused or no bot was eligible yet, looked
-	// like an already-handled duplicate on redelivery and got silently
-	// Ack'd/dropped without ever reaching Telegram). Any Nak below this point
-	// must call w.store.ReleaseActionIdempotency(ctx, idempotencyKey) first,
-	// so a legitimate retry isn't shadowed by its own earlier claim.
+	// ActionRequest for the same decision becomes a recorded duplicate
+	// instead of a second Telegram call. Claimed after the pause/gate/
+	// candidate checks so a Nak'd retry is never shadowed by its own
+	// earlier claim; any Nak below must release the claim first. A claim
+	// store error on a punitive action fails closed (retry), never
+	// fail-open into a possible double punishment.
 	var idempotencyKey string
 	if w.store != nil && !isBotMessageAction(req.Action) {
 		idempotencyKey = idempotencyKeyFor(req)
 		claimed, err := w.store.TryClaimActionIdempotency(ctx, idempotencyKey, w.idempotencyTTL)
-		if err == nil && !claimed {
-			w.log.Debug("action already claimed — skipping duplicate", logger.String("idempotency_key", idempotencyKey))
+		if err != nil {
+			w.log.Warn("action idempotency claim failed", logger.Error(err),
+				logger.String("idempotency_key", idempotencyKey))
+			if isPunitiveRequest(req) {
+				w.logActionEnd(req, "retry", err)
+				w.nakOrDeadLetter(ctx, msg, 0, subj, err)
+				return
+			}
+		} else if !claimed {
+			if err := w.recordTerminal(ctx, req, 0, nil, "duplicate", "duplicate",
+				map[string]any{"idempotency_key": idempotencyKey}, true); err != nil {
+				w.nakOrDeadLetter(ctx, msg, 0, subj, err)
+				return
+			}
 			_ = msg.Ack()
 			return
 		}
@@ -633,15 +769,20 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 
 		if err == nil {
 			actionsExecuted.WithLabelValues(string(req.Action), "ok").Inc()
-			// Confirmation strictly after execution (2026-08-21 user
-			// request). Publishing it as its own queued ActionRequest, as
-			// command-handler used to, raced the action it described.
-			w.sendConfirmText(ctx, client, req)
-			// Anti-Betrayal (plan 090): counted only now, after the ban/mute
-			// has actually executed against Telegram — see checkAntiBetrayal's
-			// own doc comment for why this must never run on mere receipt.
-			w.checkAntiBetrayal(ctx, req)
-			w.finish(ctx, msg, req, botID, "ok", sentRef)
+			if ferr := w.finish(ctx, msg, req, botID, client, "ok", sentRef); ferr != nil {
+				// Audit could not be written: no fake success, no Ack.
+				// Retry re-executes (already-applied) and re-records.
+				releaseIdempotency()
+				w.nakOrDeadLetter(ctx, msg, 0, subj, ferr)
+				return
+			}
+			// Anti-Betrayal counted only after the ban/mute executed and
+			// was recorded — see checkAntiBetrayal's own doc comment.
+			if aerr := w.checkAntiBetrayal(ctx, req); aerr != nil {
+				w.log.Error("anti-betrayal check failed", logger.Error(aerr),
+					logger.Int64("group_id", req.GroupID), logger.Int64("actor_id", req.ActorID))
+			}
+			w.releaseCounterpartClaim(ctx, req)
 			return
 		}
 
@@ -654,64 +795,61 @@ func (w *Worker) handle(ctx context.Context, msg jetstream.Msg) {
 			pause := time.Duration(tgErr.RetryAfter+5) * time.Second
 			w.log.Warn("Telegram 429 — pausing group",
 				logger.Int64("group_id", req.GroupID), logger.Duration("pause", pause))
-			if err := w.store.PauseGroup(ctx, req.GroupID, pause); err != nil {
-				// If this fails, the group never actually gets paused in
-				// Redis, so other queued actions for it aren't held back
-				// and may immediately re-trip the same 429 — worth its own
-				// log line, not just implied by the pause-intent line above
-				// (2026-08-10 audit fix).
-				w.log.Warn("PauseGroup failed", logger.Error(err), logger.Int64("group_id", req.GroupID))
+			if w.store != nil {
+				if err := w.store.PauseGroup(ctx, req.GroupID, pause); err != nil {
+					w.log.Warn("PauseGroup failed", logger.Error(err), logger.Int64("group_id", req.GroupID))
+				}
 			}
 			w.reportFlood(ctx, botID, tgErr.RetryAfter)
 			rateLimitHits.Inc()
+			w.logActionEnd(req, "retry", err)
 			releaseIdempotency()
-			w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, pause, subj, err)
+			w.nakOrDeadLetter(ctx, msg, pause, subj, err)
 			return
 
 		case ErrClassAlreadyApplied:
 			w.log.Info("action already applied — treating as success",
 				logger.String("action", string(req.Action)), logger.Int64("group_id", req.GroupID), logger.Error(err))
 			actionsExecuted.WithLabelValues(string(req.Action), "already_applied").Inc()
-			w.finish(ctx, msg, req, botID, "already_applied", TelegramMessageRef{})
+			if ferr := w.finish(ctx, msg, req, botID, client, "already_applied", TelegramMessageRef{}); ferr != nil {
+				releaseIdempotency()
+				w.nakOrDeadLetter(ctx, msg, 0, subj, ferr)
+				return
+			}
+			w.releaseCounterpartClaim(ctx, req)
 			return
 
 		case ErrClassPermanent:
-			w.log.Warn("action cannot succeed — not retrying",
-				logger.String("action", string(req.Action)), logger.Int64("group_id", req.GroupID), logger.Error(err))
 			actionsExecuted.WithLabelValues(string(req.Action), "permanent").Inc()
-			w.dl.Record(ctx, subj, msg.Data(), err)
-			// Plan 011 §6.3: this is the one genuinely terminal failure this
-			// worker reaches (no more retries, ever) — a retryable/rate-limited
-			// Nak below is not terminal, so it stays silent. Published before
-			// Term, matching §6.3's own before-Ack ordering requirement.
-			w.publishActionOutcome(ctx, req, "failed", "permanent", 0)
+			if rerr := w.recordTerminal(ctx, req, botID, client, "failed", "permanent",
+				map[string]any{"error": err.Error()}, true); rerr != nil {
+				releaseIdempotency()
+				w.nakOrDeadLetter(ctx, msg, 0, subj, rerr)
+				return
+			}
+			if w.dl != nil {
+				w.dl.Record(ctx, subj, msg.Data(), err)
+			}
 			_ = msg.Term()
 			return
 
 		case ErrClassPermission:
-			// Info, not Debug: a bot missing a required permission in a
-			// specific group is a real, diagnosable setup problem (e.g. the
-			// bot was never promoted to admin, or a specific right wasn't
-			// granted) — silent by default (this project's default
-			// LOG_LEVEL is Info) left this invisible even though the
-			// overall action might still succeed via another candidate,
-			// masking a per-bot misconfiguration an operator would want to
-			// see and fix.
 			w.log.Info("bot lacks permission for this action — trying next candidate",
 				logger.Int64("bot_id", botID), logger.Int64("group_id", req.GroupID), logger.String("action", string(req.Action)))
 			continue // next candidate
 
 		default: // ErrClassRetryable
 			w.log.Info("action failed on candidate — trying next",
-				logger.Int64("bot_id", botID), logger.Int64("group_id", req.GroupID), logger.String("action", string(req.Action)), logger.Bool("is_telegram_error", isTgErr))
+				logger.Int64("bot_id", botID), logger.Int64("group_id", req.GroupID), logger.String("action", string(req.Action)), logger.Bool("is_telegram_error", isTgErr), logger.Error(err))
 			continue // next candidate
 		}
 	}
 
 	// Every candidate failed with a retryable/permission error.
 	actionsExecuted.WithLabelValues(string(req.Action), "error").Inc()
+	w.logActionEnd(req, "retry", errors.New("all candidate bots failed"))
 	releaseIdempotency()
-	w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 0, subj, errors.New("all candidate bots failed"))
+	w.nakOrDeadLetter(ctx, msg, 0, subj, errors.New("all candidate bots failed"))
 }
 
 // candidateBotsFor returns eligible Action Bots for a request, falling back
@@ -737,46 +875,34 @@ func (w *Worker) candidateBotsFor(ctx context.Context, req models.ActionRequest)
 	return w.registry.CandidateActionBots(ctx, req.GroupID, capabilityFor(req.Action))
 }
 
-// finish writes the audit log entry and acks the message — the shared tail
-// of both the clean-success and already-applied-success paths.
-func (w *Worker) finish(ctx context.Context, msg jetstream.Msg, req models.ActionRequest, botID int64, telegramResult string, sentRef TelegramMessageRef) {
-	_ = w.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-		GroupID:  req.GroupID,
-		TargetID: req.UserID,
-		Action:   string(req.Action),
-		Reason:   req.Reason,
-		Metadata: map[string]any{
-			"message_id": req.MessageID,
-			"bot_id":     botID,
-			"global":     req.Global,
-			"duration":   req.Duration,
-		},
-		RuleName:          req.RuleName,
-		RuleVersion:       req.RuleVersion,
-		Confidence:        req.Confidence,
-		SelectedActionBot: botID,
-		TelegramAPIResult: telegramResult,
-		TraceID:           tracer.TraceIDFromContext(ctx),
-	})
-	w.forwardToLogChannel(ctx, req, botID)
+// finish records a successful/already-applied disposition and Acks — the
+// shared tail of both paths. The audit row (with ActorID/Producer/
+// DecisionID) is written first; its failure is returned and the caller
+// Naks for retry/dead-letter instead of Acking a fake success. Only after
+// the audit lands do the confirmation text and the default notification
+// go out, so a failed action never produces a false "banned" message.
+func (w *Worker) finish(ctx context.Context, msg jetstream.Msg, req models.ActionRequest, botID int64, client *telegramClient, telegramResult string, sentRef TelegramMessageRef) error {
+	outcome := outcomeFromTelegramResult(telegramResult)
+	extra := map[string]any{}
+	if sentRef.MessageID != 0 {
+		extra["sent_message_id"] = sentRef.MessageID
+	}
+	if err := w.recordTerminal(ctx, req, botID, client, outcome, telegramResult, extra, false); err != nil {
+		return err
+	}
+	// Confirmation strictly after execution and after the audit record.
+	if client != nil {
+		w.sendConfirmText(ctx, client, req)
+	}
+	w.notifyDefault(ctx, client, req, outcome)
 	w.emitBehaviorSignal(ctx, req)
-	// Plan 011 §6.3: published before Ack, matching that section's own
-	// ordering requirement — telegramResult is finish's only caller-passed
-	// disposition ("ok"/"already_applied"), reused directly as Outcome.
-	// sentRef.MessageID is 0 for every action type except
-	// ActionSendMessage/ActionSendPhoto (plan 015 §8 item 4) — carried
-	// into ActionOutcomeEvent.SentMessageID, omitted when zero.
-	w.publishActionOutcome(ctx, req, outcomeFromTelegramResult(telegramResult), "", sentRef.MessageID)
-	// Plan 015 Phase D (items 4-5's "persist" half): disabled by default —
-	// see messagereceipt.go's own doc comment for why this is purely
-	// additive bookkeeping, not a replacement for ActionWarn's existing
-	// auto-delete mechanism.
 	if w.messageLifecycleReceiptsEnabled {
 		w.recordMessageReceipt(ctx, req, sentRef)
 	}
 	if err := msg.Ack(); err != nil && !errors.Is(err, jetstream.ErrMsgAlreadyAckd) {
 		w.log.Warn("ack failed", logger.Error(err))
 	}
+	return nil
 }
 
 // sentRef, when non-nil, is populated with the sent message's
@@ -849,11 +975,9 @@ func setPermissionFlag(snap *groupsettings.ChatPermissionsSnapshot, flag string,
 }
 
 func (w *Worker) execute(ctx context.Context, client *telegramClient, req models.ActionRequest, sentRef *TelegramMessageRef) error {
-	w.log.Info("executing action",
-		logger.String("action", string(req.Action)),
-		logger.Int64("group_id", req.GroupID),
-		logger.Int64("user_id", req.UserID),
-	)
+	if w.log != nil {
+		w.log.Info("executing action", w.actionLogFields(req)...)
+	}
 
 	switch req.Action {
 	case models.ActionDelete:
@@ -876,8 +1000,10 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 		// own action-execution state machine reserves for deterministic
 		// errors (shared/pgstore/actionexecutions.go's ActionExecPermanentFailed).
 		if err := models.ValidateDuration(req.Duration); err != nil {
-			w.log.Warn("ban: invalid duration — not retrying", logger.Error(err), logger.Int64("group_id", req.GroupID), logger.Int64("user_id", req.UserID))
-			return nil
+			// Permanent, recorded failure — never a fake ok with a
+			// confirmation text for a ban that never happened (D-11).
+			w.log.Warn("ban: invalid duration — permanent failure", logger.Error(err), logger.Int64("group_id", req.GroupID), logger.Int64("user_id", req.UserID))
+			return permanentErrorf("ban: %w", err)
 		}
 		var untilDate int64
 		if req.Duration > 0 {
@@ -901,8 +1027,8 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 
 	case models.ActionMute:
 		if err := models.ValidateDuration(req.Duration); err != nil {
-			w.log.Warn("mute: invalid duration — not retrying", logger.Error(err), logger.Int64("group_id", req.GroupID), logger.Int64("user_id", req.UserID))
-			return nil
+			w.log.Warn("mute: invalid duration — permanent failure", logger.Error(err), logger.Int64("group_id", req.GroupID), logger.Int64("user_id", req.UserID))
+			return permanentErrorf("mute: %w", err)
 		}
 		// Mirrors ActionBan's own untilDate handling immediately above:
 		// req.Duration == 0 is the explicit "permanent" sentinel
@@ -945,7 +1071,10 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 		return nil
 
 	case models.ActionWarn:
-		if req.RuleName != "" {
+		automatedWarn := req.RuleName != "" || (req.ActorID == 0 && req.Producer != "" &&
+			!strings.HasPrefix(req.Producer, "command-handler") &&
+			!strings.HasPrefix(req.Producer, "commandengine"))
+		if automatedWarn {
 			// Automated (Rule Engine / structural lock) warn. req.Reason is
 			// the INTERNAL explanation — "<violation type>: <detail>", e.g.
 			// "link_spam: rubika.ir" — built for the audit log, and echoing
@@ -990,7 +1119,7 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 			updated = *snap
 		}
 		if !setPermissionFlag(&updated, req.PermissionFlag, req.PermissionValue) {
-			return fmt.Errorf("set_chat_permission: unknown permission flag %q", req.PermissionFlag)
+			return permanentErrorf("set_chat_permission: unknown permission flag %q", req.PermissionFlag)
 		}
 		return client.setChatPermissions(ctx, req.GroupID, false, &updated)
 
@@ -1238,7 +1367,7 @@ func (w *Worker) execute(ctx context.Context, client *telegramClient, req models
 
 	default:
 		w.log.Warn("unknown action", logger.String("action", string(req.Action)))
-		return fmt.Errorf("unknown action type %q", req.Action)
+		return permanentErrorf("unknown action type %q", req.Action)
 	}
 }
 

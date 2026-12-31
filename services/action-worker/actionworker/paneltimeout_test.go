@@ -10,6 +10,7 @@ import (
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
+	"github.com/mrjvadi/antispamV2/shared/pgstore"
 	"github.com/mrjvadi/antispamV2/shared/redisstore"
 	"github.com/redis/go-redis/v9"
 )
@@ -76,7 +77,9 @@ func TestHandlePanelTimeoutTask_AlreadyDeletedIsSuccess(t *testing.T) {
 	client := telegramErrorTestServer(t, 400, "Bad Request: message to delete not found")
 
 	w := &Worker{
-		log:   logger.Nop(),
+		log:        logger.Nop(),
+		auditWrite: func(ctx context.Context, e pgstore.AuditEntry) error { return nil },
+
 		store: store,
 		bots:  map[int64]*telegramClient{botID: client},
 	}
@@ -102,7 +105,7 @@ func TestHandlePanelTimeoutTask_DeletesIdlePanel(t *testing.T) {
 	botID := client.botID()
 	chatID := -time.Now().UnixNano()
 	messageID := -chatID + 1
-	w := &Worker{log: logger.Nop(), store: store, bots: map[int64]*telegramClient{botID: client}}
+	w := &Worker{log: logger.Nop(), auditWrite: func(ctx context.Context, e pgstore.AuditEntry) error { return nil }, store: store, bots: map[int64]*telegramClient{botID: client}}
 	payload, err := json.Marshal(models.PanelTimeoutTask{ChatID: chatID, MessageID: messageID, BotID: botID})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -124,7 +127,7 @@ func TestHandlePanelTimeoutTask_KeepsRecentlyActivePanel(t *testing.T) {
 	if err := store.SetPanelActive(context.Background(), chatID, messageID, time.Minute); err != nil {
 		t.Fatalf("set active: %v", err)
 	}
-	w := &Worker{log: logger.Nop(), store: store, bots: map[int64]*telegramClient{botID: client}}
+	w := &Worker{log: logger.Nop(), auditWrite: func(ctx context.Context, e pgstore.AuditEntry) error { return nil }, store: store, bots: map[int64]*telegramClient{botID: client}}
 	payload, _ := json.Marshal(models.PanelTimeoutTask{ChatID: chatID, MessageID: messageID, BotID: botID})
 	if err := w.handlePanelTimeoutTask(context.Background(), payload); err != nil {
 		t.Fatalf("handle timeout: %v", err)
@@ -150,7 +153,9 @@ func TestHandlePanelTimeoutTask_RealFailureStillPropagates(t *testing.T) {
 	client := telegramErrorTestServer(t, 500, "Internal Server Error")
 
 	w := &Worker{
-		log:   logger.Nop(),
+		log:        logger.Nop(),
+		auditWrite: func(ctx context.Context, e pgstore.AuditEntry) error { return nil },
+
 		store: store,
 		bots:  map[int64]*telegramClient{botID: client},
 	}
@@ -180,7 +185,7 @@ func TestHandleDeleteMessageTask_AlreadyDeletedIsSuccess(t *testing.T) {
 	ctx := context.Background()
 	const botID = int64(997)
 	client := telegramErrorTestServer(t, 400, "Bad Request: message to delete not found")
-	w := &Worker{log: logger.Nop(), bots: map[int64]*telegramClient{botID: client}}
+	w := &Worker{log: logger.Nop(), auditWrite: func(ctx context.Context, e pgstore.AuditEntry) error { return nil }, bots: map[int64]*telegramClient{botID: client}}
 
 	payload, err := json.Marshal(deleteMessageTask{BotID: botID, ChatID: 1, MessageID: 2})
 	if err != nil {
@@ -198,7 +203,7 @@ func TestHandleDeleteMessageTask_RealFailureStillPropagates(t *testing.T) {
 	ctx := context.Background()
 	const botID = int64(996)
 	client := telegramErrorTestServer(t, 500, "Internal Server Error")
-	w := &Worker{log: logger.Nop(), bots: map[int64]*telegramClient{botID: client}}
+	w := &Worker{log: logger.Nop(), auditWrite: func(ctx context.Context, e pgstore.AuditEntry) error { return nil }, bots: map[int64]*telegramClient{botID: client}}
 
 	payload, err := json.Marshal(deleteMessageTask{BotID: botID, ChatID: 1, MessageID: 2})
 	if err != nil {

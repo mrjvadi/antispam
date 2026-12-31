@@ -78,16 +78,21 @@ func (h *harness) deleteMessages(ctx context.Context, slot string, ids []int) er
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := userbotagent.Call(ctx, h.inf.JS, slot, "delete_messages", map[string]any{
+	// delete_messages is gated (agentgate.go): explicit caller identity
+	// required, and immune/unknown authors are held back by the agent.
+	identity := userbotagent.Identity{
+		Caller:     "userbot-pool/simulate",
+		Reason:     "simulator cleanup of its own test messages",
+		DecisionID: fmt.Sprintf("simulate:%d:%d", h.groupID, time.Now().UnixNano()),
+	}
+	payload := map[string]any{
 		"chat_id":     h.groupID,
 		"message_ids": ids,
-	}, agentCallTimeout)
+	}
+	_, err := userbotagent.CallAs(ctx, h.inf.JS, slot, "delete_messages", payload, identity, agentCallTimeout)
 	if err != nil && strings.Contains(err.Error(), "rate-limited") {
 		sleepCtx(ctx, 11*time.Second)
-		_, err = userbotagent.Call(ctx, h.inf.JS, slot, "delete_messages", map[string]any{
-			"chat_id":     h.groupID,
-			"message_ids": ids,
-		}, agentCallTimeout)
+		_, err = userbotagent.CallAs(ctx, h.inf.JS, slot, "delete_messages", payload, identity, agentCallTimeout)
 	}
 	return err
 }

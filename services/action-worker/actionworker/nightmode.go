@@ -55,8 +55,35 @@ func (w *Worker) handleNightModeCheckTask(ctx context.Context, payload []byte) e
 		}
 	}
 
+	// Dry-run stops the scheduled LOCK (a whole-group mute); reopen
+	// restores and always applies. A degraded/mismatched snapshot is
+	// unknown, never dry-run off. The transition is recorded dry_run /
+	// unknown_blocked and the chain below still reschedules.
+	dryRunBlocked := ""
+	if t.ShouldLock {
+		switch {
+		case snap.Degraded || snap.GroupID != t.GroupID:
+			dryRunBlocked = "unknown_blocked"
+		case s.DryRunEnabled:
+			dryRunBlocked = "dry_run"
+		}
+	}
+	if dryRunBlocked != "" {
+		req := models.ActionRequest{GroupID: t.GroupID, Action: models.ActionLockGroup,
+			Reason: "night mode transition", Producer: "scheduler/night-mode",
+			DecisionID: fmt.Sprintf("night-mode:%d:%t", t.GroupID, t.ShouldLock)}
+		w.log.Warn("night mode: scheduled lock suppressed — no real lock applied",
+			logger.Int64("group_id", t.GroupID), logger.String("outcome", dryRunBlocked))
+		if err := w.recordTerminal(ctx, req, 0, nil, dryRunBlocked, dryRunBlocked,
+			map[string]any{"scheduled": true}, true); err != nil {
+			w.log.Error("night mode: dry-run audit write failed", logger.Error(err), logger.Int64("group_id", t.GroupID))
+		}
+	}
+
 	candidates, err := w.candidateBotsFor(ctx, models.ActionRequest{GroupID: t.GroupID})
-	if err != nil {
+	if dryRunBlocked != "" {
+		// Suppressed above; skip applying, still reschedule below.
+	} else if err != nil {
 		// Found 2026-08-15: this failure used to be swallowed entirely (no
 		// log, no retry) — the scheduled lock/reopen for this tick was
 		// simply lost, though the chain below still reschedules the *next*
@@ -70,6 +97,8 @@ func (w *Worker) handleNightModeCheckTask(ctx context.Context, payload []byte) e
 			restore = w.restorePermissionsFor(ctx, t.GroupID)
 		}
 		applied := false
+		var appliedBot int64
+		var appliedClient *telegramClient
 		for _, botID := range candidates {
 			w.botsMu.RLock()
 			client, ok := w.bots[botID]
@@ -79,7 +108,26 @@ func (w *Worker) handleNightModeCheckTask(ctx context.Context, payload []byte) e
 			}
 			if client.setChatPermissions(ctx, t.GroupID, !t.ShouldLock, restore) == nil {
 				applied = true
+				appliedBot = botID
+				appliedClient = client
 				break
+			}
+		}
+		if applied {
+			action := models.ActionReopenGroup
+			if t.ShouldLock {
+				action = models.ActionLockGroup
+			}
+			req := models.ActionRequest{GroupID: t.GroupID, Action: action,
+				Reason: "night mode transition", Producer: "scheduler/night-mode",
+				DecisionID: fmt.Sprintf("night-mode:%d:%t", t.GroupID, t.ShouldLock)}
+			w.logActionStart(req)
+			// Returning an audit error here would retry the task and
+			// duplicate the reschedule chain, so the failure is logged
+			// at Error with full origin instead (boundary).
+			if err := w.recordTerminal(ctx, req, appliedBot, appliedClient, "succeeded", "ok",
+				map[string]any{"scheduled": true}, true); err != nil {
+				w.log.Error("night mode: audit write failed", logger.Error(err), logger.Int64("group_id", t.GroupID))
 			}
 		}
 		if !applied {

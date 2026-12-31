@@ -86,7 +86,7 @@ type Scanner struct {
 	js               jetstream.JetStream
 	pub              *publisher.Publisher
 	mongo            *mongostore.Store
-	settings         *groupsettings.Store
+	settings         groupsettings.SettingsGetter
 	dl               *deadletter.Store
 	cfg              sharedcfg.NATSConfig
 	httpClient       *http.Client
@@ -98,7 +98,7 @@ type Scanner struct {
 	log              *logger.Logger
 }
 
-func New(js jetstream.JetStream, pub *publisher.Publisher, mongo *mongostore.Store, settings *groupsettings.Store, dl *deadletter.Store, cfg sharedcfg.NATSConfig, log *logger.Logger) *Scanner {
+func New(js jetstream.JetStream, pub *publisher.Publisher, mongo *mongostore.Store, settings groupsettings.SettingsGetter, dl *deadletter.Store, cfg sharedcfg.NATSConfig, log *logger.Logger) *Scanner {
 	return &Scanner{
 		js:               js,
 		pub:              pub,
@@ -116,24 +116,52 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, mongo *mongostore.Sto
 	}
 }
 
-// resolveSettings fetches the group's full Settings, defaulting to
-// NSFWEnabled:true when the store is unavailable or the lookup fails
-// (best-effort — Mongo/Redis issues must never block scanning). Returns
-// the whole Settings, not just the bool nsfwEnabled used to, so
-// takeAction can also consult Policies["content.nsfw"] (2026-08-29 —
-// NSFW used to always delete+mute(24h) unconditionally, ignoring
-// whatever action an admin configured via /panel's mode picker, unlike
-// every other real content lock).
-func (s *Scanner) resolveSettings(ctx context.Context, groupID int64) groupsettings.Settings {
+// resolveSnapshot fetches the group's snapshot and whether the immunity
+// read is known. Unknown (store unwired, lookup failed, or a degraded /
+// other-group snapshot — the same unknown state the shared three-state
+// gate reports, round-2 fix) must never become "NSFW on + default
+// punishment" (fix-court categories 1+6): the caller suppresses
+// scanning/action entirely. The whole snapshot is returned so
+// takeAction can consult Policies["content.nsfw"] and the gate can
+// consult VIPs/Exemptions/Admins.
+func (s *Scanner) resolveSnapshot(ctx context.Context, groupID int64) (*groupsettings.Snapshot, bool) {
 	if s.settings == nil {
-		return groupsettings.Settings{NSFWEnabled: true}
+		return nil, false
 	}
 	snap, err := s.settings.Get(ctx, groupID)
-	if err != nil {
-		s.log.Warn("groupsettings: get failed — defaulting to enabled", logger.Int64("group_id", groupID), logger.Error(err))
-		return groupsettings.Settings{NSFWEnabled: true}
+	if err != nil || snap == nil {
+		s.log.Warn("groupsettings: get failed — immunity unknown, failing closed", logger.Int64("group_id", groupID), logger.Error(err))
+		return nil, false
 	}
-	return snap.Settings
+	if snap.Degraded || (snap.GroupID != 0 && snap.GroupID != groupID) {
+		s.log.Warn("groupsettings: degraded/mismatched snapshot — immunity unknown, failing closed",
+			logger.Int64("group_id", groupID), logger.Int64("snapshot_group_id", snap.GroupID),
+			logger.Bool("degraded", snap.Degraded))
+		return snap, false
+	}
+	return snap, true
+}
+
+// mediaGateOutcome is the pure producer gate for one media event: ""
+// allows scan+action; anything else suppresses. VIP/exempt/admin/creator
+// of this group, dry-run, NSFW disabled, and unknown settings all
+// suppress — checked before the inference model is ever called.
+func mediaGateOutcome(snap *groupsettings.Snapshot, known bool, userID int64) string {
+	// Shared three-state gate first: a degraded/default snapshot (NSFW
+	// on by default, immunity lists empty) is unknown, never a basis
+	// for scanning or punishment.
+	immunity := groupsettings.ProducerImmunityInSnapshot(snap, 0, userID, time.Now())
+	switch {
+	case !known || immunity.State == groupsettings.ImmunityUnknown:
+		return "immunity_unknown"
+	case !snap.Settings.NSFWEnabled:
+		return "nsfw_disabled"
+	case immunity.State == groupsettings.ImmunityImmune:
+		return "immune"
+	case snap.Settings.DryRunEnabled:
+		return "dry_run"
+	}
+	return ""
 }
 
 func (s *Scanner) Name() string { return "nsfw-scanner" }
@@ -203,11 +231,17 @@ func (s *Scanner) handleMedia(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	settings := s.resolveSettings(ctx, event.ChatID)
-	if !settings.NSFWEnabled {
+	snap, known := s.resolveSnapshot(ctx, event.ChatID)
+	if outcome := mediaGateOutcome(snap, known, event.UserID); outcome != "" {
+		s.log.Info("nsfw media suppressed by producer gate",
+			logger.String("outcome", outcome),
+			logger.Int64("group_id", event.ChatID),
+			logger.Int64("user_id", event.UserID),
+		)
 		_ = msg.Ack()
 		return
 	}
+	settings := snap.Settings
 
 	start := time.Now()
 	resp, err := s.callInference(ctx, event.FileID, event.MediaType)
@@ -345,6 +379,8 @@ func (s *Scanner) takeAction(ctx context.Context, event models.MediaEvent, resp 
 			Action:     models.ActionDelete,
 			Reason:     reason,
 			RuleName:   "nsfw-scanner",
+			Producer:   "nsfw-scanner/media",
+			AuthorID:   event.UserID,
 			Confidence: &confidence,
 		}
 		if err := s.pub.Publish(ctx, del.ActionSubject(), del); err != nil {
@@ -372,6 +408,7 @@ func (s *Scanner) takeAction(ctx context.Context, event models.MediaEvent, resp 
 		Reason:     reason,
 		Duration:   int(plan.durationSecs),
 		RuleName:   "nsfw-scanner",
+		Producer:   "nsfw-scanner/media",
 		Confidence: &confidence,
 	}
 	if err := s.pub.Publish(ctx, punitive.ActionSubject(), punitive); err != nil {
@@ -423,7 +460,8 @@ func (s *Scanner) handleProfile(ctx context.Context, msg jetstream.Msg) {
 			logger.Float64("confidence", resp.Confidence),
 		)
 
-		violationType := models.ViolationProfanity
+		// Correct evidence type: a scam profile is not profanity.
+		violationType := models.ViolationType("scam_profile")
 		if resp.IsPorn {
 			violationType = models.ViolationNSFW
 		}
@@ -437,24 +475,14 @@ func (s *Scanner) handleProfile(ctx context.Context, msg jetstream.Msg) {
 			SourceService: "nsfw-scanner",
 		})
 
-		// Global ban event — will be fanned out to all groups
-		// (action-worker handles fan-out via PostgreSQL group list). No
-		// group_id applies here, so GroupID stays 0 — executeGlobalBan
-		// ignores req.GroupID and re-derives every group from Postgres.
-		// ActionSubject() classifies GlobalBan as critical regardless.
-		globalBan := models.ActionRequest{
-			UserID:     event.UserID,
-			Action:     models.ActionGlobalBan,
-			Reason:     fmt.Sprintf("scam profile: %s (%.0f%%)", resp.Reason, resp.Confidence*100),
-			Global:     true,
-			RuleName:   "nsfw-scanner",
-			Confidence: &profileConfidence,
-		}
-		if err := s.pub.Publish(ctx, globalBan.ActionSubject(), globalBan); err != nil {
-			s.log.Error("publish global ban failed", logger.Error(err))
-			s.dl.HandleNak(ctx, msg, s.cfg.MaxDeliver, 0, models.SubjectProfile, err)
-			return
-		}
+		// Automatic global ban from a profile verdict is OFF (fix-court
+		// section 1.3): no ActionGlobalBan is ever built here. The
+		// evidence record above is the only output — a suggestion for
+		// human review, with the correct violation type. Any future
+		// action needs the owner decision (OD-GLOBAL-01) and may only
+		// ever act in the origin group behind that group's immunity gate.
+		s.log.Warn("scam/porn profile recorded as evidence only — no automatic global ban",
+			logger.Int64("user_id", event.UserID))
 	}
 
 	_ = msg.Ack()
@@ -564,7 +592,7 @@ func NewWithConfig(
 	js jetstream.JetStream,
 	pub *publisher.Publisher,
 	mongo *mongostore.Store,
-	settings *groupsettings.Store,
+	settings groupsettings.SettingsGetter,
 	dl *deadletter.Store,
 	cfg sharedcfg.NATSConfig,
 	acfg Config,

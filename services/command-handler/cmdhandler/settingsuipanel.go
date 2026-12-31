@@ -391,13 +391,15 @@ func (h *Handler) mutateSettingsUIPolicy(ctx context.Context, lang locale.Lang, 
 		return "", "", locale.TPlain(lang, "cmd.panel_error")
 	}
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID:  targetGroupID,
 		ActorID:  actorID,
 		Action:   "settings_change:policy:" + d.Slug,
 		Reason:   fmt.Sprintf("panel (settingsui pilot): %s -> action=%s duration=%d delete=%v notify=%v", d.Slug, newSpec.Action, newSpec.Duration, newSpec.Delete, newSpec.Notify),
 		Metadata: map[string]any{"policy_key": d.Slug, "action": string(newSpec.Action), "duration": newSpec.Duration, "delete": newSpec.Delete, "notify": newSpec.Notify, "version": after.Version},
-	})
+	}); err != nil {
+		return "", "", auditFailureText(lang)
+	}
 
 	text, markup, renderErr := renderSettingsUIDomain(lang, d, newSpec)
 	if renderErr != nil {

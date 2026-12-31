@@ -18,8 +18,10 @@ import (
 const listCommandLimit = 20
 
 func (h *Handler) langFor(ctx context.Context, groupID int64) locale.Lang {
-	if snap, err := h.settings.Get(ctx, groupID); err == nil {
-		return locale.Lang(snap.Settings.Language)
+	if h.settings != nil {
+		if snap, err := h.settings.Get(ctx, groupID); err == nil {
+			return locale.Lang(snap.Settings.Language)
+		}
 	}
 	return locale.DefaultLang
 }
@@ -81,10 +83,13 @@ func (h *Handler) handleClearWarnsCommand(ctx context.Context, event models.Comm
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.clearwarns_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), count))
 
 	if count > 0 {
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+		if err := h.auditRequired(ctx, pgstore.AuditEntry{
 			GroupID: event.ChatID, TargetID: targetID, ActorID: event.UserID,
 			Action: "clearwarns", Reason: fmt.Sprintf("cleared %d warns", count),
-		})
+		}); err != nil {
+			h.replyAndCleanup(ctx, event, auditFailureText(lang))
+			return nil
+		}
 	}
 	return nil
 }
@@ -220,8 +225,18 @@ func (h *Handler) resolveViolationByCommand(ctx context.Context, event models.Co
 		return
 	}
 
-	found, err := h.applyReviewDecision(ctx, id, event.UserID, approve)
-	if err != nil || !found {
+	// Resolved only as id + this command's group: naming another
+	// group's row is refused and leaves it untouched.
+	found, err := h.applyReviewDecision(ctx, event.ChatID, id, event.UserID, approve)
+	if err != nil {
+		if err == errReviewImmune {
+			h.replyAndCleanup(ctx, event, immunityRefusalText(lang, "", false))
+			return
+		}
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if !found {
 		h.replyAndCleanup(ctx, event, locale.T(lang, notFoundKey, id))
 		return
 	}

@@ -196,8 +196,12 @@ func (h *Handler) handleEchoCommand(ctx context.Context, event models.CommandEve
 	// exists to make the bot say something in the admin's place, and leaving
 	// "اکو ..." visible above the echo defeats the point.
 	del := models.ActionRequest{
-		GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID,
+		GroupID: event.ChatID, UserID: event.UserID, AuthorID: event.UserID, MessageID: event.MessageID,
 		Action: models.ActionDelete, Reason: "cmd:echo invocation cleanup",
+		// Exact named service-delete producer, stamped at the source:
+		// the echo invocation is the admin's own command message, and
+		// without the stamp the final gate rejects it missing_producer.
+		Producer: models.ProducerServiceCommandCleanup,
 	}
 	h.publishBestEffort(ctx, del.ActionSubject(), del)
 }

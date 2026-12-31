@@ -90,12 +90,12 @@ func TestPublishDelete_ThreadsDryRunThrough(t *testing.T) {
 	d := noopLogDispatcher()
 
 	mustNotPanic(t, "publishDelete/dry-run-on", func() {
-		if err := d.publishDelete(context.Background(), -100123, 42, groupsettings.Settings{DryRunEnabled: true}); err != nil {
+		if err := d.publishDelete(context.Background(), &groupsettings.Snapshot{Settings: groupsettings.Settings{DryRunEnabled: true}}, 555, false, -100123, 42); err != nil {
 			t.Errorf("publishDelete returned an error in dry-run mode: %v", err)
 		}
 	})
 	mustPanic(t, "publishDelete/dry-run-off", func() {
-		_ = d.publishDelete(context.Background(), -100123, 42, groupsettings.Settings{DryRunEnabled: false})
+		_ = d.publishDelete(context.Background(), &groupsettings.Snapshot{Settings: groupsettings.Settings{DryRunEnabled: false}}, 555, false, -100123, 42)
 	})
 }
 
@@ -108,7 +108,7 @@ func TestPublishPolicyOrDelete_ThreadsDryRunThrough(t *testing.T) {
 
 	noPolicy := groupsettings.Settings{DryRunEnabled: true}
 	mustNotPanic(t, "publishPolicyOrDelete/no-policy/dry-run-on", func() {
-		if err := d.publishPolicyOrDelete(context.Background(), -100123, 555, 42, "content.reply", noPolicy); err != nil {
+		if err := d.publishPolicyOrDelete(context.Background(), &groupsettings.Snapshot{Settings: noPolicy}, -100123, 555, false, 42, "content.reply"); err != nil {
 			t.Errorf("publishPolicyOrDelete returned an error in dry-run mode: %v", err)
 		}
 	})
@@ -120,13 +120,13 @@ func TestPublishPolicyOrDelete_ThreadsDryRunThrough(t *testing.T) {
 		},
 	}
 	mustNotPanic(t, "publishPolicyOrDelete/ban-policy/dry-run-on", func() {
-		if err := d.publishPolicyOrDelete(context.Background(), -100123, 555, 42, "content.reply", withPolicy); err != nil {
+		if err := d.publishPolicyOrDelete(context.Background(), &groupsettings.Snapshot{Settings: withPolicy}, -100123, 555, false, 42, "content.reply"); err != nil {
 			t.Errorf("publishPolicyOrDelete returned an error in dry-run mode: %v", err)
 		}
 	})
 
 	mustPanic(t, "publishPolicyOrDelete/no-policy/dry-run-off", func() {
-		_ = d.publishPolicyOrDelete(context.Background(), -100123, 555, 42, "content.reply", groupsettings.Settings{DryRunEnabled: false})
+		_ = d.publishPolicyOrDelete(context.Background(), &groupsettings.Snapshot{Settings: groupsettings.Settings{DryRunEnabled: false}}, -100123, 555, false, 42, "content.reply")
 	})
 
 	live := groupsettings.Settings{
@@ -136,7 +136,7 @@ func TestPublishPolicyOrDelete_ThreadsDryRunThrough(t *testing.T) {
 		},
 	}
 	mustPanic(t, "publishPolicyOrDelete/ban-policy/dry-run-off", func() {
-		_ = d.publishPolicyOrDelete(context.Background(), -100123, 555, 42, "content.reply", live)
+		_ = d.publishPolicyOrDelete(context.Background(), &groupsettings.Snapshot{Settings: live}, -100123, 555, false, 42, "content.reply")
 	})
 }
 

@@ -32,6 +32,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mrjvadi/antispamV2/services/command-handler/cmdhandler"
@@ -299,7 +300,11 @@ func TestExecute_NoReplyNumericTargetOnly(t *testing.T) {
 	}
 }
 
-func TestExecute_TargetNotFoundFailsSilentlyLikeToday(t *testing.T) {
+// Court category 7: a known admin whose command is refused gets a
+// short reason, not silence. The punitive action itself must still
+// never publish, and no audit row is written for an action that was
+// never even targeted.
+func TestExecute_TargetNotFoundRepliesWithReason(t *testing.T) {
 	h := initEngine(t)
 	event := baseEvent()
 
@@ -315,8 +320,22 @@ func TestExecute_TargetNotFoundFailsSilentlyLikeToday(t *testing.T) {
 	if result.Deny != executor.DenyTargetNotFound {
 		t.Fatalf("Deny = %v, want DenyTargetNotFound", result.Deny)
 	}
-	if len(spy.published) != 0 || len(spy.bestEffort) != 0 {
-		t.Fatal("a target-resolution failure must not publish anything — matches the old generic tail's silent Ack")
+	if len(spy.published) != 0 {
+		t.Fatal("a target-resolution failure must not publish the moderation action")
+	}
+	if len(spy.auditWritten) != 0 {
+		t.Fatalf("no audit row for an untargeted refusal, got %+v", spy.auditWritten)
+	}
+	// Exactly the refusal reason plus command cleanup, nothing else.
+	if len(spy.bestEffort) != 2 {
+		t.Fatalf("expected refusal reply + command cleanup, got %+v", spy.bestEffort)
+	}
+	reply := spy.bestEffort[0]
+	if reply.Action != models.ActionSendMessage || !strings.Contains(reply.Reason, "هدف پیدا نشد") {
+		t.Fatalf("refusal reply = %+v, want a send-message naming the missing target", reply)
+	}
+	if spy.bestEffort[1].Action != models.ActionDelete || spy.bestEffort[1].MessageID != event.MessageID {
+		t.Fatalf("second best-effort = %+v, want command-message cleanup", spy.bestEffort[1])
 	}
 }
 
@@ -377,8 +396,27 @@ func TestExecute_ProtectedTargetOwnerDenied(t *testing.T) {
 	if len(spy.published) != 0 {
 		t.Fatal("a protected-target denial must never publish the moderation action")
 	}
-	if len(spy.auditWritten) != 0 {
-		t.Fatal("a denied action must not write an audit row")
+	// Court categories 2+3: the refusal itself is audited with actor,
+	// target and outcome — a denied attempt must leave a trace.
+	if len(spy.auditWritten) != 1 {
+		t.Fatalf("expected exactly 1 refusal audit row, got %+v", spy.auditWritten)
+	}
+	row := spy.auditWritten[0]
+	if row.ActorID != event.UserID || row.TargetID != 99 || row.GroupID != event.ChatID {
+		t.Fatalf("refusal audit row = %+v, want actor/target/group of the attempt", row)
+	}
+	if row.Metadata["outcome"] != "refused_immune" || row.Metadata["immunity_kind"] != "creator" {
+		t.Fatalf("refusal audit metadata = %+v, want outcome=refused_immune kind=creator", row.Metadata)
+	}
+	// And the admin is told why, in the group.
+	foundReply := false
+	for _, r := range spy.bestEffort {
+		if r.Action == models.ActionSendMessage && strings.Contains(r.Reason, "سازنده") {
+			foundReply = true
+		}
+	}
+	if !foundReply {
+		t.Fatalf("expected a refusal reply naming the creator immunity, got %+v", spy.bestEffort)
 	}
 }
 
@@ -422,7 +460,24 @@ func TestExecute_PublishFailurePropagatesAsError(t *testing.T) {
 	if result.Deny != executor.DenyPublishFailed {
 		t.Fatalf("Deny = %v, want DenyPublishFailed", result.Deny)
 	}
-	if spy.evidenceRecorded || len(spy.auditWritten) != 0 {
-		t.Fatal("a failed publish must not record evidence or write an audit row for an action that never actually went out")
+	if spy.evidenceRecorded {
+		t.Fatal("a failed publish must not record moderation evidence for an action that never went out")
+	}
+	if len(spy.published) != 0 {
+		t.Fatalf("failed publish must not count as published, got %+v", spy.published)
+	}
+	// Court category 3: the audit INTENT row is written before
+	// publishing, so a publish failure leaves exactly that one row —
+	// outcome "queued", never a success claim — and the error above
+	// still propagates for Nak/retry.
+	if len(spy.auditWritten) != 1 {
+		t.Fatalf("expected exactly 1 pre-publish intent audit row, got %+v", spy.auditWritten)
+	}
+	row := spy.auditWritten[0]
+	if row.ActorID != event.UserID || row.TargetID != 1 {
+		t.Fatalf("intent audit row = %+v, want actor/target of the attempt", row)
+	}
+	if row.Metadata["outcome"] != "queued" || row.Metadata["producer"] != "commandengine/manual" {
+		t.Fatalf("intent audit metadata = %+v, want outcome=queued producer=commandengine/manual", row.Metadata)
 	}
 }

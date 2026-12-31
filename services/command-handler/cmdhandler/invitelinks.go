@@ -68,10 +68,15 @@ func (h *Handler) handleNewLinkCommand(ctx context.Context, event models.Command
 		if err := h.pg.RecordCreatedInviteLink(ctx, link, event.ChatID, event.UserID, name, expiresAt, memberLimitPtr, joinRequest); err != nil {
 			h.log.Warn("newlink: record failed", logger.Error(err))
 		}
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-			GroupID: event.ChatID, ActorID: event.UserID, Action: "newlink",
-			Reason: fmt.Sprintf("created invite link %q", name),
-		})
+	}
+	// The link is handed to the admin only after its audit row lands;
+	// an unaudited invite link must not be reported as success.
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, Action: "newlink",
+		Reason: fmt.Sprintf("created invite link %q", name),
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
 	}
 
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.newlink_done", link))
@@ -143,10 +148,13 @@ func (h *Handler) handleRevokeLinkCommand(ctx context.Context, event models.Comm
 		h.log.Warn("revokelink: bookkeeping update failed", logger.Error(err))
 	}
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "revokelink",
 		Reason: fmt.Sprintf("revoked invite link #%d", id),
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 	if snap, err := h.settings.Get(ctx, event.ChatID); err == nil {
 		h.forwardToLogChannel(ctx, snap.Settings.LogChannelID, lang, "revokelink", event.ChatID, event.UserID, fmt.Sprintf("revoked invite link #%d", id))
 	}

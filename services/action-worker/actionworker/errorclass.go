@@ -1,6 +1,10 @@
 package actionworker
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
 
 // ErrorClass is the 5-way Telegram error classification prog.md §9 asks
 // for — Telegram doesn't expose structured error codes beyond
@@ -55,7 +59,25 @@ var permanentSubstrings = []string{
 	"chat_id_invalid",
 }
 
+// permanentActionError marks a deterministic producer/validation failure
+// (invalid ban/mute duration, unknown action, unknown permission flag):
+// retrying can never make it valid, so it is recorded as a permanent
+// failure with audit/outcome/notification — never as a fake success
+// (fix-COURT.md D-11, category 7).
+type permanentActionError struct{ err error }
+
+func (e *permanentActionError) Error() string { return e.err.Error() }
+func (e *permanentActionError) Unwrap() error { return e.err }
+
+func permanentErrorf(format string, args ...any) error {
+	return &permanentActionError{err: fmt.Errorf(format, args...)}
+}
+
 func ClassifyTelegramError(err error) ErrorClass {
+	var perm *permanentActionError
+	if errors.As(err, &perm) {
+		return ErrClassPermanent
+	}
 	tgErr, ok := err.(*telegramError)
 	if !ok {
 		return ErrClassRetryable

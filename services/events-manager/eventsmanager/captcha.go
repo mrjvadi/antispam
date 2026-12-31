@@ -192,7 +192,11 @@ func shuffleOptions(s []choiceOption) {
 // by verifyCaptcha (via handleJoinGateMsg's own settings re-read), not
 // here — this function only ever issues the challenge.
 func (m *Manager) startCaptcha(ctx context.Context, groupID, userID int64, lang locale.Lang, kickSecs int, captchaType string) {
-	mute := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionMute, Reason: locale.T(lang, "em.captcha_muted")}
+	// Register pending + mute provenance before emitting the mute, so a
+	// verify can never race ahead of the record proving this gate muted
+	// (satisfyGate requires that provenance to unlock).
+	m.registerGateMute(ctx, groupID, userID, models.JoinGateCaptcha)
+	mute := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionMute, Reason: locale.T(lang, "em.captcha_muted"), RuleName: models.JoinGateCaptcha, Producer: "events-manager/join-gate"}
 	m.emit(ctx, mute.ActionSubject(), mute)
 
 	promptKey, promptArgs, options := buildChallenge(captchaType)
@@ -229,9 +233,6 @@ func (m *Manager) startCaptcha(ctx context.Context, groupID, userID int64, lang 
 		// supposed to be blocking them.
 		if err := m.redis.SetCaptchaPending(ctx, groupID, userID, time.Duration(kickSecs+30)*time.Second); err != nil {
 			m.log.Warn("captcha: SetCaptchaPending failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", userID))
-		}
-		if err := m.redis.AddPendingGate(ctx, groupID, userID, models.JoinGateCaptcha); err != nil {
-			m.log.Warn("captcha: AddPendingGate failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", userID))
 		}
 	}
 	if m.scheduler != nil {
@@ -271,24 +272,16 @@ func (m *Manager) verifyCaptcha(ctx context.Context, event models.JoinGateCallba
 		}
 	}
 
+	// Provenance first: a stale captcha button must not unlock a punitive
+	// admin mute or mint a global verification (A-07). satisfyGate emits
+	// the unlock only when this gate muted the user and no other gate
+	// remains pending.
+	if !m.satisfyGate(ctx, event.ChatID, event.UserID, models.JoinGateCaptcha, "captcha verified") {
+		return locale.T(lang, "em.joingate_error")
+	}
 	if m.redis != nil {
 		if err := m.redis.ClearCaptchaPending(ctx, event.ChatID, event.UserID); err != nil {
 			m.log.Warn("captcha: ClearCaptchaPending failed", logger.Error(err), logger.Int64("group_id", event.ChatID), logger.Int64("user_id", event.UserID))
-		}
-		// Only unmute once every gate (captcha, forced-join, forced-add —
-		// whichever combination is active for this user) is satisfied, not
-		// just this one.
-		anyRemaining, err := m.redis.RemovePendingGate(ctx, event.ChatID, event.UserID, models.JoinGateCaptcha)
-		if err != nil {
-			// Already fail-safe by construction: err != nil means the
-			// unmute below is skipped (matching "err == nil && !anyRemaining"'s
-			// existing condition), so a Redis hiccup here just leaves the
-			// user muted a bit longer rather than unmuting incorrectly —
-			// but was previously invisible why.
-			m.log.Warn("captcha: RemovePendingGate failed", logger.Error(err), logger.Int64("group_id", event.ChatID), logger.Int64("user_id", event.UserID))
-		} else if !anyRemaining {
-			unmute := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, Action: models.ActionUnlock, Reason: "captcha verified"}
-			m.emit(ctx, unmute.ActionSubject(), unmute)
 		}
 	}
 	if m.pg != nil {
@@ -305,7 +298,7 @@ func (m *Manager) verifyCaptcha(ctx context.Context, event models.JoinGateCallba
 		}
 	}
 
-	del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "captcha verified"}
+	del := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "captcha verified", RuleName: models.JoinGateCaptcha, Producer: "events-manager/join-gate-cleanup", AuthorID: event.BotID}
 	m.emit(ctx, del.ActionSubject(), del)
 	m.emitBehaviorSignal(ctx, event.UserID, event.ChatID, models.SignalCaptchaPassed)
 
@@ -325,8 +318,15 @@ func (m *Manager) kickFailedCaptcha(ctx context.Context, groupID, userID int64) 
 			m.log.Warn("captcha: RemovePendingGate failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", userID))
 		}
 	}
-	req := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionKick, Reason: "captcha attempts exceeded"}
-	m.emit(ctx, req.ActionSubject(), req)
+	// The user may have become VIP/exempt/admin since the gate started, or
+	// the group may have entered dry-run: re-check the producer gate at
+	// kick time. Unknown settings suppress the kick too.
+	req := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionKick, Reason: "captcha attempts exceeded", RuleName: models.JoinGateCaptcha, Producer: "events-manager/join-gate"}
+	snap, settingsErr := m.settings.Get(ctx, groupID)
+	if m.punitiveAllowed(ctx, snap, settingsErr, userID, req) {
+		m.emit(ctx, req.ActionSubject(), req)
+	}
+	_ = m.consumeGateMute(ctx, groupID, userID, models.JoinGateCaptcha)
 }
 
 // handleJoinGateMsg unmarshals one join-gate callback (captcha or

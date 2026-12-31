@@ -25,11 +25,11 @@ const verifiedCacheTTL = 90 * time.Second
 // reject.
 func (m *Manager) applyEmergencyJoinPolicy(ctx context.Context, groupID, userID int64, lang locale.Lang, policy string) {
 	if policy == "kick" {
-		req := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionKick, Reason: "emergency mode active"}
+		req := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionKick, Reason: "emergency mode active", RuleName: "emergency", Producer: "events-manager/emergency"}
 		m.emit(ctx, req.ActionSubject(), req)
 		return
 	}
-	req := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionMute, Reason: locale.T(lang, "em.emergency_muted")}
+	req := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionMute, Reason: locale.T(lang, "em.emergency_muted"), RuleName: "emergency", Producer: "events-manager/emergency"}
 	m.emit(ctx, req.ActionSubject(), req)
 }
 

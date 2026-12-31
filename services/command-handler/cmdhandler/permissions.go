@@ -363,36 +363,55 @@ var harmfulModerationActions = map[models.ActionType]bool{
 }
 
 // isProtectedTarget reports whether targetID is off-limits for a harmful
-// moderation action in groupID, and why. Found missing entirely 2026-08-18
-// via a live side-by-side test against a reference bot (DigiAnti): our
-// /ban had no target-privilege check at all and happily banned the
-// group's own creator when the creator replied "بن" to their own message.
-// Two rules, both absolute (no super-admin override — the whole point is
-// that even the acting admin's own privilege can't reach these targets):
-//   - the group's creator/owner can never be targeted by anyone.
-//   - a regular admin can never be targeted by another regular admin —
-//     only the creator may act against a fellow admin.
+// moderation action in groupID. Since the fix court (fix-COURT.md §1.2)
+// this is the full shared immunity check (immunity.go): creator, admin,
+// VIP and exempt are ALL immune to a manual punitive command — the old
+// hierarchy rule (creator may ban a fellow admin, VIP/exempt not read at
+// all) is exactly the complaint the court closed. The lawful route is
+// two auditable steps: remove the immunity first, then punish. A lookup
+// error is returned and every caller must fail closed.
 //
-// Uses the same live getChatMember lookup (Redis-cached) /info already
-// relies on rather than this service's own event-driven admin registry,
-// which is creator-blind by construction (Telegram never reports "creator"
-// as a promotion event) and can be stale after a database reset.
+// actorID is kept in the signature for the commandengine Deps contract;
+// immunity no longer depends on who is asking — not even the creator or
+// a super-admin crosses it, and an anonymous admin (whose real id is a
+// Telegram pseudo-id) cannot reach an admin target either.
 func (h *Handler) isProtectedTarget(ctx context.Context, groupID, actorID, targetID int64) (blocked bool, targetIsCreator bool, err error) {
-	target, err := h.getChatMemberInfo(ctx, groupID, targetID)
+	immune, kind, err := h.checkTargetImmunity(ctx, groupID, targetID)
 	if err != nil {
 		return false, false, err
 	}
-	if target.Status == "creator" {
-		return true, true, nil
+	return immune, kind == immunityCreator, nil
+}
+
+// isDemoteProtectedTarget is the demote/removebotadmin gate, deliberately
+// NOT the full immunity check: demoting an admin is step one of the
+// court's two-step route, so gating it with admin immunity would
+// deadlock. The hierarchy rules are: the creator can never be demoted
+// or have their record removed (by anyone, including a super-admin),
+// and a fellow admin can only be demoted by the creator. A lookup
+// error is returned; the caller must fail closed.
+func (h *Handler) isDemoteProtectedTarget(ctx context.Context, groupID, actorID, targetID int64) (blocked bool, targetIsCreator bool, err error) {
+	immune, kind, err := h.checkTargetImmunity(ctx, groupID, targetID)
+	if err != nil {
+		return false, false, err
 	}
-	if target.Status != "administrator" {
+	if !immune {
 		return false, false, nil
 	}
-	actor, err := h.getChatMemberInfo(ctx, groupID, actorID)
-	if err != nil {
-		return false, false, err
+	switch kind {
+	case immunityCreator:
+		return true, true, nil
+	case immunityAdmin:
+		actor, err := h.getChatMemberInfo(ctx, groupID, actorID)
+		if err != nil {
+			return false, false, err
+		}
+		return actor.Status != "creator", false, nil
+	default:
+		// VIP/exempt standing is not admin standing; demote has nothing
+		// to take from them and Telegram will refuse on its own.
+		return false, false, nil
 	}
-	return actor.Status != "creator", false, nil
 }
 
 // humanDuration renders a duration in seconds as a short localized phrase

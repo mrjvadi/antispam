@@ -169,48 +169,20 @@ func (s *Service) dispatchAgentOp(ctx context.Context, client *Client, req userb
 		return okResponse(map[string]any{"messages": msgs})
 
 	case "delete_messages":
-		var p struct {
-			ChatID     int64 `json:"chat_id"`
-			MessageIDs []int `json:"message_ids"`
-		}
-		if err := json.Unmarshal(req.Payload, &p); err != nil || p.ChatID == 0 || len(p.MessageIDs) == 0 {
-			return errResponse(`invalid payload: need {"chat_id": ..., "message_ids": [...]}`)
-		}
-		channel, err := client.ResolveChannel(ctx, channelIDFromChatID(p.ChatID))
-		if err != nil {
-			return errResponse(err.Error())
-		}
-		deleted, err := client.DeleteMessages(ctx, channel, p.MessageIDs)
-		if err != nil {
-			return errResponse(err.Error())
-		}
-		return okResponse(map[string]any{"deleted": deleted})
+		// Punitive: behind agentgate.go's final gate (caller identity +
+		// chat allowlist + dry-run + per-author immunity + audit before
+		// delete). Never a direct client.DeleteMessages from here.
+		return s.gatedDeleteMessages(ctx, client, req)
 
 	case "purge_user":
-		var p struct {
-			ChatID int64 `json:"chat_id"`
-			UserID int64 `json:"user_id"`
-			Limit  int   `json:"limit"`
-		}
-		if err := json.Unmarshal(req.Payload, &p); err != nil || p.ChatID == 0 || p.UserID == 0 || p.Limit <= 0 {
-			return errResponse(`invalid payload: need {"chat_id": ..., "user_id": ..., "limit": ...}`)
-		}
-		channel, err := client.ResolveChannel(ctx, channelIDFromChatID(p.ChatID))
-		if err != nil {
-			return errResponse(err.Error())
-		}
-		ids, err := client.SearchUserMessageIDs(ctx, channel, p.UserID, p.Limit)
-		if err != nil {
-			return errResponse(err.Error())
-		}
-		if len(ids) == 0 {
-			return okResponse(map[string]any{"deleted": 0})
-		}
-		deleted, err := client.DeleteMessages(ctx, channel, ids)
-		if err != nil {
-			return errResponse(err.Error())
-		}
-		return okResponse(map[string]any{"deleted": deleted})
+		// Punitive: same final gate; an immune/unknown target deletes
+		// nothing.
+		return s.gatedPurgeUser(ctx, client, req)
+
+	case "message_authors":
+		// Read-only author resolution for purge filtering, behind the
+		// same identity + chat-allowlist gate.
+		return s.gatedMessageAuthors(ctx, client, req)
 
 	case "ping_reply":
 		// 2026-08-31, explicit user correction: "ping رو باید براساس همون

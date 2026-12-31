@@ -23,12 +23,28 @@ func (w *Worker) handleVIPExpireTask(ctx context.Context, payload []byte) error 
 	if err := json.Unmarshal(payload, &t); err != nil {
 		return fmt.Errorf("unmarshal vip_expire task: %w", err)
 	}
+	req := models.ActionRequest{GroupID: t.GroupID, UserID: t.UserID, Action: models.ActionSendMessage,
+		Reason: "vip grant expired", Producer: "scheduler/vip-expire",
+		DecisionID: fmt.Sprintf("vip-expire:%d:%d", t.GroupID, t.UserID)}
+	w.logActionStart(req)
 	if w.settings == nil {
-		return nil
+		w.logActionEnd(req, "retry", errAuditUnavailable)
+		return errAuditUnavailable
 	}
 	if _, err := w.settings.RemoveVIP(ctx, t.GroupID, t.UserID); err != nil {
 		w.log.Warn("vip_expire: RemoveVIP failed", logger.Error(err), logger.Int64("group_id", t.GroupID), logger.Int64("user_id", t.UserID))
+		w.logActionEnd(req, "retry", err)
 		return err
 	}
+	// NOTE boundary: the task payload carries no grant generation, so a
+	// renewed VIP grant can still be removed by an older timer; fixing
+	// that needs a task-contract change outside this core.
+	entry := w.auditEntryFor(ctx, req, 0, "succeeded", "ok", map[string]any{"scheduled": true})
+	entry.Action = "vip_expire"
+	if err := w.writeAudit(ctx, entry); err != nil {
+		w.logActionEnd(req, "retry", err)
+		return err
+	}
+	w.logActionEnd(req, "succeeded", nil)
 	return nil
 }

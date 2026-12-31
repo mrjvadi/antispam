@@ -135,14 +135,16 @@ func (h *Handler) applyWarnSettings(ctx context.Context, groupID, actorID int64,
 	}
 
 	action, secs := after.Settings.EffectiveWarnLimitAction()
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: groupID, ActorID: actorID, Action: "warn_settings",
 		Metadata: map[string]any{
 			"warn_limit": after.Settings.WarnLimit,
 			"escalation": string(action),
 			"duration":   secs,
 		},
-	})
+	}); err != nil {
+		return after, err
+	}
 	return after, nil
 }
 

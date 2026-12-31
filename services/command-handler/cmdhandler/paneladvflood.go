@@ -166,11 +166,13 @@ func (h *Handler) applyFloodMode(ctx context.Context, groupID, actorID int64, mo
 	if err != nil {
 		return nil, err
 	}
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: groupID, ActorID: actorID, Action: "settings_change:flood_mode",
 		Reason:   "panel flood mode: -> " + mode,
 		Metadata: map[string]any{"policy_key": string(floodPolicyKey), "mode": mode, "version": after.Version, "source": "panel"},
-	})
+	}); err != nil {
+		return nil, err
+	}
 	return after, nil
 }
 
@@ -194,11 +196,13 @@ func (h *Handler) applyFloodDuration(ctx context.Context, groupID, actorID int64
 	if err != nil || !applied {
 		return after, applied, err
 	}
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: groupID, ActorID: actorID, Action: "settings_change:flood_mode",
 		Reason:   "panel flood duration: -> " + dir,
 		Metadata: map[string]any{"policy_key": string(floodPolicyKey), "duration_seconds": newDuration, "version": after.Version, "source": "panel"},
-	})
+	}); err != nil {
+		return after, applied, err
+	}
 	return after, applied, nil
 }
 

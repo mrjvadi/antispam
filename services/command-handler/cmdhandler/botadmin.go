@@ -31,6 +31,7 @@ func (h *Handler) handleBotAdminCommand(ctx context.Context, event models.Comman
 	targetID, err := h.resolveTarget(ctx, event)
 	if err != nil {
 		h.log.Warn("botadmin: cannot resolve target", logger.Error(err))
+		h.replyAndCleanup(ctx, event, targetNotFoundText(h.langFor(ctx, event.ChatID)))
 		return
 	}
 
@@ -41,6 +42,15 @@ func (h *Handler) handleBotAdminCommand(ctx context.Context, event models.Comman
 		Source:      botAdminSource,
 	}); err != nil {
 		h.log.Error("botadmin: AddAdmin failed", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if err := h.auditOrLog(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, TargetID: targetID, ActorID: event.UserID, Action: "botadmin",
+		Reason:   fmt.Sprintf("granted bot-only admin permissions by admin:%d", event.UserID),
+		Metadata: map[string]any{"producer": producerManual},
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
 		return
 	}
 
@@ -48,13 +58,6 @@ func (h *Handler) handleBotAdminCommand(ctx context.Context, event models.Comman
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 	h.cleanupCommandMessage(ctx, event)
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-		GroupID:  event.ChatID,
-		TargetID: targetID,
-		ActorID:  event.UserID,
-		Action:   "botadmin",
-		Reason:   fmt.Sprintf("granted bot-only admin permissions by admin:%d", event.UserID),
-	})
 }
 
 // handleRemoveBotAdminCommand revokes whatever admin record the target
@@ -65,12 +68,37 @@ func (h *Handler) handleRemoveBotAdminCommand(ctx context.Context, event models.
 	targetID, err := h.resolveTarget(ctx, event)
 	if err != nil {
 		h.log.Warn("removebotadmin: cannot resolve target", logger.Error(err))
+		h.replyAndCleanup(ctx, event, targetNotFoundText(h.langFor(ctx, event.ChatID)))
 		return
 	}
 
 	lang := h.langFor(ctx, event.ChatID)
+	// The creator's record is never removed (fix-COURT.md §1.2), and
+	// unknown standing refuses (fail-closed). Removing a fellow
+	// admin's record is step one of the two-step route and stays
+	// available to an authorized actor.
+	immune, kind, err := h.checkTargetImmunity(ctx, event.ChatID, targetID)
+	if err != nil {
+		h.auditRefusal(ctx, event.ChatID, event.UserID, targetID, "removebotadmin", producerManual, "", true)
+		h.replyAndCleanup(ctx, event, immunityRefusalText(lang, "", true))
+		return
+	}
+	if immune && kind == immunityCreator {
+		h.auditRefusal(ctx, event.ChatID, event.UserID, targetID, "removebotadmin", producerManual, kind, false)
+		h.replyAndCleanup(ctx, event, immunityRefusalText(lang, kind, false))
+		return
+	}
 	if _, err := h.settings.RemoveAdmin(ctx, event.ChatID, targetID); err != nil {
 		h.log.Error("removebotadmin: RemoveAdmin failed", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if err := h.auditOrLog(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, TargetID: targetID, ActorID: event.UserID, Action: "removebotadmin",
+		Reason:   fmt.Sprintf("bot admin permissions removed by admin:%d", event.UserID),
+		Metadata: map[string]any{"producer": producerManual},
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
 		return
 	}
 
@@ -78,11 +106,4 @@ func (h *Handler) handleRemoveBotAdminCommand(ctx context.Context, event models.
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 	h.cleanupCommandMessage(ctx, event)
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-		GroupID:  event.ChatID,
-		TargetID: targetID,
-		ActorID:  event.UserID,
-		Action:   "removebotadmin",
-		Reason:   fmt.Sprintf("bot admin permissions removed by admin:%d", event.UserID),
-	})
 }

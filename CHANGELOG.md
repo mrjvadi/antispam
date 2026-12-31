@@ -4,6 +4,109 @@ Running log of changes made to this project. See `prog.md` at the repo root for 
 
 ---
 
+## 2026-12-31 — Fix cycle: no silent punishment, immunity everywhere, honest gold
+
+Owner complaint cycle (specialist review + project court): punitive actions
+were reachable with no log/notification/origin, VIP/exempt immunity was not
+applied on several paths, and admins could be banned/muted by the system.
+The court's ruling is now implemented across the core paths:
+
+- **Immunity, two layers.** VIP, exempt, real group admins, the creator and
+  anonymous admins are immune to automatic punishment, enforced both at the
+  producers (dispatcher, events-manager, message-analyzer, nsfw-scanner,
+  sybil-detection) and as a final gate in action-worker (normal queue,
+  aggregation, warn escalation, scheduled tasks, per-group global ban).
+  Immunity reads are three-state — immune / not immune / unknown — and
+  unknown fails closed: no punitive action is built or executed.
+  Manual punitive commands are gated the same way this cycle (creator
+  absolutely); the lawful route is two audited steps — remove the immunity
+  or demote first, then punish. Global/federation fan-out and the review
+  queue re-check immunity in every destination group.
+- **Origin, log, notification, audit.** `ActionRequest` carries typed origin
+  (producer, decision id, author); every punitive outcome (executed,
+  refused-immune, unknown-blocked, dry-run, superseded, duplicate) leaves an
+  audit row with actor/target/origin and a default user-visible notice.
+  Audit-write failures no longer fake success: manual punitive commands
+  write the intent row before publishing, and a refused attempt is audited
+  as a refusal. A known admin whose command is refused now gets a short
+  reason instead of silence.
+- **Aggregation.** The aggregation key is user-scoped, kick ranks between ban
+  and mute, the winner is picked by rank then duration, and reasons are
+  never concatenated onto the winner — superseded members keep their own
+  reason/producer in their own audit row. Aggregated actions pass the same
+  pause/immunity/audit/notification chain as the normal path.
+- **Dry-run and settings failure.** Dry-run suppresses punitive action on
+  every producer path (locks, blacklist, gate, emergency, filters, tabchi,
+  NSFW, sybil) with an audit record; a settings read failure no longer
+  builds a snapshot without immunity lists. The automatic global profile
+  ban is switched off; gate unlock requires the same gate's provenance.
+- **Sybil wiring.** The monolith entrypoint (`work.go`) now constructs
+  sybil-detection with `sybil.WithSettings(settings)`, matching its
+  standalone `cmd/main.go`, so the live path has the settings its producer
+  gate needs instead of staying fail-closed for lack of wiring.
+- **Gold is honestly off.** The `gold` command read an `XAU` price from the
+  market cache, but no producer ever wrote it (data-fetcher skips XAU and
+  the separate fetch was never built), so it could only answer "try again
+  shortly" forever. It now replies explicitly unavailable in fa/en
+  (`util.gold_unavailable`, help text updated in `config/locale/*.yaml` and
+  synced to the embedded JSON), pinned by
+  `TestHandleGoldUnavailableWithoutProducer`. No gold source was invented;
+  re-enabling waits for a real producer (baseprog `currency` per the court).
+- **Laws/graph/baseprog registry.** 4 new approved laws (action origin/log/
+  notice, baseprog referenced-law registry, exclusive Telegram-account
+  lease, simulator coverage), registry at 101 laws (85 approved, 16 draft),
+  graph rebuilt (111 nodes, 110 edges), `laws/BASEPROG-REGISTRY.md` records
+  that no approved baseprog law is available yet — code transfer and the
+  account-lease contract stay pending that, not invented here.
+- **Simulator.** `tests/simulator/` is a permanent fake-Telegram harness
+  (real-shaped updates, 3 groups, 7 role users, multi-turn conversation,
+  fake Bot API recording every outbound call). It proves the analyzer path
+  and the proposed lease contract; it does not prove the whole system —
+  13 of 32 capability families executed, 19 blocked with explicit reasons
+  (no Docker/NATS/Redis/Postgres/Mongo in this environment).
+
+- **Round 2, after inspector REJECT.** The inspector rejected the first
+  pass; the remaining gaps are now closed: the 6 chat-action audit
+  writes in events-manager (`unknown_bot_joined`, `kicked`, `bot_added`,
+  `bot_removed`, `promoted`/`demoted`, `restricted`) no longer swallow
+  `WriteAuditLog` errors — a failure logs at Error with the origin
+  (`events-manager/<action>`) and outcome `audit_write_failed`, and is
+  never reported as recorded. The utility-market command-cleanup delete
+  and command-handler's echo-invocation cleanup now carry the exact
+  `models.ProducerServiceCommandCleanup` stamp, and `publishBestEffort`
+  stamps per reason, with `panel closed` carrying its exact
+  `models.ProducerServicePanelCleanup` instead of the misleading
+  command-cleanup stamp. A producer-less global ban is no longer
+  laundered into a default `action-worker/global-ban` origin: every
+  destination group gets a recorded `missing_producer` rejection, with
+  no publish and no blacklist row. `resolveSnapshot` in message-analyzer
+  and nsfw-scanner no longer reports a degraded (or other-group)
+  snapshot as known, matching the shared three-state gate's unknown
+  state. 7 regression tests added for these paths.
+
+### Verification (actually run, 2026-12-31, after round 2)
+
+- `go build -p=1 ./...` in all 22 modules (root `work.go`, `shared`, `db`,
+  `tests`, and all 18 services): 22/22 OK.
+- `go test -p=1 -count=1 ./...` across the same 22 modules: 69 packages
+  pass, 0 fail; 2264 tests/subtests pass, 0 fail, 185 skip (skips are the
+  pre-existing environment-gated ones). This includes updating the 5 stale
+  tests that pinned pre-court behaviour (silent target-not-found, unaudited
+  refusal, no audit row on publish failure, merged aggregation reasons) to
+  assert the court behaviour instead — none deleted or weakened.
+- `tests/unit/...`: 16/16 packages pass. Simulator
+  (`cd tests && go test ./simulator/ -v -count=1`): 4/4 tests pass;
+  capability registry reports 32 total, 13 executed, 19 blocked.
+- `go vet -p=1 ./...` on the 6 modules touched in round 2
+  (events-manager, utility-market, command-handler, action-worker,
+  message-analyzer, nsfw-scanner): all OK. `gofmt` clean on the 14 Go
+  files touched in round 2 (and on every changed Go file in the tree).
+- Not proven: live end-to-end behaviour against real NATS/Redis/Postgres/
+  Mongo/Telegram (no Docker here); the simulator's executor is a documented
+  mirror of action-worker, not the worker itself.
+
+---
+
 ## 2026-08-21 — Ephemeral moderation notices, Communities, and a test-suite fd bug
 
 ### `logger.Nop()` was closing file descriptor 0

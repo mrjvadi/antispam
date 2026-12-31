@@ -1691,14 +1691,15 @@ func (h *Handler) renderPanelRoute(ctx context.Context, lang locale.Lang, target
 			return
 		}
 
-		if h.pg != nil {
-			_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-				GroupID:  targetGroupID,
-				ActorID:  actorID,
-				Action:   "settings_change:" + toggle.Key,
-				Reason:   fmt.Sprintf("panel toggle: %s -> %v", toggle.Key, newVal),
-				Metadata: map[string]any{"field": toggle.Key, "value": newVal, "version": after.Version},
-			})
+		if err := h.auditRequired(ctx, pgstore.AuditEntry{
+			GroupID:  targetGroupID,
+			ActorID:  actorID,
+			Action:   "settings_change:" + toggle.Key,
+			Reason:   fmt.Sprintf("panel toggle: %s -> %v", toggle.Key, newVal),
+			Metadata: map[string]any{"field": toggle.Key, "value": newVal, "version": after.Version},
+		}); err != nil {
+			toast = auditFailureText(lang)
+			return
 		}
 
 		sectionName, backRoute := sectionRouting(headerKey)

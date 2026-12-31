@@ -185,8 +185,10 @@ func (h *Handler) handleGroupCleanupEditRoute(ctx context.Context, lang locale.L
 			return "", "", locale.TPlain(lang, "cmd.panel_error"), true
 		}
 		h.scheduleGroupCleanupSlot(ctx, targetGroupID, hour, tz)
-		h.writeGroupCleanupAudit(ctx, targetGroupID, actorID, "add", hour)
 		text, markup = h.renderGroupCleanupEditScreen(lang, after.Settings)
+		if err := h.writeGroupCleanupAudit(ctx, targetGroupID, actorID, "add", hour); err != nil {
+			return text, markup, auditFailureText(lang), true
+		}
 		return text, markup, locale.TPlain(lang, "cmd.panel_adv_cleanup_added"), true
 
 	case strings.HasPrefix(rest, "remove:"):
@@ -212,8 +214,10 @@ func (h *Handler) handleGroupCleanupEditRoute(ctx context.Context, lang locale.L
 		// longer configured the next time it fires, do nothing, and not
 		// reschedule — the same "chain simply stops" idiom
 		// handleNightModeCheckTask's own doc comment describes.
-		h.writeGroupCleanupAudit(ctx, targetGroupID, actorID, "remove", hour)
 		text, markup = h.renderGroupCleanupEditScreen(lang, after.Settings)
+		if err := h.writeGroupCleanupAudit(ctx, targetGroupID, actorID, "remove", hour); err != nil {
+			return text, markup, auditFailureText(lang), true
+		}
 		return text, markup, locale.TPlain(lang, "cmd.panel_adv_cleanup_removed"), true
 
 	case strings.HasPrefix(rest, "hour:"):
@@ -262,24 +266,26 @@ func (h *Handler) handleGroupCleanupEditRoute(ctx context.Context, lang locale.L
 		// old chain (still pending for oldHour) will see the mismatch next
 		// time it fires and stop itself rather than double-fire.
 		h.scheduleGroupCleanupSlot(ctx, targetGroupID, newHour, tz)
-		h.writeGroupCleanupAudit(ctx, targetGroupID, actorID, "move", newHour)
 		text, markup = h.renderGroupCleanupEditScreen(lang, after.Settings)
+		if err := h.writeGroupCleanupAudit(ctx, targetGroupID, actorID, "move", newHour); err != nil {
+			return text, markup, auditFailureText(lang), true
+		}
 		return text, markup, fmt.Sprintf("%02d:00", newHour), true
 	}
 
 	return "", "", "", false
 }
 
-func (h *Handler) writeGroupCleanupAudit(ctx context.Context, groupID, actorID int64, action string, hour int) {
-	if h.pg == nil {
-		return
-	}
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+func (h *Handler) writeGroupCleanupAudit(ctx context.Context, groupID, actorID int64, action string, hour int) error {
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: groupID, ActorID: actorID,
 		Action: "group_cleanup_slot:" + action,
 		Reason: fmt.Sprintf("panel: group cleanup slot %s: %02d:00", action, hour),
 		Metadata: map[string]any{
 			"hour": hour, "source": "panel",
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }

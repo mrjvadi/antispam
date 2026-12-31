@@ -28,12 +28,9 @@ func outcomeFromTelegramResult(telegramResult string) string {
 // swallowed, never blocks the Ack/Term it's paired with — this event is
 // analytics, not the action's own completion signal.
 //
-// Source is derived from RuleName's presence (empty = "a direct admin
-// command" per ActionRequest.RuleName's own doc comment) — the only origin
-// signal ActionRequest carries today; there is no way yet to distinguish a
-// genuinely automated "system" action (e.g. a scheduled post) from a direct
-// admin command with this field alone. Documented simplification, not
-// silently assumed accurate.
+// Source is the request's typed Producer when the producer stamped one
+// (fix-COURT.md package 1); the RuleName guess below survives only as a
+// legacy fallback for requests published before the origin contract.
 // sentMessageID is plan 015 §8 item 4's MessageRef payload, reduced to its
 // one genuinely new piece of information — which specific message was
 // sent — since GroupID/Source/OccurredAt are already carried by this event
@@ -51,6 +48,11 @@ func (w *Worker) publishActionOutcome(ctx context.Context, req models.ActionRequ
 		Action:        req.Action,
 		Outcome:       outcome,
 		Source:        sourceForAction(req),
+		Producer:      req.Producer,
+		DecisionID:    req.DecisionID,
+		ActorID:       req.ActorID,
+		UserID:        req.UserID,
+		AuthorID:      req.AuthorID,
 		AffectedCount: affectedCountFor(req),
 		TelegramClass: telegramClass,
 		SentMessageID: sentMessageID,
@@ -72,10 +74,12 @@ func (w *Worker) publishActionOutcome(ctx context.Context, req models.ActionRequ
 	}
 }
 
-// sourceForAction derives ActionOutcomeEvent.Source from RuleName's
-// presence — see publishActionOutcome's own doc comment for why this is a
-// documented simplification, not a fully accurate signal.
+// sourceForAction is the request's Producer, falling back to the legacy
+// RuleName guess only when no producer was stamped.
 func sourceForAction(req models.ActionRequest) string {
+	if req.Producer != "" {
+		return req.Producer
+	}
 	if req.RuleName != "" {
 		return "rule"
 	}

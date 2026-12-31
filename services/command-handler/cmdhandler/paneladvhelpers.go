@@ -42,13 +42,15 @@ func (h *Handler) applyPanelSettingsField(ctx context.Context, targetGroupID, ac
 	if err != nil {
 		return nil, err
 	}
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: targetGroupID, ActorID: actorID,
 		Action: "settings_change:" + field,
 		Reason: fmt.Sprintf("panel: %s: %s -> %s", field, oldVal, newVal),
 		Metadata: map[string]any{
 			"field": field, "old": oldVal, "new": newVal, "version": after.Version, "source": "panel",
 		},
-	})
+	}); err != nil {
+		return nil, err
+	}
 	return after, nil
 }

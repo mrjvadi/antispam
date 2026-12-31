@@ -163,9 +163,12 @@ func (h *Handler) handleAddPointsCommand(ctx context.Context, event models.Comma
 	if amount < 0 {
 		doneKey, displayAmount = "cmd.addpoints_done_negative", -amount
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, doneKey, displayAmount, locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "addpoints",
 		Reason: strconv.Itoa(amount),
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, doneKey, displayAmount, locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
 }

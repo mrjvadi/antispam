@@ -95,13 +95,23 @@ type ActionOutcomeEvent struct {
 	// ActionID is the same idempotency key action-worker itself used to
 	// dedup this request — a redelivered request that resolves to the
 	// same outcome shares this id, so a consumer can dedup the same way.
-	ActionID      string     `json:"action_id"`
-	GroupID       int64      `json:"group_id"`
-	Action        ActionType `json:"action"`
-	Outcome       string     `json:"outcome"` // succeeded|already_applied|failed|uncertain
-	Source        string     `json:"source"`  // rule|admin_command
-	AffectedCount int        `json:"affected_count,omitempty"`
-	TelegramClass string     `json:"telegram_class,omitempty"`
+	ActionID string     `json:"action_id"`
+	GroupID  int64      `json:"group_id"`
+	Action   ActionType `json:"action"`
+	Outcome  string     `json:"outcome"` // succeeded|already_applied|failed|immune_blocked|unknown_blocked|duplicate|pause_drop|superseded|uncertain
+	Source   string     `json:"source"`  // the request's Producer when set, else legacy rule|admin_command
+	// Producer/DecisionID/ActorID/UserID/AuthorID carry the request's
+	// origin contract (see ActionRequest) into the outcome, so a terminal
+	// disposition — including an immunity-blocked one — is attributable
+	// without joining the audit log. Metadata only, like the rest of this
+	// event: no Reason text.
+	Producer      string `json:"producer,omitempty"`
+	DecisionID    string `json:"decision_id,omitempty"`
+	ActorID       int64  `json:"actor_id,omitempty"`
+	UserID        int64  `json:"user_id,omitempty"`
+	AuthorID      int64  `json:"author_id,omitempty"`
+	AffectedCount int    `json:"affected_count,omitempty"`
+	TelegramClass string `json:"telegram_class,omitempty"`
 	// SentMessageID (plan 015 §8 item 4) is the Telegram message id a
 	// send-type action (ActionSendMessage/ActionSendPhoto) produced —
 	// zero/omitted for every other action type. This is the one genuinely
@@ -443,6 +453,34 @@ type ActionRequest struct {
 	// admin bans/mutes toward a rogue-admin threshold, never an automated
 	// one — see worker.go's own antiBetrayalHook.
 	ActorID int64 `json:"actor_id,omitempty"`
+	// Producer is the typed origin of this request (fix-COURT.md packages
+	// 1/2/5): which service/path decided it, e.g. "message-analyzer/rule",
+	// "command-handler/manual", "command-handler/federation",
+	// "scheduler/captcha-timeout", "action-worker/global-ban". It is the
+	// only origin signal action-worker's final immunity gate, audit log
+	// and outcome event may trust — an empty RuleName must never again be
+	// guessed to mean "a direct admin command". A named service delete
+	// (command-message cleanup, panel/bot-message cleanup) carries one
+	// of the exact named service producers below — never a substring or
+	// a Reason label a punitive delete could claim; every other
+	// delete/purge is punitive and immunity-gated. A punitive request
+	// with no Producer at all is rejected at the execution boundary.
+	Producer string `json:"producer,omitempty"`
+	// DecisionID identifies the one moderation decision behind this
+	// request (an update/callback/command/task instance), distinct from
+	// IdempotencyKey: a redelivery of the same decision repeats it, a new
+	// decision against the same user (e.g. a re-ban after an unban)
+	// carries a new one, which is what lets action-worker's dedup tell
+	// the two apart inside its TTL.
+	DecisionID string `json:"decision_id,omitempty"`
+	// AuthorID is the author of the message(s) a delete/purge targets —
+	// the person immunity must be checked for. UserID alone cannot carry
+	// this: several delete producers historically left it 0, and a manual
+	// delete's UserID may name the target while the replied-to message
+	// belongs to someone else. 0 means "author unknown", which the final
+	// gate treats as immunity-unknown (fail-closed) for a punitive
+	// delete/purge, never as "not immune".
+	AuthorID int64 `json:"author_id,omitempty"`
 	// IdempotencyKey, when set by the producer, identifies this specific
 	// moderation decision (e.g. an aggregated result from multiple rules)
 	// so a redelivered ActionRequest executes at most once. When empty,
@@ -645,6 +683,69 @@ func ValidateDuration(seconds int) error {
 		return fmt.Errorf("duration %ds is outside the valid range — must be 0 (permanent) or between %ds and %ds", seconds, MinActionDurationSecs, MaxActionDurationSecs)
 	}
 	return nil
+}
+
+// IsPunitive reports whether this request punishes a person and must pass
+// action-worker's final immunity gate (fix-COURT.md §1): ban, kick, mute,
+// warn, a punitive delete/purge and a join-request decline, including a
+// manual request carrying an ActorID — immunity is closed against manual
+// punishment too in this cycle, and the creator is absolutely immune.
+// Demote is deliberately not in this set: demoting an admin is the lawful
+// first step of the two-step route (demote, then punish) and anti-betrayal
+// depends on it; the gate still blocks demoting the creator specifically.
+// A named service delete (see IsNamedServiceDelete) is not punitive.
+func (r ActionRequest) IsPunitive() bool {
+	switch r.Action {
+	case ActionBan, ActionKick, ActionMute, ActionWarn, ActionGlobalBan,
+		ActionDeclineJoinRequest:
+		return true
+	case ActionDelete, ActionPurge:
+		return !r.IsNamedServiceDelete()
+	default:
+		return false
+	}
+}
+
+// Named service-delete producers: the closed, exact list of producers
+// whose deletes are service cleanup (the admin's own command message,
+// the bot's own panel/prompt message, a scheduled bot-message delete, a
+// join-gate prompt after verification), not punishment of an author.
+// Adding a producer here is a deliberate, reviewed act; a delete whose
+// Producer merely contains "cleanup"/"panel" or starts with "service:"
+// is punitive and immunity-gated.
+const (
+	ProducerServiceCommandCleanup = "service:command-cleanup"
+	ProducerServicePanelCleanup   = "service:panel-cleanup"
+	ProducerServiceDeleteMessage  = "service:delete-message"
+	ProducerJoinGateCleanup       = "events-manager/join-gate-cleanup"
+)
+
+var namedServiceDeleteProducers = map[string]bool{
+	ProducerServiceCommandCleanup: true,
+	ProducerServicePanelCleanup:   true,
+	ProducerServiceDeleteMessage:  true,
+	ProducerJoinGateCleanup:       true,
+}
+
+// IsNamedServiceDelete reports whether a delete is a named service
+// cleanup rather than a punishment of its author. The producer name
+// must match the closed list above exactly (case-sensitive); Reason
+// labels never exempt a delete. Purge is never a service delete.
+func (r ActionRequest) IsNamedServiceDelete() bool {
+	return r.Action == ActionDelete && namedServiceDeleteProducers[r.Producer]
+}
+
+// PunitiveTargetID is the person whose immunity decides this request: the
+// message author for delete/purge (AuthorID, falling back to UserID for
+// producers that only ever set that), the target user for everything else.
+// 0 means the target is unknown and a punitive request must fail closed.
+func (r ActionRequest) PunitiveTargetID() int64 {
+	if r.Action == ActionDelete || r.Action == ActionPurge {
+		if r.AuthorID != 0 {
+			return r.AuthorID
+		}
+	}
+	return r.UserID
 }
 
 type ActionType string
@@ -956,7 +1057,7 @@ func BuildActionsFromViolations(lang locale.Lang, event TextEvent, violations []
 	// above, and drives the audit trail — it simply no longer selects a
 	// punishment by itself.
 	return appendAutoNotice(lang, event.ChatID, displayLabel(event), []ActionRequest{
-		{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID,
+		{GroupID: event.ChatID, UserID: event.UserID, AuthorID: event.UserID, MessageID: event.MessageID,
 			Action: ActionDelete, Reason: reason,
 			RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence},
 	})
@@ -997,7 +1098,7 @@ func actionsFromPolicy(event TextEvent, worst Violation, spec PolicySpec, reason
 	deleteAlreadyCoveredByAction := spec.Delete && hasAction && actionType == ActionDelete
 	if spec.Delete {
 		actions = append(actions, ActionRequest{
-			GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID,
+			GroupID: event.ChatID, UserID: event.UserID, AuthorID: event.UserID, MessageID: event.MessageID,
 			Action: ActionDelete, Reason: reason, RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence,
 		})
 	}
@@ -1008,7 +1109,7 @@ func actionsFromPolicy(event TextEvent, worst Violation, spec PolicySpec, reason
 		// 019's own enum doesn't separately name; a per-feature policy's
 		// "ban" means "ban in this group," not "ban everywhere."
 		actions = append(actions, ActionRequest{
-			GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID,
+			GroupID: event.ChatID, UserID: event.UserID, AuthorID: event.UserID, MessageID: event.MessageID,
 			Action: actionType, Reason: reason, Duration: int(spec.Duration),
 			RuleName: worst.Rule, RuleVersion: worst.RuleVersion, Confidence: worst.Confidence,
 		})

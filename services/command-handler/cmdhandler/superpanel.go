@@ -631,13 +631,16 @@ func (h *Handler) handleSuperPanelCallback(ctx context.Context, event models.Pan
 			h.answerPanelCallback(ctx, event, locale.TPlain(lang, "cmd.panel_error"))
 			return
 		}
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+		if err := h.auditRequired(ctx, pgstore.AuditEntry{
 			GroupID:  groupID,
 			ActorID:  event.UserID,
 			Action:   "settings_change:" + toggle.Key,
 			Reason:   fmt.Sprintf("super-admin panel toggle: %s -> %v", toggle.Key, newVal),
 			Metadata: map[string]any{"field": toggle.Key, "value": newVal, "version": after.Version, "source": "superpanel"},
-		})
+		}); err != nil {
+			text, markup = renderToggleSectionPage(lang, after.Settings, "cmd.superpanel_group_settings_header", superToggles, "superpanel", 0, "")
+			toast = auditFailureText(lang)
+		}
 		text, markup = renderToggleSectionPage(lang, after.Settings, "cmd.superpanel_group_settings_header", superToggles, "superpanel", 0, "")
 		toast = locale.TPlain(lang, "cmd.panel_updated")
 

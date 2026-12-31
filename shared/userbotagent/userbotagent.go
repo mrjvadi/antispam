@@ -37,10 +37,30 @@ const Bucket = "userbot-agent-relay"
 // answer to someone else's question apart from its own — this closes
 // that gap; every Watch loop below skips any response whose ID doesn't
 // match the one it itself generated.
+// Identity is the explicit caller identity every punitive op
+// (delete_messages, purge_user) and the author-resolution op
+// (message_authors) must carry (fix-INSPECTOR.md P0-1, LAW-ANTISPAM-
+// USERBOT-03): which producer decided this, which human actor stands
+// behind it (0 only for a named system scheduler), why, and under which
+// decision id. It travels in the envelope, not the op payload, so the
+// agent's final gate can check it before any op-specific parsing — a
+// request with no identity, or a caller outside the agent's closed
+// allowlist for that op, is refused and recorded, and deletes nothing.
+// Identity is a recorded claim inside the trusted bus, not a
+// cryptographic credential; bus-level authentication remains the NATS
+// deployment's job.
+type Identity struct {
+	Caller     string `json:"caller,omitempty"`
+	ActorID    int64  `json:"actor_id,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	DecisionID string `json:"decision_id,omitempty"`
+}
+
 type Request struct {
-	ID      string          `json:"id"`
-	Op      string          `json:"op"`
-	Payload json.RawMessage `json:"payload,omitempty"`
+	ID       string          `json:"id"`
+	Op       string          `json:"op"`
+	Identity Identity        `json:"identity,omitempty"`
+	Payload  json.RawMessage `json:"payload,omitempty"`
 }
 
 type Response struct {
@@ -75,8 +95,18 @@ func reqKey(slot string) string  { return "req." + slot }
 func respKey(slot string) string { return "resp." + slot }
 
 // Call is the caller side (e.g. cmd/agentctl): publish op/payload for slot
-// and block until services/userbot-pool answers or timeout elapses.
+// and block until services/userbot-pool answers or timeout elapses. It
+// carries no caller identity, so it can only ever run non-punitive ops —
+// the agent refuses delete_messages/purge_user/message_authors without
+// one. Punitive callers must use CallAs.
 func Call(ctx context.Context, js jetstream.JetStream, slot, op string, payload any, timeout time.Duration) (json.RawMessage, error) {
+	return CallAs(ctx, js, slot, op, payload, Identity{}, timeout)
+}
+
+// CallAs is Call with an explicit caller Identity stamped on the request
+// envelope — required for every punitive/author-resolution op (see
+// Identity's own doc comment).
+func CallAs(ctx context.Context, js jetstream.JetStream, slot, op string, payload any, identity Identity, timeout time.Duration) (json.RawMessage, error) {
 	kv, err := bind(ctx, js)
 	if err != nil {
 		return nil, fmt.Errorf("userbotagent: bind kv bucket: %w", err)
@@ -87,7 +117,7 @@ func Call(ctx context.Context, js jetstream.JetStream, slot, op string, payload 
 		return nil, fmt.Errorf("userbotagent: marshal payload: %w", err)
 	}
 	id := newRequestID()
-	reqBytes, err := json.Marshal(Request{ID: id, Op: op, Payload: rawPayload})
+	reqBytes, err := json.Marshal(Request{ID: id, Op: op, Identity: identity, Payload: rawPayload})
 	if err != nil {
 		return nil, fmt.Errorf("userbotagent: marshal request: %w", err)
 	}

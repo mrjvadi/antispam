@@ -2,12 +2,15 @@ package cmdhandler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/mrjvadi/antispamV2/shared/locale"
+	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
+	"github.com/mrjvadi/antispamV2/shared/pgstore"
 )
 
 // renderReviewQueue builds صف بازبینی (phase 3K, prog.md §45): the oldest
@@ -41,63 +44,170 @@ func (h *Handler) renderReviewQueue(ctx context.Context, lang locale.Lang, group
 	return locale.T(lang, "cmd.rq_header", body), marshalKeyboard(rows)
 }
 
-// resolveReviewQueueEntry applies one تایید/رد press: marks the entry
-// resolved and, only when approved, rebuilds the original Violation from
-// the stored row and publishes the same action
-// models.BuildActionsFromViolations would have produced automatically had
-// its Confidence not been below the review threshold. idStr comes
-// straight from callback_data, so a malformed id is treated as a no-op
-// rather than a panic. targetGroupID/actorID come from renderPanelRoute's
-// caller — targetGroupID is the group whose queue this is, actorID is who
-// pressed the button (both the same as the panel's own chat when this
-// runs in-group; different when it runs from a private-chat panel
-// session, see panelpv.go).
+// errReviewImmune marks an approval refused because the target is
+// immune NOW (or immunity is unknown). The entry stays pending: the
+// admin may remove the immunity (separate audited step) and approve
+// again, or dismiss the entry.
+var errReviewImmune = errors.New("review queue: target is immune")
+
+// reviewQueueVerifyLimit bounds the id+group verification scan below.
+// The panel shows 5 at a time; a command may name any pending id, so
+// the scan is generous but still bounded.
+const reviewQueueVerifyLimit = 10000
+
+func (h *Handler) listPendingReview(ctx context.Context, groupID int64, limit int) ([]pgstore.ReviewQueueEntry, error) {
+	if h.reviewList != nil {
+		return h.reviewList(ctx, groupID, limit)
+	}
+	if h.pg == nil {
+		return nil, fmt.Errorf("no postgres store configured")
+	}
+	return h.pg.ListPendingReviewQueue(ctx, groupID, limit)
+}
+
+func (h *Handler) resolveReviewRow(ctx context.Context, id, actorID int64, status string) (pgstore.ReviewQueueEntry, error) {
+	if h.reviewResolve != nil {
+		return h.reviewResolve(ctx, id, actorID, status)
+	}
+	if h.pg == nil {
+		return pgstore.ReviewQueueEntry{}, fmt.Errorf("no postgres store configured")
+	}
+	return h.pg.ResolveReviewQueueEntry(ctx, id, actorID, status)
+}
+
+// resolveReviewQueueEntry applies one تایید/رد press. The entry is
+// resolved ONLY as id + targetGroupID (court category 2): a stale or
+// hand-made button naming another group's row is refused and that row
+// is left untouched. The panel re-renders either way; a refusal is
+// audited inside applyReviewDecision.
 func (h *Handler) resolveReviewQueueEntry(ctx context.Context, lang locale.Lang, targetGroupID, actorID int64, idStr string, approve bool) (text, replyMarkup string) {
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
 		return h.renderReviewQueue(ctx, lang, targetGroupID)
 	}
-	_, _ = h.applyReviewDecision(ctx, id, actorID, approve)
+	if _, err := h.applyReviewDecision(ctx, targetGroupID, id, actorID, approve); err != nil && h.log != nil {
+		h.log.Warn("review queue decision refused/failed", logger.Error(err),
+			logger.Int64("group_id", targetGroupID), logger.Int64("entry_id", id))
+	}
 	return h.renderReviewQueue(ctx, lang, targetGroupID)
 }
 
-// applyReviewDecision is resolveReviewQueueEntry's core (approve/dismiss +,
-// only on approve, rebuild and publish the original action) factored out
-// so /resolveviolation and /ignoreviolation (plan 008 §8.3) can reuse the
-// exact same logic without also inheriting the panel-specific "re-render
-// the whole queue with buttons" return shape. Returns the resolved entry's
-// group/user (for a command reply's own audit line) and whether it found
-// a matching pending entry at all.
-func (h *Handler) applyReviewDecision(ctx context.Context, id, actorID int64, approve bool) (found bool, err error) {
-	if h.pg == nil {
-		return false, fmt.Errorf("no postgres store configured")
+// applyReviewDecision is resolveReviewQueueEntry's core, shared with
+// /resolveviolation and /ignoreviolation. groupID is the group whose
+// queue is being acted on; the entry must belong to it.
+//
+// Store boundary: pgstore.ResolveReviewQueueEntry still resolves by
+// id alone (shared/pgstore is outside this change's scope), so the
+// id+group binding is verified here against the group's pending list
+// BEFORE resolving — an entry's group never changes, so a verified
+// id cannot drift to another group between check and resolve. The
+// store-side follow-up is an atomic ResolveReviewQueueEntryInGroup
+// (id + group_id in one UPDATE); until then this check is the gate
+// and a row beyond reviewQueueVerifyLimit pending entries reads as
+// not-found rather than resolving unverified.
+//
+// On approve, the target's CURRENT immunity in that group is
+// re-checked before anything is resolved or published: a user who
+// became VIP/admin/exempt since the entry was queued is not punished,
+// the entry stays pending, and the refusal is audited. Published
+// actions carry ActorID/Producer/AuthorID and are counted; a publish
+// failure is returned, never reported as success.
+func (h *Handler) applyReviewDecision(ctx context.Context, groupID, id, actorID int64, approve bool) (found bool, err error) {
+	entries, err := h.listPendingReview(ctx, groupID, reviewQueueVerifyLimit)
+	if err != nil {
+		return false, err
 	}
+	var entry *pgstore.ReviewQueueEntry
+	for i := range entries {
+		if entries[i].ID == id {
+			entry = &entries[i]
+			break
+		}
+	}
+	if entry == nil {
+		// Wrong group, already resolved, or unknown id: refuse and
+		// leave every row untouched. Audited, because probing
+		// sequential ids across groups is exactly the abuse this
+		// gate exists for.
+		h.auditRefusal(ctx, groupID, actorID, 0, "review_queue_resolve", producerReviewQueue, "wrong_group_or_missing", false)
+		return false, nil
+	}
+
+	if approve {
+		if proceed, kind, unknown := h.gatePunitiveTarget(ctx, groupID, actorID, entry.UserID, "review_queue_approve", producerReviewQueue); !proceed {
+			_ = kind
+			_ = unknown
+			return true, errReviewImmune
+		}
+	}
+
 	status := "dismissed"
 	if approve {
 		status = "approved"
 	}
-	entry, err := h.pg.ResolveReviewQueueEntry(ctx, id, actorID, status)
+	// Audit the decision BEFORE resolving/publishing: if the audit
+	// write fails, nothing changes and no punishment is published.
+	if err := h.writeAudit(ctx, pgstore.AuditEntry{
+		GroupID: groupID, TargetID: entry.UserID, ActorID: actorID,
+		Action:   "review_queue_" + status,
+		Reason:   fmt.Sprintf("%s: entry %d %s (%s)", producerReviewQueue, id, status, entry.ViolationType),
+		Metadata: map[string]any{"producer": producerReviewQueue, "entry_id": id, "outcome": status},
+	}); err != nil {
+		if h.log != nil {
+			h.log.Error("review queue: audit write failed — decision not applied", logger.Error(err))
+		}
+		return true, fmt.Errorf("review queue audit: %w", err)
+	}
+
+	resolved, err := h.resolveReviewRow(ctx, id, actorID, status)
 	if err != nil {
 		return false, err
 	}
+	if resolved.GroupID != groupID {
+		// Defensive: the pre-check makes this unreachable unless the
+		// store contract changes under us. Never publish into a
+		// group other than the one that was verified.
+		if h.log != nil {
+			h.log.Error("review queue: resolved entry group mismatch — not publishing",
+				logger.Int64("expected_group_id", groupID), logger.Int64("entry_group_id", resolved.GroupID))
+		}
+		return true, fmt.Errorf("review queue: entry group mismatch")
+	}
+
 	if approve {
 		v := models.Violation{
-			Type:        models.ViolationType(entry.ViolationType),
-			Detail:      entry.Detail,
-			Severity:    entry.Severity,
-			Rule:        entry.RuleName,
-			RuleVersion: entry.RuleVersion,
-			Confidence:  entry.Confidence,
+			Type:        models.ViolationType(resolved.ViolationType),
+			Detail:      resolved.Detail,
+			Severity:    resolved.Severity,
+			Rule:        resolved.RuleName,
+			RuleVersion: resolved.RuleVersion,
+			Confidence:  resolved.Confidence,
 		}
-		te := models.TextEvent{ChatID: entry.GroupID, UserID: entry.UserID, MessageID: entry.MessageID}
-		// policies stays nil: pgstore.ReviewQueueEntry has no policy_key
-		// column, so a PolicyKey the original rule set (plan 034) can't be
-		// reconstructed here even if it had one — wiring this needs a
-		// schema migration, out of scope for plan 034's "wire an
-		// already-computed value through an already-existing parameter."
-		for _, action := range models.BuildActionsFromViolations(h.langFor(ctx, entry.GroupID), te, []models.Violation{v}, nil) {
-			h.publishBestEffort(ctx, action.ActionSubject(), action)
+		te := models.TextEvent{ChatID: groupID, UserID: resolved.UserID, MessageID: resolved.MessageID}
+		// policies stays nil: pgstore.ReviewQueueEntry has no
+		// policy_key column (see git history); reconstructing one
+		// needs a schema migration outside this scope.
+		actions := models.BuildActionsFromViolations(h.langFor(ctx, groupID), te, []models.Violation{v}, nil)
+		published, failed := 0, 0
+		for _, action := range actions {
+			action.ActorID = actorID
+			action.Producer = producerReviewQueue
+			action.AuthorID = resolved.UserID
+			action.DecisionID = fmt.Sprintf("review:%d:%d", groupID, id)
+			if err := h.publishChecked(ctx, action); err != nil {
+				failed++
+				if h.log != nil {
+					h.log.Warn("review queue: action publish failed", logger.Error(err),
+						logger.String("action", string(action.Action)), logger.Int64("group_id", groupID))
+				}
+				continue
+			}
+			published++
 		}
+		if failed > 0 {
+			return true, fmt.Errorf("review queue: %d of %d actions failed to publish", failed, len(actions))
+		}
+		_ = published
 	}
 	return true, nil
 }

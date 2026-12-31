@@ -349,10 +349,12 @@ func New(mongo *mongostore.Store, redis *redisstore.Store, ttl time.Duration, lo
 
 // Get returns a group's snapshot: a Redis hit refreshes the sliding TTL
 // (activity-based retention) and returns immediately; a miss rebuilds from
-// Mongo and repopulates the cache. Mongo failures are best-effort — this
-// never blocks the caller, matching how the rest of this codebase treats
-// Mongo (see message-analyzer's archiveViolations): log, return system
-// defaults, let moderation continue.
+// Mongo and repopulates the cache. A Mongo failure returns a Degraded
+// snapshot (system defaults, possibly-empty immunity lists) rather than
+// an error, so display paths keep working — but a degraded snapshot is
+// never a basis for punishment: punitive callers must decide through
+// CheckImmunity, which reports it as unknown (fail-closed). A cached
+// snapshot for a different group, or a degraded one, is never trusted.
 func (s *Store) Get(ctx context.Context, groupID int64) (*Snapshot, error) {
 	// Found 2026-08-16: this dereferenced s.redis unconditionally, panicking
 	// whenever a caller deliberately constructs New(mongo, nil, ...) (two
@@ -364,7 +366,7 @@ func (s *Store) Get(ctx context.Context, groupID int64) (*Snapshot, error) {
 	if s.redis != nil {
 		if raw, found, err := s.redis.GetRawGroupSettings(ctx, groupID, s.ttl); err == nil && found {
 			var snap Snapshot
-			if json.Unmarshal(raw, &snap) == nil {
+			if json.Unmarshal(raw, &snap) == nil && snap.GroupID == groupID && !snap.Degraded {
 				s.maybeBackfillVersion(groupID, &snap)
 				return &snap, nil
 			}
@@ -398,7 +400,7 @@ var backfilling sync.Map // map[int64]struct{}
 // branch), just triggered automatically by traffic instead of an admin
 // re-running a command.
 func (s *Store) maybeBackfillVersion(groupID int64, snap *Snapshot) {
-	if snap.Settings.AppVersion == CurrentAppVersion {
+	if snap.Degraded || snap.Settings.AppVersion == CurrentAppVersion {
 		return
 	}
 	if _, already := backfilling.LoadOrStore(groupID, struct{}{}); already {
@@ -423,8 +425,11 @@ func (s *Store) maybeBackfillVersion(groupID int64, snap *Snapshot) {
 func (s *Store) reload(ctx context.Context, groupID int64) (*Snapshot, error) {
 	settingsDoc, found, err := s.mongo.GetGroupSettings(ctx, groupID)
 	if err != nil {
-		s.log.Warn("groupsettings: mongo read failed — using system defaults", logger.Int64("group_id", groupID), logger.Error(err))
-		return &Snapshot{GroupID: groupID, Settings: defaultSettings()}, nil
+		// Degraded, and deliberately not cached: defaults carry no
+		// VIP/exemption lists, so caching this would freeze "nobody is
+		// immune" into the sliding-TTL cache (fix-COURT.md E-FIX-01).
+		s.log.Warn("groupsettings: mongo read failed — degraded snapshot, not cached", logger.Int64("group_id", groupID), logger.Error(err))
+		return &Snapshot{GroupID: groupID, Settings: defaultSettings(), Degraded: true}, nil
 	}
 
 	settings := defaultSettings()
@@ -435,9 +440,13 @@ func (s *Store) reload(ctx context.Context, groupID int64) (*Snapshot, error) {
 	}
 
 	adminDocs, err := s.mongo.GetGroupAdmins(ctx, groupID)
+	degraded := false
 	if err != nil {
-		s.log.Warn("groupsettings: mongo admin read failed — treating as no admins", logger.Int64("group_id", groupID), logger.Error(err))
+		// Same rule as a settings failure: an unread admin list is
+		// unknown immunity, not "no admins", and must not be cached.
+		s.log.Warn("groupsettings: mongo admin read failed — degraded snapshot, not cached", logger.Int64("group_id", groupID), logger.Error(err))
 		adminDocs = nil
+		degraded = true
 	}
 
 	snap := &Snapshot{
@@ -446,6 +455,7 @@ func (s *Store) reload(ctx context.Context, groupID int64) (*Snapshot, error) {
 		Settings:  settings,
 		Admins:    adminsFromDocs(adminDocs),
 		UpdatedAt: time.Now().UTC(),
+		Degraded:  degraded,
 	}
 	s.refreshCache(ctx, snap)
 	return snap, nil
@@ -492,7 +502,7 @@ func (s *Store) UpdateSettings(ctx context.Context, groupID int64, mutate func(*
 }
 
 func (s *Store) refreshCache(ctx context.Context, snap *Snapshot) {
-	if s.redis == nil {
+	if s.redis == nil || snap.Degraded {
 		return
 	}
 	b, err := json.Marshal(snap)

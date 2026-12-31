@@ -112,12 +112,14 @@ func (h *Handler) handleReportEditRoute(ctx context.Context, lang locale.Lang, t
 		return "", "", locale.TPlain(lang, "cmd.panel_error"), true
 	}
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: targetGroupID, ActorID: actorID,
 		Action:   "settings_change:" + field,
 		Reason:   fmt.Sprintf("panel: %s -> %v", field, newValue),
 		Metadata: map[string]any{"field": field, "new": newValue, "version": after.Version, "source": "panel"},
-	})
+	}); err != nil {
+		return "", "", auditFailureText(lang), true
+	}
 
 	text, markup = h.renderReportViolationEditScreen(lang, after.Settings)
 	return text, markup, locale.TPlain(lang, "cmd.panel_adv_report_updated"), true

@@ -36,10 +36,12 @@ type chatMemberInfo struct {
 // without trusting this service's own (event-driven, sometimes-stale, and
 // creator-blind) admin registry.
 func (h *Handler) getChatMemberInfo(ctx context.Context, groupID, userID int64) (chatMemberInfo, error) {
-	if raw, found, err := h.redis.GetChatMemberRaw(ctx, groupID, userID); err == nil && found {
-		var info chatMemberInfo
-		if json.Unmarshal(raw, &info) == nil {
-			return info, nil
+	if h.redis != nil {
+		if raw, found, err := h.redis.GetChatMemberRaw(ctx, groupID, userID); err == nil && found {
+			var info chatMemberInfo
+			if json.Unmarshal(raw, &info) == nil {
+				return info, nil
+			}
 		}
 	}
 
@@ -73,8 +75,10 @@ func (h *Handler) getChatMemberInfo(ctx context.Context, groupID, userID int64) 
 		LastName:  result.User.LastName,
 		Username:  result.User.Username,
 	}
-	if cacheRaw, err := json.Marshal(info); err == nil {
-		_ = h.redis.SetChatMemberRaw(ctx, groupID, userID, cacheRaw, chatMemberCacheTTL)
+	if h.redis != nil {
+		if cacheRaw, err := json.Marshal(info); err == nil {
+			_ = h.redis.SetChatMemberRaw(ctx, groupID, userID, cacheRaw, chatMemberCacheTTL)
+		}
 	}
 	return info, nil
 }

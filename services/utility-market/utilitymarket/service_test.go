@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/mrjvadi/antispamV2/shared/locale"
+	"github.com/mrjvadi/antispamV2/shared/models"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -82,5 +83,45 @@ func TestHandlePriceUsage(t *testing.T) {
 		if got := s.handlePrice(context.Background(), lang, ""); !strings.Contains(got, "/price BTC") {
 			t.Fatalf("price-usage response %q (%s) does not show the example command", got, lang)
 		}
+	}
+}
+
+// TestHandleGoldUnavailableWithoutProducer pins the fix court
+// (category 11) ruling: gold has no price producer — data-fetcher
+// skips XAU and the separate fetch was never built — so the command
+// must answer honestly unavailable in both languages and must not
+// consult the market cache (nil store here: the old handlePrice path
+// would dereference it). Re-enabling gold requires a real producer
+// first and a deliberate change to this test.
+func TestHandleGoldUnavailableWithoutProducer(t *testing.T) {
+	s := &Service{}
+	en := s.handleGold(locale.En)
+	if !strings.Contains(en, "aren't available") || !strings.Contains(en, "currently off") {
+		t.Fatalf("en gold reply %q must say unavailable/off, not imply a live price", en)
+	}
+	fa := s.handleGold(locale.Fa)
+	if !strings.Contains(fa, "در دسترس نیست") || !strings.Contains(fa, "خاموش") {
+		t.Fatalf("fa gold reply %q must say unavailable/off, not imply a live price", fa)
+	}
+	for _, got := range []string{en, fa} {
+		if strings.Contains(got, "$") || strings.Contains(got, "XAU") {
+			t.Fatalf("gold reply %q must not present a price or symbol while no producer exists", got)
+		}
+	}
+}
+
+// Round-2 inspector fix: the command-message cleanup delete carries the
+// exact named service-delete producer, so the final gate does not
+// reject it as missing_producer.
+func TestUtilityCommandCleanup_ExactProducer(t *testing.T) {
+	req, ok := utilityCommandCleanup(models.UtilityEvent{TextEvent: models.TextEvent{ChatID: -1001, UserID: 42, MessageID: 9}}, 30)
+	if !ok {
+		t.Fatal("cleanup not built for a positive delay")
+	}
+	if req.Producer != models.ProducerServiceCommandCleanup {
+		t.Errorf("producer = %q, want %q", req.Producer, models.ProducerServiceCommandCleanup)
+	}
+	if !req.IsNamedServiceDelete() || req.AuthorID != 42 {
+		t.Errorf("cleanup = %+v, want named service delete authored by 42", req)
 	}
 }

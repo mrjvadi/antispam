@@ -80,11 +80,14 @@ func (h *Handler) handleSetRulesCommand(ctx context.Context, event models.Comman
 	}
 
 	lang := locale.Lang(after.Settings.Language)
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.setrules_done"))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "setrules",
 		Reason: "rules template updated", Metadata: map[string]any{"version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.setrules_done"))
 	return nil
 }
 
@@ -96,11 +99,14 @@ func (h *Handler) handleClearRulesCommand(ctx context.Context, event models.Comm
 		return err
 	}
 	lang := locale.Lang(after.Settings.Language)
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.clearrules_done"))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "clearrules",
 		Reason: "rules template cleared", Metadata: map[string]any{"version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.clearrules_done"))
 	return nil
 }
 

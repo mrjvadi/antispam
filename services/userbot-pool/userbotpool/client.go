@@ -749,6 +749,107 @@ func (c *Client) SearchUserMessageIDs(ctx context.Context, channel *tg.InputChan
 	return ids, nil
 }
 
+// MessageAuthors resolves the author of each message id in channel via
+// channels.getMessages, chunked like DeleteMessages. It is the data the
+// agent's final immunity gate (agentgate.go) filters a bulk delete by:
+// the caller supplies only ids, never authors, so a caller cannot claim
+// an immune author's message belongs to someone else. A message with no
+// resolvable author (already deleted, a service message, a missing id)
+// is simply absent from the result — the gate treats absence as
+// author-unknown and holds that message back, never deletes it blind.
+// An anonymous-admin message (sent as the group itself) reports the
+// group id as its author, which the shared immunity decision already
+// treats as immune.
+func (c *Client) MessageAuthors(ctx context.Context, channel *tg.InputChannel, chatID int64, ids []int) (map[int]int64, error) {
+	authors := make(map[int]int64, len(ids))
+	for start := 0; start < len(ids); start += maxDeleteMessagesPerCall {
+		end := min(start+maxDeleteMessagesPerCall, len(ids))
+		input := make([]tg.InputMessageClass, 0, end-start)
+		for _, id := range ids[start:end] {
+			input = append(input, &tg.InputMessageID{ID: id})
+		}
+		var resp tg.MessagesMessagesClass
+		err := withFloodWait(ctx, func() error {
+			var innerErr error
+			resp, innerErr = c.raw.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
+				Channel: channel,
+				ID:      input,
+			})
+			return innerErr
+		})
+		if err != nil {
+			return nil, errors.Wrap(err, "get messages for author resolution")
+		}
+		var msgs []tg.MessageClass
+		switch v := resp.(type) {
+		case *tg.MessagesMessages:
+			msgs = v.Messages
+		case *tg.MessagesMessagesSlice:
+			msgs = v.Messages
+		case *tg.MessagesChannelMessages:
+			msgs = v.Messages
+		default:
+			return nil, errors.New("unexpected getMessages response type")
+		}
+		for _, m := range msgs {
+			msg, ok := m.(*tg.Message)
+			if !ok {
+				continue // service/empty message: author stays unknown
+			}
+			switch from := msg.FromID.(type) {
+			case *tg.PeerUser:
+				authors[msg.ID] = from.UserID
+			case *tg.PeerChannel:
+				// Sent as the group (anonymous admin) or as a channel:
+				// the group id as author reads immune in the shared
+				// decision, and any other channel id is not a user the
+				// immunity lists can clear — either way it is held.
+				authors[msg.ID] = chatID
+			}
+		}
+	}
+	return authors, nil
+}
+
+// ParticipantStanding reports userID's live standing in channel —
+// "creator", "administrator", "member", "left", "kicked" or
+// "not_participant" — via channels.getParticipant. The agent gate uses
+// it as the supplement the settings snapshot cannot provide: the
+// snapshot's admin list is event-driven and creator-blind, so a creator
+// or admin missing from it must still read immune at delete time. A
+// USER_NOT_PARTICIPANT answer is a standing, not an error: someone who
+// is not in the group cannot be its admin or creator (their VIP/exempt
+// standing is still checked against the snapshot separately).
+func (c *Client) ParticipantStanding(ctx context.Context, channel *tg.InputChannel, userID int64) (string, error) {
+	var resp *tg.ChannelsChannelParticipant
+	err := withFloodWait(ctx, func() error {
+		var innerErr error
+		resp, innerErr = c.raw.ChannelsGetParticipant(ctx, &tg.ChannelsGetParticipantRequest{
+			Channel:     channel,
+			Participant: &tg.InputPeerUser{UserID: userID},
+		})
+		return innerErr
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "USER_NOT_PARTICIPANT") {
+			return "not_participant", nil
+		}
+		return "", errors.Wrap(err, "get participant standing")
+	}
+	switch resp.Participant.(type) {
+	case *tg.ChannelParticipantCreator:
+		return "creator", nil
+	case *tg.ChannelParticipantAdmin:
+		return "administrator", nil
+	case *tg.ChannelParticipantBanned:
+		return "kicked", nil
+	case *tg.ChannelParticipantLeft:
+		return "left", nil
+	default:
+		return "member", nil
+	}
+}
+
 func (c *Client) DeleteMessages(ctx context.Context, channel *tg.InputChannel, ids []int) (deleted int, err error) {
 	for start := 0; start < len(ids); start += maxDeleteMessagesPerCall {
 		end := min(start+maxDeleteMessagesPerCall, len(ids))

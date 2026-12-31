@@ -198,10 +198,13 @@ func (h *Handler) finishInstallHelper(ctx context.Context, event models.CommandE
 	}
 
 	if !canPromote {
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+		if err := h.auditRequired(ctx, pgstore.AuditEntry{
 			GroupID: event.ChatID, ActorID: event.UserID, Action: "installhelper",
 			Reason: "helper bot joined — this bot has no promote rights here, manual promotion needed",
-		})
+		}); err != nil {
+			h.replyAndCleanup(ctx, event, auditFailureText(lang))
+			return
+		}
 		h.replyInstallHelper(ctx, event, lang, "cmd.installhelper_joined_manual")
 		return
 	}
@@ -216,10 +219,13 @@ func (h *Handler) finishInstallHelper(ctx context.Context, event models.CommandE
 	if err != nil || !found {
 		h.log.Warn("installhelper: could not resolve the userbot's own user id — asking admin to promote manually",
 			logger.Error(err), logger.Int64("group_id", event.ChatID))
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+		if err := h.auditRequired(ctx, pgstore.AuditEntry{
 			GroupID: event.ChatID, ActorID: event.UserID, Action: "installhelper",
 			Reason: "helper bot joined — could not resolve its user id, manual promotion needed",
-		})
+		}); err != nil {
+			h.replyAndCleanup(ctx, event, auditFailureText(lang))
+			return
+		}
 		h.replyInstallHelper(ctx, event, lang, "cmd.installhelper_joined_manual")
 		return
 	}
@@ -254,10 +260,13 @@ func (h *Handler) finishInstallHelper(ctx context.Context, event models.CommandE
 	}
 	h.publishBestEffort(ctx, promoteReq.ActionSubject(), promoteReq)
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, TargetID: userbotID, ActorID: event.UserID, Action: "installhelper",
 		Reason: "helper bot joined and promoted",
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 	h.replyInstallHelper(ctx, event, lang, "cmd.installhelper_joined_promoted")
 }
 

@@ -2,6 +2,7 @@ package executor_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/commandengine/executor"
 	"github.com/mrjvadi/antispamV2/shared/commandengine/registry"
 	"github.com/mrjvadi/antispamV2/shared/models"
+	"github.com/mrjvadi/antispamV2/shared/pgstore"
 )
 
 func repoRoot(t *testing.T) string {
@@ -110,6 +112,7 @@ func TestExecute_AllowsOrdinaryTargetWhenNotFleet(t *testing.T) {
 			return nil
 		},
 		PublishBestEffort: func(ctx context.Context, subject string, req models.ActionRequest) {},
+		WriteAuditLog:     func(ctx context.Context, entry pgstore.AuditEntry) error { return nil },
 	}
 
 	event := models.CommandEvent{TextEvent: models.TextEvent{ChatID: 1, UserID: 2}, ReplyToID: 3}
@@ -125,11 +128,11 @@ func TestExecute_AllowsOrdinaryTargetWhenNotFleet(t *testing.T) {
 	}
 }
 
-// TestExecute_FleetCheckFailsOpen matches every other live-Telegram/DB
-// lookup in this function: a lookup error must never silently block
-// moderation, so a failing IsFleetAccount call is treated the same as
-// "not a fleet account" — logged by the caller, not by Execute itself.
-func TestExecute_FleetCheckFailsOpen(t *testing.T) {
+// TestExecute_FleetCheckFailsClosed is the fix court's rule
+// (fix-COURT.md §1.2): unknown standing never publishes a punitive
+// action. A failing IsFleetAccount lookup refuses, exactly like an
+// unknown immunity lookup.
+func TestExecute_FleetCheckFailsClosed(t *testing.T) {
 	def := loadModerationDef(t, "mute")
 	const targetID = int64(555)
 
@@ -154,11 +157,11 @@ func TestExecute_FleetCheckFailsOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute returned an error: %v", err)
 	}
-	if result.Deny != executor.DenyNone {
-		t.Fatalf("expected no denial on a failed lookup (fail-open), got %q", result.Deny)
+	if result.Deny != executor.DenyImmunityUnknown {
+		t.Fatalf("expected DenyImmunityUnknown on a failed lookup (fail-closed), got %q", result.Deny)
 	}
-	if !published {
-		t.Fatal("a failed fleet-account lookup must fail open, not silently block moderation")
+	if published {
+		t.Fatal("a failed fleet-account lookup must fail closed, not publish")
 	}
 }
 
@@ -233,5 +236,210 @@ func TestExecuteWarn_AllowsOrdinaryTarget(t *testing.T) {
 	}
 	if !warned {
 		t.Fatal("ExecuteWarn did not warn an ordinary target")
+	}
+}
+
+// TestExecute_ImmuneTargetRefused covers the court's manual-immunity
+// matrix in the declarative engine: VIP/exempt/admin/creator refuse a
+// manual mute, unknown immunity refuses, and the refusal is audited.
+func TestExecute_ImmuneTargetRefused(t *testing.T) {
+	def := loadModerationDef(t, "mute")
+	for _, kind := range []string{"vip", "exempt", "admin", "creator"} {
+		var published bool
+		var audits int
+		deps := executor.Deps{
+			ResolveTarget: func(ctx context.Context, event models.CommandEvent) (int64, error) { return 555, nil },
+			IsImmune: func(ctx context.Context, groupID, targetID int64) (bool, string, error) {
+				return true, kind, nil
+			},
+			Publish: func(ctx context.Context, subject string, req models.ActionRequest) error {
+				published = true
+				return nil
+			},
+			PublishBestEffort: func(ctx context.Context, subject string, req models.ActionRequest) {},
+			WriteAuditLog: func(ctx context.Context, entry pgstore.AuditEntry) error {
+				audits++
+				return nil
+			},
+		}
+		event := models.CommandEvent{TextEvent: models.TextEvent{ChatID: -100, UserID: 9, MessageID: 5}, ReplyToID: 4}
+		result, err := executor.Execute(context.Background(), deps, def, event)
+		if err != nil {
+			t.Fatalf("kind %s: %v", kind, err)
+		}
+		if result.Deny == executor.DenyNone || published {
+			t.Fatalf("kind %s: immune target must refuse, deny=%q published=%v", kind, result.Deny, published)
+		}
+		if audits != 1 {
+			t.Fatalf("kind %s: refusal must be audited once, got %d", kind, audits)
+		}
+	}
+	// Unknown immunity refuses too.
+	deps := executor.Deps{
+		ResolveTarget: func(ctx context.Context, event models.CommandEvent) (int64, error) { return 555, nil },
+		IsImmune: func(ctx context.Context, groupID, targetID int64) (bool, string, error) {
+			return false, "", errors.New("down")
+		},
+		Publish: func(ctx context.Context, subject string, req models.ActionRequest) error {
+			t.Fatal("unknown immunity must not publish")
+			return nil
+		},
+		PublishBestEffort: func(ctx context.Context, subject string, req models.ActionRequest) {},
+	}
+	event := models.CommandEvent{TextEvent: models.TextEvent{ChatID: -100, UserID: 9, MessageID: 5}, ReplyToID: 4}
+	result, err := executor.Execute(context.Background(), deps, def, event)
+	if err != nil || result.Deny != executor.DenyImmunityUnknown {
+		t.Fatalf("unknown immunity: deny=%q err=%v", result.Deny, err)
+	}
+}
+
+// TestExecute_AuditFailureDoesNotPublish: a punitive action whose
+// audit intent row cannot be written is never published and the
+// error surfaces instead of a fake success.
+func TestExecute_AuditFailureDoesNotPublish(t *testing.T) {
+	def := loadModerationDef(t, "ban")
+	var published bool
+	deps := executor.Deps{
+		ResolveTarget: func(ctx context.Context, event models.CommandEvent) (int64, error) { return 555, nil },
+		IsImmune: func(ctx context.Context, groupID, targetID int64) (bool, string, error) {
+			return false, "", nil
+		},
+		Publish: func(ctx context.Context, subject string, req models.ActionRequest) error {
+			published = true
+			return nil
+		},
+		PublishBestEffort: func(ctx context.Context, subject string, req models.ActionRequest) {},
+		WriteAuditLog: func(ctx context.Context, entry pgstore.AuditEntry) error {
+			return errors.New("audit down")
+		},
+	}
+	event := models.CommandEvent{TextEvent: models.TextEvent{ChatID: -100, UserID: 9, MessageID: 5}, ReplyToID: 4}
+	if _, err := executor.Execute(context.Background(), deps, def, event); err == nil {
+		t.Fatal("audit failure must surface as an error")
+	}
+	if published {
+		t.Fatal("audit failure must not publish the ban")
+	}
+}
+
+// TestExecute_NoAuditWriterDoesNotPublish: an unwired audit writer is
+// an audit failure, never a silent skip into an unaudited ban.
+func TestExecute_NoAuditWriterDoesNotPublish(t *testing.T) {
+	def := loadModerationDef(t, "ban")
+	var published bool
+	deps := executor.Deps{
+		ResolveTarget: func(ctx context.Context, event models.CommandEvent) (int64, error) { return 555, nil },
+		IsImmune: func(ctx context.Context, groupID, targetID int64) (bool, string, error) {
+			return false, "", nil
+		},
+		Publish: func(ctx context.Context, subject string, req models.ActionRequest) error {
+			published = true
+			return nil
+		},
+		PublishBestEffort: func(ctx context.Context, subject string, req models.ActionRequest) {},
+	}
+	event := models.CommandEvent{TextEvent: models.TextEvent{ChatID: -100, UserID: 9, MessageID: 5}, ReplyToID: 4}
+	if _, err := executor.Execute(context.Background(), deps, def, event); err == nil {
+		t.Fatal("missing audit writer must surface as an error")
+	}
+	if published {
+		t.Fatal("missing audit writer must not publish the ban")
+	}
+}
+
+// TestExecute_PunitiveRequestCarriesOrigin: Producer/AuthorID/
+// DecisionID/ActorID ride on the published request.
+func TestExecute_PunitiveRequestCarriesOrigin(t *testing.T) {
+	def := loadModerationDef(t, "ban")
+	var got models.ActionRequest
+	deps := executor.Deps{
+		ResolveTarget: func(ctx context.Context, event models.CommandEvent) (int64, error) { return 555, nil },
+		IsImmune: func(ctx context.Context, groupID, targetID int64) (bool, string, error) {
+			return false, "", nil
+		},
+		Publish: func(ctx context.Context, subject string, req models.ActionRequest) error {
+			got = req
+			return nil
+		},
+		PublishBestEffort: func(ctx context.Context, subject string, req models.ActionRequest) {},
+		WriteAuditLog:     func(ctx context.Context, entry pgstore.AuditEntry) error { return nil },
+	}
+	event := models.CommandEvent{TextEvent: models.TextEvent{ChatID: -100, UserID: 9, MessageID: 5}, ReplyToID: 4}
+	if _, err := executor.Execute(context.Background(), deps, def, event); err != nil {
+		t.Fatal(err)
+	}
+	if got.Producer == "" || got.AuthorID != 555 || got.ActorID != 9 || got.DecisionID == "" {
+		t.Fatalf("origin fields missing: %+v", got)
+	}
+}
+
+// Dry-run manual command (P0-4): a punitive command in a dry-run group
+// is not published; it is denied dry_run, answered clearly and audited
+// with outcome=dry_run. An unreadable dry-run setting denies too.
+func TestExecute_DryRunRefusesPunitiveCommand(t *testing.T) {
+	def := loadModerationDef(t, "ban")
+	const targetID = int64(555)
+
+	for name, isDryRun := range map[string]func(ctx context.Context, groupID int64) (bool, error){
+		"dry_run":         func(ctx context.Context, groupID int64) (bool, error) { return true, nil },
+		"dry_run_unknown": func(ctx context.Context, groupID int64) (bool, error) { return false, errors.New("settings down") },
+	} {
+		var published []models.ActionRequest
+		var audits []pgstore.AuditEntry
+		deps := executor.Deps{
+			ResolveTarget: func(ctx context.Context, event models.CommandEvent) (int64, error) { return targetID, nil },
+			IsImmune: func(ctx context.Context, groupID, tid int64) (bool, string, error) {
+				return false, "", nil
+			},
+			IsDryRun: isDryRun,
+			Publish: func(ctx context.Context, subject string, req models.ActionRequest) error {
+				published = append(published, req)
+				return nil
+			},
+			PublishBestEffort: func(ctx context.Context, subject string, req models.ActionRequest) {
+				published = append(published, req)
+			},
+			WriteAuditLog: func(ctx context.Context, entry pgstore.AuditEntry) error {
+				audits = append(audits, entry)
+				return nil
+			},
+		}
+		event := models.CommandEvent{TextEvent: models.TextEvent{ChatID: -100, UserID: 9}, ReplyToID: 3}
+		result, err := executor.Execute(context.Background(), deps, def, event)
+		if err != nil {
+			t.Fatalf("%s: Execute error: %v", name, err)
+		}
+		wantDeny := executor.DenyDryRun
+		if name == "dry_run_unknown" {
+			wantDeny = executor.DenyDryRunUnknown
+		}
+		if result.Deny != wantDeny {
+			t.Fatalf("%s: Deny=%q want %q", name, result.Deny, wantDeny)
+		}
+		for _, r := range published {
+			if r.IsPunitive() {
+				t.Fatalf("%s: punitive action published in dry-run group: %+v", name, r)
+			}
+		}
+		// Clear reply was sent.
+		replied := false
+		for _, r := range published {
+			if r.Action == models.ActionSendMessage && r.Reason != "" {
+				replied = true
+			}
+		}
+		if !replied {
+			t.Fatalf("%s: no clear refusal reply, published=%+v", name, published)
+		}
+		if len(audits) != 1 {
+			t.Fatalf("%s: audits=%+v", name, audits)
+		}
+		wantOutcome := "dry_run"
+		if name == "dry_run_unknown" {
+			wantOutcome = "refused_dry_run_unknown"
+		}
+		if audits[0].Metadata["outcome"] != wantOutcome {
+			t.Fatalf("%s: audit outcome=%v want %s", name, audits[0].Metadata["outcome"], wantOutcome)
+		}
 	}
 }

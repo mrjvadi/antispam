@@ -9,67 +9,124 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
 
-// executeGlobalBan registers user in the durable global blacklist (so
-// isBlacklisted checks — on join, and on every message, see
-// services/events-manager/eventsmanager/manager.go and
-// services/dispatcher/dispatcher/routemessage.go — catch them from then
-// on regardless of whether every group has been individually banned yet)
-// and fans the actual per-group ban out via NATS instead of calling
-// Telegram directly in a loop here.
-//
-// Found live 2026-08-28 (real user report): the previous version looped
-// over every group and called client.banUser synchronously, one at a
-// time, inside this single execution — with hundreds or thousands of
-// groups that is hundreds or thousands of back-to-back Bot API calls in
-// one go, hitting Telegram's real rate limits. Fixed by reusing the exact
-// pattern this project already established for "do X in every group"
-// elsewhere (command-handler's fanOutModerationAction and
-// handleGlobalBroadcastCommand, globaladmin.go): publish one independent
-// ActionBan ActionRequest per group and let each one go through this same
-// worker's normal per-action bot-selection/retry pipeline on its own
-// schedule — turning N synchronous Telegram calls into N cheap NATS
-// publishes, naturally paced by however fast the queue actually drains
-// rather than however fast one execution can loop.
+// executeGlobalBan fans a global ban out as one independent ActionBan per
+// group (paced by the queue, not a synchronous Telegram loop), but only
+// after the final immunity gate for that destination group
+// (fix-COURT.md §1.2/§1.3, D-03): a user who is VIP/exempt/admin/creator
+// in a group is never banned there by fan-out, an unknown immunity read
+// blocks that group, and every blocked group gets its own recorded
+// disposition with the origin. Allowed per-group bans carry the full
+// Producer/DecisionID/ActorID contract and re-enter handle(), where the
+// gate runs again. The durable blacklist row is written only when at
+// least one group actually allows the ban, and its failure is returned
+// (retry), never logged-and-continued into a fake success.
 func (w *Worker) executeGlobalBan(ctx context.Context, req models.ActionRequest) error {
-	groupIDs, err := w.pg.GetAllGroupIDs(ctx)
+	w.logActionStart(req)
+	var groupIDs []int64
+	var err error
+	if w.globalGroupIDs != nil {
+		groupIDs, err = w.globalGroupIDs(ctx)
+	} else if w.pg != nil {
+		groupIDs, err = w.pg.GetAllGroupIDs(ctx)
+	} else {
+		err = errAuditUnavailable
+	}
 	if err != nil {
+		w.logActionEnd(req, "retry", err)
 		return fmt.Errorf("GetAllGroupIDs: %w", err)
 	}
 
-	// Registering the ban is instant and independent of the fan-out below
-	// succeeding or even finishing — this is the durable record isBlacklisted
-	// (join-time and message-time checks) consults, so a user is caught
-	// everywhere from this point on even before every group's individual
-	// ActionBan has been processed.
-	if err := w.pg.AddToBlacklist(ctx, req.UserID, 0, req.Reason, "", nil); err != nil {
-		w.log.Warn("global ban: failed to add to blacklist", logger.Int64("user_id", req.UserID), logger.Error(err))
-	}
-	// Invalidate the Redis cache-aside result immediately rather than
-	// leaving a stale "not blacklisted" answer to expire on its own — same
-	// write-through fix applied to the command-triggered path
-	// (cmdhandler's handleGlobalBanCommand), found and fixed together
-	// 2026-08-28: this is the OTHER caller of AddToBlacklist, and would
-	// have the exact same up-to-30-minute stale-cache window without it.
-	if err := w.store.ClearBlacklistCache(ctx, req.UserID); err != nil {
-		w.log.Warn("global ban: failed to invalidate blacklist cache", logger.Int64("user_id", req.UserID), logger.Error(err))
+	// No laundering (round-2 fix): a producer-less global ban keeps its
+	// empty Producer, so every per-group fan-out request below is a
+	// recorded missing_producer rejection at checkImmunityGate and no
+	// group is banned or blacklisted under an invented origin.
+	producer := req.Producer
+	decisionID := req.DecisionID
+	if decisionID == "" {
+		decisionID = idempotencyKeyFor(req)
 	}
 
-	var errs []string
+	var allowed []int64
+	blocked := 0
 	for _, gid := range groupIDs {
-		banReq := models.ActionRequest{GroupID: gid, UserID: req.UserID, Action: models.ActionBan, Reason: req.Reason}
-		if err := w.pub.Publish(ctx, banReq.ActionSubject(), banReq); err != nil {
-			errs = append(errs, fmt.Sprintf("group %d: %v", gid, err))
+		banReq := models.ActionRequest{
+			GroupID: gid, UserID: req.UserID, AuthorID: req.UserID,
+			Action: models.ActionBan, Reason: req.Reason, Duration: req.Duration,
+			ActorID: req.ActorID, Producer: producer, DecisionID: decisionID,
+			RuleName: req.RuleName, RuleVersion: req.RuleVersion, Confidence: req.Confidence,
+			IdempotencyKey:  fmt.Sprintf("global-ban:%s:%d:%d", decisionID, gid, req.UserID),
+			SkipAggregation: true,
+		}
+		if gate := w.checkImmunityGate(ctx, banReq); gate.blocked {
+			blocked++
+			extra := map[string]any{"global_ban": true, "immunity_reason": gate.result.Reason, "immunity_state": gate.result.State.String()}
+			if gate.err != nil {
+				extra["gate_error"] = gate.err.Error()
+			}
+			if rerr := w.recordTerminal(ctx, banReq, 0, nil, gate.outcome, gate.outcome, extra, true); rerr != nil {
+				w.logActionEnd(req, "retry", rerr)
+				return rerr
+			}
+			continue
+		}
+		allowed = append(allowed, gid)
+	}
+
+	if len(allowed) > 0 {
+		if w.blacklistAdd != nil {
+			err = w.blacklistAdd(ctx, req.UserID, req.Reason)
+		} else if w.pg != nil {
+			err = w.pg.AddToBlacklist(ctx, req.UserID, req.ActorID, req.Reason, "", nil)
+		} else {
+			err = errAuditUnavailable
+		}
+		if err != nil {
+			w.logActionEnd(req, "retry", err)
+			return fmt.Errorf("global ban: add to blacklist: %w", err)
+		}
+		if w.store != nil {
+			if err := w.store.ClearBlacklistCache(ctx, req.UserID); err != nil {
+				w.log.Warn("global ban: failed to invalidate blacklist cache", logger.Int64("user_id", req.UserID), logger.Error(err))
+			}
 		}
 	}
 
-	w.log.Warn("global ban fanned out",
-		logger.Int64("user_id", req.UserID),
-		logger.Int("groups", len(groupIDs)),
-		logger.Int("publish_errors", len(errs)),
-	)
+	var errs []string
+	for _, gid := range allowed {
+		banReq := models.ActionRequest{
+			GroupID: gid, UserID: req.UserID, AuthorID: req.UserID,
+			Action: models.ActionBan, Reason: req.Reason, Duration: req.Duration,
+			ActorID: req.ActorID, Producer: producer, DecisionID: decisionID,
+			RuleName: req.RuleName, RuleVersion: req.RuleVersion, Confidence: req.Confidence,
+			IdempotencyKey:  fmt.Sprintf("global-ban:%s:%d:%d", decisionID, gid, req.UserID),
+			SkipAggregation: true,
+		}
+		var perr error
+		if w.publishAction != nil {
+			perr = w.publishAction(ctx, banReq)
+		} else if w.pub != nil {
+			perr = w.pub.Publish(ctx, banReq.ActionSubject(), banReq)
+		} else {
+			perr = errAuditUnavailable
+		}
+		if perr != nil {
+			errs = append(errs, fmt.Sprintf("group %d: %v", gid, perr))
+		}
+	}
 
+	if w.log != nil {
+		w.log.Info("global ban fanned out",
+			append(w.actionLogFields(req),
+				logger.Int("groups", len(groupIDs)),
+				logger.Int("allowed", len(allowed)),
+				logger.Int("blocked", blocked),
+				logger.Int("publish_errors", len(errs)),
+				logger.String("outcome", "fanned_out"))...)
+	}
 	if len(errs) > 0 {
-		return fmt.Errorf("global ban fan-out partial errors: %s", strings.Join(errs, "; "))
+		err := fmt.Errorf("global ban fan-out partial errors: %s", strings.Join(errs, "; "))
+		w.logActionEnd(req, "retry", err)
+		return err
 	}
 	return nil
 }

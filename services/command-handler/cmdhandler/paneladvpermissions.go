@@ -198,12 +198,14 @@ func (h *Handler) handleGroupPermissionsEditRoute(ctx context.Context, lang loca
 		return "", "", locale.TPlain(lang, "cmd.panel_error"), true
 	}
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: targetGroupID, ActorID: actorID,
 		Action:   "settings_change:group_permission:" + flag,
 		Reason:   fmt.Sprintf("panel: group permission %s -> %v", flag, newValue),
 		Metadata: map[string]any{"flag": flag, "value": newValue, "version": after.Version, "source": "panel"},
-	})
+	}); err != nil {
+		return "", "", auditFailureText(lang), true
+	}
 
 	req := models.ActionRequest{
 		GroupID: targetGroupID, ActorID: actorID, Action: models.ActionSetChatPermission,

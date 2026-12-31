@@ -9,7 +9,6 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
-	"github.com/mrjvadi/antispamV2/shared/pgstore"
 	"github.com/mrjvadi/antispamV2/shared/userbotagent"
 )
 
@@ -37,10 +36,13 @@ import (
 // "read_recent" op already exists (client.ReadRecent — MessagesGetHistory
 // with a small limit, no offset, which Telegram returns newest-first) and
 // purge.go's own delegatePurgeToUserbot already proves the same userbot
-// account can also execute the resulting delete via "delete_messages"
-// (Client.DeleteMessages chunks internally, so an arbitrarily large range
-// is safe to hand it in one call). Reusing that exact pair of ops means
-// this feature needs no new userbot-pool capability at all.
+// account can also execute the resulting delete via "delete_messages".
+// That op is behind the agent's final gate (userbot-pool agentgate.go):
+// this scheduler calls it with its explicit identity, and the agent
+// resolves every message's author and holds back immune and
+// unknown-author messages — a range whose authors cannot be verified
+// is never deleted blind (fix-INSPECTOR.md P0-2). Dry-run groups are
+// refused here before any delete, with audit and log-channel notice.
 //
 // The hard rule (explicit product requirement): if the boundary is
 // unknown, or the upper bound can't be determined, THE RUN DOES NOTHING.
@@ -165,9 +167,215 @@ func decideGroupCleanupRange(boundary, topID int64) groupCleanupDecision {
 	return groupCleanupDecision{shouldDelete: true, start: boundary + 1, end: topID}
 }
 
-// runGroupCleanupOnce does the actual discover-then-delete work for one
-// fire. Every early return below is a deliberate "do nothing this round,
-// try again next slot" — never a partial/best-guess delete.
+// groupCleanupChunkSize bounds one delete_messages call to the agent's
+// own per-request cap (userbot-pool agentpolicy.go
+// maxDeleteMessagesPerRequest). A larger range is deleted chunk by
+// chunk, advancing the durable boundary only past chunks that actually
+// completed, so a rate-limit or MTProto failure mid-range retries the
+// remainder next slot instead of losing track of it.
+const groupCleanupChunkSize = 2000
+
+// groupCleanupDeps is runGroupCleanupCore's injectable surface:
+// production wiring (runGroupCleanupOnce) binds the real userbot slot,
+// settings store and log channel; tests substitute fakes so the
+// dry-run / audit-before-delete / held-back behavior is proven with no
+// live NATS, Postgres or Telegram.
+type groupCleanupDeps struct {
+	discoverTop func(ctx context.Context) (int64, error)
+	// deleteChunk deletes ids through the userbot agent's final gate,
+	// which resolves every author itself and holds back immune and
+	// unknown-author messages; held reports how many it kept.
+	deleteChunk     func(ctx context.Context, ids []int64, decisionID string) (deleted, held int, err error)
+	advanceBoundary func(ctx context.Context, boundary int64) error
+	notify          func(ctx context.Context, req models.ActionRequest, outcome string)
+}
+
+// groupCleanupRequest is the one ActionRequest shape every cleanup
+// audit/log/outcome row carries: named producer, decision id, range.
+func groupCleanupRequest(groupID, start, end int64) models.ActionRequest {
+	return models.ActionRequest{GroupID: groupID, Action: models.ActionPurge,
+		Reason:     fmt.Sprintf("group cleanup range %d-%d", start, end),
+		Producer:   "scheduler/group-cleanup",
+		DecisionID: fmt.Sprintf("group-cleanup:%d:%d:%d", groupID, start, end)}
+}
+
+// auditGroupCleanup writes one cleanup audit row; the caller decides
+// whether its failure blocks (pre-delete: yes) or is only logged
+// (outcome row after the fact).
+func (w *Worker) auditGroupCleanup(ctx context.Context, req models.ActionRequest, outcome string, extra map[string]any) error {
+	entry := w.auditEntryFor(ctx, req, 0, outcome, "ok", extra)
+	entry.Action = "group_cleanup"
+	return w.writeAudit(ctx, entry)
+}
+
+// refuseGroupCleanup records a cleanup run that must not delete
+// (dry-run, unknown/degraded snapshot, agent refusal): audit row,
+// structured log, log-channel notice, boundary untouched. A blocked
+// cleanup is never silent and never advances past messages it did not
+// delete.
+func (w *Worker) refuseGroupCleanup(ctx context.Context, deps groupCleanupDeps, groupID int64, outcome string, extra map[string]any) {
+	req := groupCleanupRequest(groupID, 0, 0)
+	// Each refused fire is its own decision; a fixed 0-0 decision id
+	// would dedup repeated refusals' outcome events into one.
+	req.DecisionID = fmt.Sprintf("group-cleanup:%d:refused:%s:%d", groupID, outcome, time.Now().Unix())
+	if extra == nil {
+		extra = map[string]any{}
+	}
+	extra["scheduled"] = true
+	if err := w.auditGroupCleanup(ctx, req, outcome, extra); err != nil && w.log != nil {
+		w.log.Error("group cleanup: audit write failed for refused run",
+			logger.Error(err), logger.Int64("group_id", groupID), logger.String("outcome", outcome))
+	}
+	if w.log != nil {
+		w.log.Warn("group cleanup: run refused — nothing deleted, boundary unchanged",
+			logger.Int64("group_id", groupID), logger.String("outcome", outcome))
+	}
+	if deps.notify != nil {
+		deps.notify(ctx, req, outcome)
+	}
+	w.publishActionOutcome(ctx, req, outcome, "", 0)
+}
+
+// runGroupCleanupCore is one fire's discover-decide-delete sequence
+// over an already-read snapshot. Safety order (fix-INSPECTOR.md P0-2,
+// LAW-ANTISPAM-DETECT-01 / DRYRUN-01):
+//
+//   - Dry-run group: nothing is deleted and the boundary does not move
+//     (not even a bootstrap baseline); the refusal is audited and
+//     notified. A degraded/mismatched snapshot is unknown, same path.
+//   - Unknown boundary: bootstrap baseline only, delete nothing.
+//   - Real range: audit BEFORE the first delete, and an audit failure
+//     blocks the whole run. The delete itself goes through the
+//     userbot agent's final gate with this scheduler's explicit
+//     identity; the agent resolves every message's author and holds
+//     back immune (VIP/exempt/admin/creator/anonymous-admin) and
+//     unknown-author messages, so a range delete can no longer sweep
+//     an immune author's messages. Held-back counts land in the
+//     outcome audit and the log-channel notice.
+func (w *Worker) runGroupCleanupCore(ctx context.Context, groupID int64, snap *groupsettings.Snapshot, deps groupCleanupDeps) {
+	if snap == nil || snap.Degraded || snap.GroupID != groupID {
+		w.refuseGroupCleanup(ctx, deps, groupID, "refused_immunity_unknown", nil)
+		return
+	}
+	if snap.Settings.DryRunEnabled {
+		w.refuseGroupCleanup(ctx, deps, groupID, "refused_dry_run", nil)
+		return
+	}
+
+	topID, err := deps.discoverTop(ctx)
+	if err != nil {
+		if w.log != nil {
+			w.log.Warn("group cleanup: could not determine the current top message — skipping this run",
+				logger.Error(err), logger.Int64("group_id", groupID))
+		}
+		return
+	}
+	boundary := snap.Settings.GroupCleanupLastMessageID
+	decision := decideGroupCleanupRange(boundary, topID)
+
+	if decision.bootstrap {
+		// No baseline yet — never guess a lower bound, never delete
+		// anything on "we don't know where history starts." Record
+		// today's top as the baseline; deletion begins next run.
+		if err := deps.advanceBoundary(ctx, topID); err != nil {
+			if w.log != nil {
+				w.log.Warn("group cleanup: failed to record initial boundary", logger.Error(err), logger.Int64("group_id", groupID))
+			}
+			return
+		}
+		if w.log != nil {
+			w.log.Info("group cleanup: no prior boundary — recording baseline without deleting anything",
+				logger.Int64("group_id", groupID), logger.Int64("boundary", topID))
+		}
+		return
+	}
+
+	if !decision.shouldDelete {
+		if decision.rangeExceedsCap && w.log != nil {
+			w.log.Warn("group cleanup: computed range exceeds the safety cap — skipping this run, boundary left unchanged",
+				logger.Int64("group_id", groupID), logger.Int64("range", topID-boundary), logger.Int64("cap", maxGroupCleanupRange))
+		}
+		return
+	}
+
+	req := groupCleanupRequest(groupID, decision.start, decision.end)
+	w.logActionStart(req)
+	// Audit BEFORE any deletion; its failure blocks the run.
+	if err := w.auditGroupCleanup(ctx, req, "started", map[string]any{
+		"requested_count": decision.end - decision.start + 1,
+		"start":           decision.start, "end": decision.end, "scheduled": true,
+	}); err != nil {
+		if w.log != nil {
+			w.log.Error("group cleanup: pre-delete audit failed — run blocked, boundary unchanged",
+				logger.Error(err), logger.Int64("group_id", groupID))
+		}
+		w.logActionEnd(req, "refused_audit_unavailable", err)
+		return
+	}
+
+	totalDeleted, totalHeld := 0, 0
+	completed := boundary
+	for start := decision.start; start <= decision.end; start += groupCleanupChunkSize {
+		end := min(start+groupCleanupChunkSize-1, decision.end)
+		ids := make([]int64, 0, end-start+1)
+		for id := start; id <= end; id++ {
+			ids = append(ids, id)
+		}
+		deleted, held, err := deps.deleteChunk(ctx, ids,
+			fmt.Sprintf("group-cleanup:%d:%d:%d", groupID, start, end))
+		if err != nil {
+			// Agent refusal (identity/chat/dry-run/unknown) or a
+			// transport failure: stop here, keep the boundary at the
+			// last completed chunk, audit + notify the refusal.
+			if w.log != nil {
+				w.log.Warn("group cleanup: delete chunk failed — boundary kept at last completed chunk",
+					logger.Error(err), logger.Int64("group_id", groupID),
+					logger.Int64("chunk_start", start), logger.Int64("chunk_end", end))
+			}
+			_ = w.auditGroupCleanup(ctx, req, "failed", map[string]any{
+				"deleted": totalDeleted, "held_back": totalHeld,
+				"failed_chunk_start": start, "failed_chunk_end": end,
+				"error": err.Error(), "scheduled": true,
+			})
+			if deps.notify != nil {
+				deps.notify(ctx, req, "failed")
+			}
+			w.publishActionOutcome(ctx, req, "failed", "", 0)
+			w.logActionEnd(req, "failed", err)
+			if completed > boundary {
+				_ = deps.advanceBoundary(ctx, completed)
+			}
+			return
+		}
+		totalDeleted += deleted
+		totalHeld += held
+		completed = end
+	}
+
+	if err := w.auditGroupCleanup(ctx, req, "succeeded", map[string]any{
+		"requested_count": decision.end - decision.start + 1,
+		"deleted":         totalDeleted, "held_back": totalHeld,
+		"start": decision.start, "end": decision.end, "scheduled": true,
+	}); err != nil && w.log != nil {
+		w.log.Error("group cleanup: outcome audit failed after delete",
+			logger.Error(err), logger.Int64("group_id", groupID))
+	}
+	if deps.notify != nil {
+		deps.notify(ctx, req, "succeeded")
+	}
+	w.publishActionOutcome(ctx, req, "succeeded", "ok", 0)
+	w.logActionEnd(req, "succeeded", nil)
+
+	if err := deps.advanceBoundary(ctx, topID); err != nil && w.log != nil {
+		w.log.Warn("group cleanup: delete succeeded but advancing the boundary failed — next run may re-attempt this range",
+			logger.Error(err), logger.Int64("group_id", groupID))
+	}
+}
+
+// runGroupCleanupOnce wires runGroupCleanupCore to the real stores and
+// userbot slot for one fire. Every early return is a deliberate "do
+// nothing this round, try again next slot" — never a partial or
+// best-guess delete.
 func (w *Worker) runGroupCleanupOnce(ctx context.Context, groupID int64) {
 	if w.pg == nil || w.js == nil || w.settings == nil {
 		return
@@ -179,87 +387,55 @@ func (w *Worker) runGroupCleanupOnce(ctx context.Context, groupID int64) {
 		return
 	}
 	if len(slots) == 0 {
-		// No helper/userbot account currently in this group — there is no
-		// way to discover the current top message or execute a bulk
-		// MTProto delete (the Bot-API path purge.go falls back to for a
-		// small, explicitly-requested purge has no equivalent here: this
-		// feature has no admin watching to tell "only did the last 100").
-		// Skip silently; the next configured slot tries again.
+		// No helper/userbot account in this group: no way to discover
+		// the top message or execute a bulk MTProto delete. Skip; the
+		// next configured slot tries again.
 		w.log.Info("group cleanup: no userbot present in this group — skipping this run", logger.Int64("group_id", groupID))
 		return
 	}
 	slot := slots[0]
-
-	topID, err := w.groupCleanupDiscoverTop(ctx, slot, groupID)
-	if err != nil {
-		w.log.Warn("group cleanup: could not determine the current top message — skipping this run",
-			logger.Error(err), logger.Int64("group_id", groupID))
-		return
-	}
 
 	snap, err := w.settings.Get(ctx, groupID)
 	if err != nil {
 		w.log.Warn("group cleanup: settings read failed — skipping this run", logger.Error(err), logger.Int64("group_id", groupID))
 		return
 	}
-	boundary := snap.Settings.GroupCleanupLastMessageID
-	decision := decideGroupCleanupRange(boundary, topID)
 
-	if decision.bootstrap {
-		// No baseline yet (first slot ever configured for this group, or
-		// its very first fire) — THE SINGLE MOST IMPORTANT SAFETY BRANCH
-		// in this file: never guess a lower bound, never delete anything
-		// on the strength of "we don't know where history starts." Just
-		// record today's top as the new baseline; deletion begins from the
-		// NEXT run onward.
-		if _, err := w.settings.UpdateSettings(ctx, groupID, func(s *groupsettings.Settings) {
-			s.GroupCleanupLastMessageID = topID
-		}); err != nil {
-			w.log.Warn("group cleanup: failed to record initial boundary", logger.Error(err), logger.Int64("group_id", groupID))
-			return
-		}
-		w.log.Info("group cleanup: no prior boundary — recording baseline without deleting anything",
-			logger.Int64("group_id", groupID), logger.Int64("boundary", topID))
-		return
+	deps := groupCleanupDeps{
+		discoverTop: func(ctx context.Context) (int64, error) {
+			return w.groupCleanupDiscoverTop(ctx, slot, groupID)
+		},
+		deleteChunk: func(ctx context.Context, ids []int64, decisionID string) (int, int, error) {
+			payload := map[string]any{"chat_id": groupID, "message_ids": ids}
+			identity := userbotagent.Identity{
+				Caller:     "scheduler/group-cleanup",
+				Reason:     fmt.Sprintf("scheduled group cleanup %d-%d", ids[0], ids[len(ids)-1]),
+				DecisionID: decisionID,
+			}
+			respPayload, err := userbotagent.CallAs(ctx, w.js, slot, "delete_messages", payload, identity, groupCleanupCallTimeout)
+			if err != nil {
+				return 0, 0, err
+			}
+			var resp struct {
+				Deleted  int `json:"deleted"`
+				HeldBack int `json:"held_back"`
+			}
+			if err := json.Unmarshal(respPayload, &resp); err != nil {
+				return 0, 0, fmt.Errorf("unmarshal delete_messages response: %w", err)
+			}
+			return resp.Deleted, resp.HeldBack, nil
+		},
+		advanceBoundary: func(ctx context.Context, boundary int64) error {
+			_, err := w.settings.UpdateSettings(ctx, groupID, func(s *groupsettings.Settings) {
+				s.GroupCleanupLastMessageID = boundary
+			})
+			return err
+		},
+		notify: func(ctx context.Context, req models.ActionRequest, outcome string) {
+			w.forwardToLogChannel(ctx, req, 0, outcome)
+		},
 	}
-
-	if !decision.shouldDelete {
-		if decision.rangeExceedsCap {
-			w.log.Warn("group cleanup: computed range exceeds the safety cap — skipping this run, boundary left unchanged",
-				logger.Int64("group_id", groupID), logger.Int64("range", topID-boundary), logger.Int64("cap", maxGroupCleanupRange))
-		}
-		return // either nothing new since the previous run, or the cap fired above
-	}
-
-	ids := make([]int64, 0, decision.end-decision.start+1)
-	for id := decision.start; id <= decision.end; id++ {
-		ids = append(ids, id)
-	}
-
-	payload := map[string]any{"chat_id": groupID, "message_ids": ids}
-	if _, err := userbotagent.Call(ctx, w.js, slot, "delete_messages", payload, groupCleanupCallTimeout); err != nil {
-		w.log.Warn("group cleanup: delete_messages call failed — boundary left unchanged so this range is retried next run",
-			logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("count", int64(len(ids))))
-		return
-	}
-
-	if _, err := w.settings.UpdateSettings(ctx, groupID, func(s *groupsettings.Settings) {
-		s.GroupCleanupLastMessageID = topID
-	}); err != nil {
-		w.log.Warn("group cleanup: delete succeeded but advancing the boundary failed — next run may re-attempt this range",
-			logger.Error(err), logger.Int64("group_id", groupID))
-	}
-
-	if w.pg != nil {
-		_ = w.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-			GroupID: groupID,
-			Action:  "group_cleanup",
-			Reason:  fmt.Sprintf("deleted messages %d-%d", boundary+1, topID),
-			Metadata: map[string]any{
-				"count": len(ids), "start": boundary + 1, "end": topID,
-			},
-		})
-	}
+	w.runGroupCleanupCore(ctx, groupID, snap, deps)
 }
 
 // groupCleanupDiscoverTop asks slot's userbot account for the newest

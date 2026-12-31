@@ -1,11 +1,13 @@
 package cmdhandler
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
+	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
 
@@ -175,5 +177,29 @@ func TestDeleteCountReusesPurgeRange(t *testing.T) {
 	}
 	if ids[0] != commandMsgID-10 || ids[len(ids)-1] != commandMsgID {
 		t.Errorf("range is %d..%d, want %d..%d", ids[0], ids[len(ids)-1], commandMsgID-10, commandMsgID)
+	}
+}
+
+// Round-2 inspector fix: the echo invocation cleanup delete carries the
+// exact named service-delete producer stamped at the source, so the
+// final gate does not reject it as missing_producer.
+func TestEchoInvocationCleanup_ExactProducer(t *testing.T) {
+	var published []models.ActionRequest
+	h := &Handler{log: logger.Nop(), publishAction: func(_ context.Context, _ string, req models.ActionRequest) error {
+		published = append(published, req)
+		return nil
+	}}
+	h.handleEchoCommand(context.Background(), models.CommandEvent{
+		TextEvent: models.TextEvent{ChatID: -1001, UserID: 42, MessageID: 9}, Args: "سلام",
+	})
+	if len(published) != 2 {
+		t.Fatalf("published = %+v, want echo + invocation cleanup", published)
+	}
+	del := published[1]
+	if del.Action != models.ActionDelete || del.Producer != models.ProducerServiceCommandCleanup {
+		t.Errorf("echo cleanup = %+v, want delete with producer %q", del, models.ProducerServiceCommandCleanup)
+	}
+	if !del.IsNamedServiceDelete() || del.AuthorID != 42 {
+		t.Errorf("echo cleanup = %+v, want named service delete authored by 42", del)
 	}
 }

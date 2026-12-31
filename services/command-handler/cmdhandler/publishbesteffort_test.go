@@ -75,3 +75,35 @@ func TestReplyToCommandInvocationPreservesExplicitAndCrossChatTargets(t *testing
 		t.Errorf("moderation reply target = %d, want 0", moderation.ReplyToMessageID)
 	}
 }
+
+// Round-2 inspector fix: publishBestEffort stamps the exact named
+// service-delete producer per reason — "panel closed" is panel
+// cleanup, not the misleading command-cleanup stamp it carried before.
+func TestPublishBestEffort_ExactServiceDeleteProducer(t *testing.T) {
+	cases := []struct {
+		reason string
+		want   string
+	}{
+		{"command message cleanup", models.ProducerServiceCommandCleanup},
+		{"disabled command invocation", models.ProducerServiceCommandCleanup},
+		{"panel closed", models.ProducerServicePanelCleanup},
+		{"spam", ""}, // punitive delete: never laundered into service cleanup
+	}
+	for _, c := range cases {
+		var got models.ActionRequest
+		h := &Handler{log: logger.Nop(), publishAction: func(_ context.Context, _ string, req models.ActionRequest) error {
+			got = req
+			return nil
+		}}
+		h.publishBestEffort(context.Background(), "actions", models.ActionRequest{
+			GroupID: -100, UserID: 42, MessageID: 9,
+			Action: models.ActionDelete, Reason: c.reason, DeleteAfterSeconds: 5,
+		})
+		if got.Producer != c.want {
+			t.Errorf("reason %q: producer = %q, want %q", c.reason, got.Producer, c.want)
+		}
+		if c.want != "" && !got.IsNamedServiceDelete() {
+			t.Errorf("reason %q: stamped delete is not a named service delete", c.reason)
+		}
+	}
+}

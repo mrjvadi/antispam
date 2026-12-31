@@ -25,16 +25,20 @@ type Config struct {
 	RaidThreshold int
 	RaidWindow    time.Duration
 	LockDuration  time.Duration
+	// SimilarNameThreshold is joins sharing a name base per window before
+	// lockdown; zero means the default (5), never "lock on first join".
+	SimilarNameThreshold int
 }
 
 func LoadConfig() *Config {
 	return &Config{
-		ConsumerName:  sharedcfg.Env("SYBIL_CONSUMER", "sybil-detection"),
-		AckWait:       sharedcfg.Duration("SYBIL_ACK_WAIT", 30*time.Second),
-		MaxDeliver:    sharedcfg.Int("SYBIL_MAX_DELIVER", 5),
-		MaxAckPending: sharedcfg.Int("SYBIL_MAX_ACK_PENDING", 500),
-		RaidThreshold: sharedcfg.Int("RAID_THRESHOLD", 10),
-		RaidWindow:    sharedcfg.Duration("RAID_WINDOW", 10*time.Second),
-		LockDuration:  sharedcfg.Duration("LOCK_DURATION", 300*time.Second),
+		ConsumerName:         sharedcfg.Env("SYBIL_CONSUMER", "sybil-detection"),
+		AckWait:              sharedcfg.Duration("SYBIL_ACK_WAIT", 30*time.Second),
+		MaxDeliver:           sharedcfg.Int("SYBIL_MAX_DELIVER", 5),
+		MaxAckPending:        sharedcfg.Int("SYBIL_MAX_ACK_PENDING", 500),
+		RaidThreshold:        sharedcfg.Int("RAID_THRESHOLD", 10),
+		RaidWindow:           sharedcfg.Duration("RAID_WINDOW", 10*time.Second),
+		LockDuration:         sharedcfg.Duration("LOCK_DURATION", 300*time.Second),
+		SimilarNameThreshold: sharedcfg.Int("SIMILAR_NAME_THRESHOLD", 5),
 	}
 }

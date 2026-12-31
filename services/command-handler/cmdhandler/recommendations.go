@@ -117,14 +117,17 @@ func (h *Handler) applyRecommendation(ctx context.Context, lang locale.Lang, gro
 			if err != nil {
 				h.log.Error("recommendation: apply failed", logger.Error(err))
 			} else {
-				_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+				if err := h.auditRequired(ctx, pgstore.AuditEntry{
 					GroupID: groupID,
 					Action:  "settings_change:" + toggle.Key,
 					Reason:  fmt.Sprintf("recommendation applied: %s -> false", toggle.Key),
 					Metadata: map[string]any{
 						"field": toggle.Key, "value": false, "version": after.Version, "source": "recommendation",
 					},
-				})
+				}); err != nil {
+					text, markup := h.renderRecommendations(ctx, lang, groupID)
+					return auditFailureText(lang) + "\n\n" + text, markup
+				}
 			}
 		}
 	}

@@ -8,7 +8,6 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
-	"github.com/mrjvadi/antispamV2/shared/pgstore"
 )
 
 // automatedwarn.go makes an automated warn actually count.
@@ -46,17 +45,33 @@ const defaultWarnLimit = 3
 // The notice is ephemeral — only the offender sees it, same as every other
 // automated moderation notice (see models.appendAutoNotice).
 func (w *Worker) applyAutomatedWarn(ctx context.Context, client *telegramClient, req models.ActionRequest) error {
-	if w.pg == nil {
-		// No Postgres (unit tests, degraded boot). Recording is the whole
-		// point of this path, so there is nothing useful to do — and
-		// notifying without counting is exactly the behavior being fixed.
-		return nil
+	// Final immunity gate, re-checked here because escalation executes
+	// ban/kick/mute directly inside this path (fix-COURT.md D-01): an
+	// immune or unknown target is neither counted nor escalated.
+	if gate := w.checkImmunityGate(ctx, req); gate.blocked {
+		extra := map[string]any{"immunity_reason": gate.result.Reason, "immunity_state": gate.result.State.String()}
+		if gate.err != nil {
+			extra["gate_error"] = gate.err.Error()
+		}
+		return w.recordTerminal(ctx, req, client.botID(), client, gate.outcome, gate.outcome, extra, true)
+	}
+	if w.pg == nil && w.addWarnHook == nil {
+		// Recording is the whole point of this path; without Postgres the
+		// warn cannot count, so this is a retryable failure, never a
+		// silent fake success.
+		return errAuditUnavailable
 	}
 
 	// warnedBy = 0: no human actor. Deliberately not the bot's own id — the
 	// bot is not a group member with a users(id) row, and "who warned" is
 	// meaningfully absent here, not merely unknown.
-	count, err := w.pg.AddWarn(ctx, req.GroupID, req.UserID, 0, req.Reason)
+	var count int64
+	var err error
+	if w.addWarnHook != nil {
+		count, err = w.addWarnHook(ctx, req.GroupID, req.UserID, req.Reason)
+	} else {
+		count, err = w.pg.AddWarn(ctx, req.GroupID, req.UserID, 0, req.Reason)
+	}
 	if err != nil {
 		// Retryable: returning the error lets JetStream redeliver rather
 		// than dropping a warn on a transient database blip.
@@ -66,6 +81,23 @@ func (w *Worker) applyAutomatedWarn(ctx context.Context, client *telegramClient,
 	limit, lang, escalation, escalationSecs := w.warnPolicy(ctx, req.GroupID)
 
 	if count >= int64(limit) {
+		// Re-check immunity for the escalation action itself: immunity
+		// granted between the warn gate and now must stop the ban/mute.
+		escReq := req
+		escReq.Action = escalationActionType(escalation)
+		escReq.Duration = escalationSecs
+		if escReq.Action != models.ActionWarn {
+			if gate := w.checkImmunityGate(ctx, escReq); gate.blocked {
+				extra := map[string]any{"immunity_reason": gate.result.Reason, "immunity_state": gate.result.State.String(), "warn_count": count, "warn_limit": limit}
+				if gate.err != nil {
+					extra["gate_error"] = gate.err.Error()
+				}
+				if err := w.writeWarnAudit(ctx, req, count, limit, "auto_warn_escalation_blocked"); err != nil {
+					return err
+				}
+				return w.recordTerminal(ctx, escReq, client.botID(), client, gate.outcome, gate.outcome, extra, true)
+			}
+		}
 		// Whatever the group configured — a mute unless its admins chose
 		// otherwise. This used to be an unconditional ban.
 		if err := w.applyWarnEscalation(ctx, client, req, escalation, escalationSecs); err != nil {
@@ -82,13 +114,29 @@ func (w *Worker) applyAutomatedWarn(ctx context.Context, client *telegramClient,
 		// somebody stops being able to post, and an admin watching the chat
 		// needs to see it happen without going to look for it.
 		w.announceToGroup(ctx, client, req, warnLimitAnnouncement(lang, escalation, req.UserID, count, limit))
-		w.writeWarnAudit(ctx, req, count, limit, "auto_warn_"+string(escalation))
-		return nil
+		// Log-channel mirror of the escalation itself, in addition to the
+		// group announcement above.
+		w.forwardToLogChannel(ctx, escReq, client.botID(), "succeeded")
+		return w.writeWarnAudit(ctx, req, count, limit, "auto_warn_"+string(escalation))
 	}
 
 	w.notifyOffender(ctx, client, req, locale.T(lang, "auto.action_warn_count", locale.Mention(req.UserID, ""), count, limit))
-	w.writeWarnAudit(ctx, req, count, limit, "auto_warn")
-	return nil
+	return w.writeWarnAudit(ctx, req, count, limit, "auto_warn")
+}
+
+func escalationActionType(action models.PolicyAction) models.ActionType {
+	switch action {
+	case models.PolicyActionBan:
+		return models.ActionBan
+	case models.PolicyActionKick:
+		return models.ActionKick
+	case models.PolicyActionDeleteOnly:
+		return models.ActionDelete
+	case models.PolicyActionWarn:
+		return models.ActionWarn
+	default:
+		return models.ActionMute
+	}
 }
 
 // warnPolicy reads the group's warn limit, language, and what it wants done
@@ -203,18 +251,14 @@ func (w *Worker) notifyOffender(ctx context.Context, client *telegramClient, req
 	}
 }
 
-func (w *Worker) writeWarnAudit(ctx context.Context, req models.ActionRequest, count int64, limit int, action string) {
-	if w.pg == nil {
-		return
-	}
-	_ = w.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-		GroupID:  req.GroupID,
-		TargetID: req.UserID,
-		Action:   action,
-		Reason:   req.Reason,
-		RuleName: req.RuleName,
-		Metadata: map[string]any{"warn_count": count, "warn_limit": limit},
-	})
+// writeWarnAudit records the warn decision with its full origin; the
+// error is returned so a failed audit retries instead of reporting a
+// fake success (fix-COURT.md category 3).
+func (w *Worker) writeWarnAudit(ctx context.Context, req models.ActionRequest, count int64, limit int, action string) error {
+	entry := w.auditEntryFor(ctx, req, 0, "succeeded", "ok",
+		map[string]any{"warn_count": count, "warn_limit": limit})
+	entry.Action = action
+	return w.writeAudit(ctx, entry)
 }
 
 // compile-time guard that the settings snapshot field this file relies on

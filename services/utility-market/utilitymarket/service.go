@@ -115,7 +115,7 @@ func (s *Service) handle(ctx context.Context, msg jetstream.Msg) {
 	case commands.Price:
 		reply = s.handlePrice(ctx, lang, strings.ToUpper(strings.TrimSpace(event.Args)))
 	case commands.Gold:
-		reply = s.handlePrice(ctx, lang, "XAU")
+		reply = s.handleGold(lang)
 	case commands.Rate:
 		reply = s.handleRate(ctx, lang, strings.TrimSpace(event.Args))
 	case commands.Weather:
@@ -163,11 +163,15 @@ func utilityCommandCleanup(event models.UtilityEvent, configuredSeconds int) (mo
 		return models.ActionRequest{}, false
 	}
 	return models.ActionRequest{
-		GroupID:            event.ChatID,
-		UserID:             event.UserID,
-		MessageID:          event.MessageID,
-		Action:             models.ActionDelete,
-		Reason:             "command message cleanup",
+		GroupID:   event.ChatID,
+		UserID:    event.UserID,
+		AuthorID:  event.UserID,
+		MessageID: event.MessageID,
+		Action:    models.ActionDelete,
+		Reason:    "command message cleanup",
+		// Exact named service-delete producer: without it the final
+		// gate rejects this cleanup as missing_producer (round-2 fix).
+		Producer:           models.ProducerServiceCommandCleanup,
 		DeleteAfterSeconds: configuredSeconds,
 	}, true
 }
@@ -186,6 +190,18 @@ func (s *Service) handlePrice(ctx context.Context, lang locale.Lang, symbol stri
 	}
 
 	return locale.T(lang, "util.price_result", symbol, price)
+}
+
+// handleGold is explicitly unavailable (fix-COURT.md category 11):
+// no producer writes an XAU price into the market cache —
+// data-fetcher skips XAU ("fetched separately") and that separate
+// fetch was never built, so reading the cache here could only ever
+// answer "try again shortly" forever. The command stays routed so
+// users get an honest unavailable reply instead of silence, and it
+// must not be re-pointed at a price source until a real producer
+// exists (baseprog currency is the court's named destination).
+func (s *Service) handleGold(lang locale.Lang) string {
+	return locale.T(lang, "util.gold_unavailable")
 }
 
 // handleRate fetches a bounded, public USD exchange-rate snapshot. It is kept

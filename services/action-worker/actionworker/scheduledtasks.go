@@ -20,35 +20,31 @@ func (w *Worker) handleDeleteMessageTask(ctx context.Context, payload []byte) er
 	if err := json.Unmarshal(payload, &t); err != nil {
 		return fmt.Errorf("unmarshal delete_message task: %w", err)
 	}
+	// Named service delete: delayed cleanup of the bot's own/command
+	// messages — outside the punitive gate, but still logged and audited
+	// with its origin (fix-COURT.md category 3).
+	req := models.ActionRequest{GroupID: t.ChatID, MessageID: t.MessageID, Action: models.ActionDelete,
+		Reason: "scheduled delete-message cleanup", Producer: "service:delete-message",
+		DecisionID: fmt.Sprintf("delete-message:%d:%d", t.ChatID, t.MessageID)}
+	w.logActionStart(req)
 	w.botsMu.RLock()
 	client, ok := w.bots[t.BotID]
 	w.botsMu.RUnlock()
 	if !ok {
-		return fmt.Errorf("bot %d not available on this worker", t.BotID)
+		err := fmt.Errorf("bot %d not available on this worker", t.BotID)
+		w.logActionEnd(req, "retry", err)
+		return err
 	}
 	err := client.deleteMessage(ctx, t.ChatID, t.MessageID)
-	if err == nil {
-		return nil
+	if err != nil && ClassifyTelegramError(err) != ErrClassAlreadyApplied {
+		w.logActionEnd(req, "retry", err)
+		return err
 	}
-	// Same finding, same fix as handlePanelTimeoutTask just below (see its
-	// own doc comment for the original 2026-08-09 incident): whoever this
-	// task's target message belongs to may well have already deleted it
-	// themselves before the delayed cleanup fired — an admin manually
-	// clearing their own command message before command_cleanup_secs
-	// elapses is completely ordinary, not an error condition. Live-found
-	// 2026-09-05 testing /تنظیمات: every one of this session's own manual
-	// clean-up deletes (required so test content doesn't linger visibly
-	// in the group) races this exact scheduled task, and — unlike
-	// panel_timeout — it used to return the raw "message to delete not
-	// found" straight through, so the scheduler retried it with backoff
-	// and eventually dead-lettered it for a state that was already
-	// correct. taskTypeDeleteMessage backs 3 real call sites
-	// (mutetracking.go, scheduledposts.go, and the command-cleanup delay
-	// referenced above), all sharing this same benign race.
-	if ClassifyTelegramError(err) == ErrClassAlreadyApplied {
-		return nil
+	outcome := "succeeded"
+	if err != nil {
+		outcome = "already_applied"
 	}
-	return err
+	return w.recordTerminal(ctx, req, t.BotID, client, outcome, outcome, map[string]any{"scheduled": true}, false)
 }
 
 // handleReopenGroupTask is the durable-scheduler handler for
@@ -61,10 +57,12 @@ func (w *Worker) handleReopenGroupTask(ctx context.Context, payload []byte) erro
 	if err := json.Unmarshal(payload, &t); err != nil {
 		return fmt.Errorf("unmarshal reopen_group task: %w", err)
 	}
-	req := models.ActionRequest{GroupID: t.ChatID, Action: models.ActionReopenGroup, Reason: t.Reason}
-
+	req := models.ActionRequest{GroupID: t.ChatID, Action: models.ActionReopenGroup, Reason: t.Reason,
+		Producer: "scheduler/reopen-group", DecisionID: fmt.Sprintf("reopen-group:%d", t.ChatID)}
+	w.logActionStart(req)
 	candidates, err := w.candidateBotsFor(ctx, req)
 	if err != nil {
+		w.logActionEnd(req, "retry", err)
 		return err
 	}
 	var lastErr error
@@ -76,7 +74,7 @@ func (w *Worker) handleReopenGroupTask(ctx context.Context, payload []byte) erro
 			continue
 		}
 		if err := w.execute(ctx, client, req, nil); err == nil {
-			return nil
+			return w.recordTerminal(ctx, req, botID, client, "succeeded", "ok", map[string]any{"scheduled": true}, true)
 		} else {
 			lastErr = err
 		}
@@ -84,7 +82,9 @@ func (w *Worker) handleReopenGroupTask(ctx context.Context, payload []byte) erro
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no candidate bot available")
 	}
-	return fmt.Errorf("reopen group %d: %w", t.ChatID, lastErr)
+	err = fmt.Errorf("reopen group %d: %w", t.ChatID, lastErr)
+	w.logActionEnd(req, "retry", err)
+	return err
 }
 
 // handleCaptchaTimeoutTask is the durable-scheduler handler for
@@ -100,21 +100,49 @@ func (w *Worker) handleCaptchaTimeoutTask(ctx context.Context, payload []byte) e
 	if err := json.Unmarshal(payload, &t); err != nil {
 		return fmt.Errorf("unmarshal captcha_timeout task: %w", err)
 	}
+	req := models.ActionRequest{GroupID: t.GroupID, UserID: t.UserID, AuthorID: t.UserID,
+		Action: models.ActionKick, Reason: "captcha timeout",
+		Producer: "scheduler/captcha-timeout", DecisionID: fmt.Sprintf("captcha-timeout:%d:%d", t.GroupID, t.UserID)}
+	w.logActionStart(req)
 
-	if w.store == nil {
+	var pending bool
+	var err error
+	if w.captchaPending != nil {
+		pending, err = w.captchaPending(ctx, t.GroupID, t.UserID)
+	} else if w.store != nil {
+		pending, err = w.store.IsCaptchaPending(ctx, t.GroupID, t.UserID)
+	} else {
+		err = errAuditUnavailable
+	}
+	if err != nil {
+		// A failed pending read must not silently drop (or wrongly fire)
+		// the kick: retry (fix-COURT.md D-05).
+		w.logActionEnd(req, "retry", err)
+		return fmt.Errorf("captcha_timeout pending read: %w", err)
+	}
+	if !pending {
+		w.logActionEnd(req, "noop", nil)
 		return nil
 	}
-	pending, err := w.store.IsCaptchaPending(ctx, t.GroupID, t.UserID)
-	if err != nil || !pending {
+
+	// Final immunity gate: VIP/exempt/admin/creator or unknown immunity
+	// means no kick; the blocked disposition is recorded first, then the
+	// pending flag is cleared so the task does not loop forever.
+	if gate := w.checkImmunityGate(ctx, req); gate.blocked {
+		extra := map[string]any{"scheduled": true, "immunity_reason": gate.result.Reason, "immunity_state": gate.result.State.String()}
+		if gate.err != nil {
+			extra["gate_error"] = gate.err.Error()
+		}
+		if rerr := w.recordTerminal(ctx, req, 0, nil, gate.outcome, gate.outcome, extra, true); rerr != nil {
+			return rerr
+		}
+		w.clearCaptchaPending(ctx, t.GroupID, t.UserID)
 		return nil
 	}
-	if err := w.store.ClearCaptchaPending(ctx, t.GroupID, t.UserID); err != nil {
-		w.log.Warn("captcha_timeout: ClearCaptchaPending failed", logger.Error(err), logger.Int64("group_id", t.GroupID), logger.Int64("user_id", t.UserID))
-	}
 
-	req := models.ActionRequest{GroupID: t.GroupID, UserID: t.UserID, Action: models.ActionBan}
 	candidates, err := w.candidateBotsFor(ctx, req)
 	if err != nil {
+		w.logActionEnd(req, "retry", err)
 		return err
 	}
 	var lastErr error
@@ -126,7 +154,16 @@ func (w *Worker) handleCaptchaTimeoutTask(ctx context.Context, payload []byte) e
 			continue
 		}
 		if err := client.banUser(ctx, t.GroupID, t.UserID, 0, true); err == nil {
-			_ = client.unbanUser(ctx, t.GroupID, t.UserID)
+			if uerr := client.unbanUser(ctx, t.GroupID, t.UserID); uerr != nil {
+				// Never swallow this: the user would stay permanently
+				// banned by a captcha kick (fix-COURT.md D-05).
+				w.logActionEnd(req, "retry", uerr)
+				return fmt.Errorf("captcha timeout unban after ban group=%d user=%d: %w", t.GroupID, t.UserID, uerr)
+			}
+			if rerr := w.recordTerminal(ctx, req, botID, client, "succeeded", "ok", map[string]any{"scheduled": true}, true); rerr != nil {
+				return rerr
+			}
+			w.clearCaptchaPending(ctx, t.GroupID, t.UserID)
 			w.emitBehaviorSignalDirect(ctx, t.UserID, t.GroupID, models.SignalCaptchaFailed)
 			return nil
 		} else {
@@ -136,7 +173,18 @@ func (w *Worker) handleCaptchaTimeoutTask(ctx context.Context, payload []byte) e
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no candidate bot available")
 	}
-	return fmt.Errorf("captcha timeout kick group=%d user=%d: %w", t.GroupID, t.UserID, lastErr)
+	err = fmt.Errorf("captcha timeout kick group=%d user=%d: %w", t.GroupID, t.UserID, lastErr)
+	w.logActionEnd(req, "retry", err)
+	return err
+}
+
+func (w *Worker) clearCaptchaPending(ctx context.Context, groupID, userID int64) {
+	if w.store == nil {
+		return
+	}
+	if err := w.store.ClearCaptchaPending(ctx, groupID, userID); err != nil {
+		w.log.Warn("captcha_timeout: ClearCaptchaPending failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", userID))
+	}
 }
 
 // handleJoinRequestTimeoutTask is the durable-scheduler handler for
@@ -150,21 +198,44 @@ func (w *Worker) handleJoinRequestTimeoutTask(ctx context.Context, payload []byt
 	if err := json.Unmarshal(payload, &t); err != nil {
 		return fmt.Errorf("unmarshal join_request_timeout task: %w", err)
 	}
+	req := models.ActionRequest{GroupID: t.GroupID, UserID: t.UserID, AuthorID: t.UserID,
+		Action: models.ActionDeclineJoinRequest, Reason: "join-request captcha timeout",
+		Producer: "scheduler/join-request-timeout", DecisionID: fmt.Sprintf("join-request-timeout:%d:%d", t.GroupID, t.UserID)}
+	w.logActionStart(req)
 
-	if w.store == nil {
+	var pending bool
+	var err error
+	if w.joinPending != nil {
+		pending, err = w.joinPending(ctx, t.GroupID, t.UserID)
+	} else if w.store != nil {
+		pending, err = w.store.IsJoinRequestPending(ctx, t.GroupID, t.UserID)
+	} else {
+		err = errAuditUnavailable
+	}
+	if err != nil {
+		w.logActionEnd(req, "retry", err)
+		return fmt.Errorf("join_request_timeout pending read: %w", err)
+	}
+	if !pending {
+		w.logActionEnd(req, "noop", nil)
 		return nil
 	}
-	pending, err := w.store.IsJoinRequestPending(ctx, t.GroupID, t.UserID)
-	if err != nil || !pending {
+
+	if gate := w.checkImmunityGate(ctx, req); gate.blocked {
+		extra := map[string]any{"scheduled": true, "immunity_reason": gate.result.Reason, "immunity_state": gate.result.State.String()}
+		if gate.err != nil {
+			extra["gate_error"] = gate.err.Error()
+		}
+		if rerr := w.recordTerminal(ctx, req, 0, nil, gate.outcome, gate.outcome, extra, true); rerr != nil {
+			return rerr
+		}
+		w.clearJoinRequestPending(ctx, t.GroupID, t.UserID)
 		return nil
 	}
-	if err := w.store.ClearJoinRequestPending(ctx, t.GroupID, t.UserID); err != nil {
-		w.log.Warn("join_request_timeout: ClearJoinRequestPending failed", logger.Error(err), logger.Int64("group_id", t.GroupID), logger.Int64("user_id", t.UserID))
-	}
 
-	req := models.ActionRequest{GroupID: t.GroupID, UserID: t.UserID, Action: models.ActionDeclineJoinRequest}
 	candidates, err := w.candidateBotsFor(ctx, req)
 	if err != nil {
+		w.logActionEnd(req, "retry", err)
 		return err
 	}
 	var lastErr error
@@ -176,6 +247,10 @@ func (w *Worker) handleJoinRequestTimeoutTask(ctx context.Context, payload []byt
 			continue
 		}
 		if err := client.declineJoinRequest(ctx, t.GroupID, t.UserID); err == nil {
+			if rerr := w.recordTerminal(ctx, req, botID, client, "succeeded", "ok", map[string]any{"scheduled": true}, true); rerr != nil {
+				return rerr
+			}
+			w.clearJoinRequestPending(ctx, t.GroupID, t.UserID)
 			return nil
 		} else {
 			lastErr = err
@@ -184,7 +259,18 @@ func (w *Worker) handleJoinRequestTimeoutTask(ctx context.Context, payload []byt
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no candidate bot available")
 	}
-	return fmt.Errorf("join request timeout decline group=%d user=%d: %w", t.GroupID, t.UserID, lastErr)
+	err = fmt.Errorf("join request timeout decline group=%d user=%d: %w", t.GroupID, t.UserID, lastErr)
+	w.logActionEnd(req, "retry", err)
+	return err
+}
+
+func (w *Worker) clearJoinRequestPending(ctx context.Context, groupID, userID int64) {
+	if w.store == nil {
+		return
+	}
+	if err := w.store.ClearJoinRequestPending(ctx, groupID, userID); err != nil {
+		w.log.Warn("join_request_timeout: ClearJoinRequestPending failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", userID))
+	}
 }
 
 // handleEmergencyExpireTask is the durable-scheduler handler for
@@ -229,7 +315,9 @@ func (w *Worker) handleEmergencyExpireTask(ctx context.Context, payload []byte) 
 		if !ok {
 			continue
 		}
-		_ = client.sendMessage(ctx, t.GroupID, t.Text)
+		if err := client.sendMessage(ctx, t.GroupID, t.Text); err != nil {
+			w.log.Warn("emergency_expire: notification send failed", logger.Error(err), logger.Int64("group_id", t.GroupID))
+		}
 		break
 	}
 	return nil
@@ -286,16 +374,23 @@ func (w *Worker) handlePanelTimeoutTask(ctx context.Context, payload []byte) err
 		w.log.Warn("panel_timeout: ClearPanelActive failed", logger.Error(err), logger.Int64("chat_id", t.ChatID), logger.Int64("message_id", t.MessageID))
 	}
 
+	// Named service delete (the bot's own panel message): outside the
+	// punitive gate, still logged/audited with origin.
+	req := models.ActionRequest{GroupID: t.ChatID, MessageID: t.MessageID, Action: models.ActionDelete,
+		Reason: "panel timeout cleanup", Producer: "service:panel-cleanup",
+		DecisionID: fmt.Sprintf("panel-timeout:%d:%d", t.ChatID, t.MessageID)}
+	w.logActionStart(req)
 	w.botsMu.RLock()
 	client, ok := w.bots[t.BotID]
 	w.botsMu.RUnlock()
 	if !ok {
+		w.logActionEnd(req, "noop", nil)
 		return nil // bot no longer configured — nothing to delete through
 	}
 
 	err = client.deleteMessage(ctx, t.ChatID, t.MessageID)
 	if err == nil {
-		return nil
+		return w.recordTerminal(ctx, req, t.BotID, client, "succeeded", "ok", map[string]any{"scheduled": true}, false)
 	}
 	// Live-test finding: pressing the panel's own "بستن" (Close) button
 	// deletes the message and clears the activity flag (publishPanelClose),
@@ -312,8 +407,9 @@ func (w *Worker) handlePanelTimeoutTask(ctx context.Context, payload []byte) err
 	// panel_timeout tasks whose panel had already been explicitly closed
 	// ended up there, live-verified against the running system).
 	if ClassifyTelegramError(err) == ErrClassAlreadyApplied {
-		return nil
+		return w.recordTerminal(ctx, req, t.BotID, client, "already_applied", "already_applied", map[string]any{"scheduled": true}, false)
 	}
+	w.logActionEnd(req, "retry", err)
 	return err
 }
 
@@ -327,10 +423,34 @@ func (w *Worker) handleRevertSettingTask(ctx context.Context, payload []byte) er
 	if err := json.Unmarshal(payload, &t); err != nil {
 		return fmt.Errorf("unmarshal revert_setting task: %w", err)
 	}
+	req := models.ActionRequest{GroupID: t.GroupID, Action: models.ActionSendMessage,
+		Reason: "revert temporary settings change", Producer: "scheduler/revert-setting",
+		DecisionID: fmt.Sprintf("revert-setting:%d", t.GroupID)}
+	w.logActionStart(req)
+	if w.settings == nil {
+		w.logActionEnd(req, "retry", errAuditUnavailable)
+		return errAuditUnavailable
+	}
 	_, err := w.settings.UpdateSettings(ctx, t.GroupID, func(s *groupsettings.Settings) {
 		*s = t.Previous
 	})
-	return err
+	if err != nil {
+		w.logActionEnd(req, "retry", err)
+		return err
+	}
+	// Audit with origin; a failed audit retries the (idempotent) revert
+	// instead of reporting an unrecorded success. NOTE boundary: the
+	// payload restores the whole Settings struct, so immunity lists
+	// inside Settings roll back too — generation-scoped revert needs a
+	// task-contract change outside this core.
+	entry := w.auditEntryFor(ctx, req, 0, "succeeded", "ok", map[string]any{"scheduled": true})
+	entry.Action = "revert_setting"
+	if err := w.writeAudit(ctx, entry); err != nil {
+		w.logActionEnd(req, "retry", err)
+		return err
+	}
+	w.logActionEnd(req, "succeeded", nil)
+	return nil
 }
 
 // ScheduleSettingRevert schedules a group's settings to be restored to

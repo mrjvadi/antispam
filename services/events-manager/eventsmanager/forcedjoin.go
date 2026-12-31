@@ -7,7 +7,6 @@ import (
 	"net/url"
 
 	"github.com/mrjvadi/antispamV2/shared/locale"
-	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
 	"github.com/mrjvadi/antispamV2/shared/telegramapi"
 )
@@ -19,7 +18,8 @@ import (
 // staying muted indefinitely until they join is the intended behavior, not
 // a time-boxed challenge.
 func (m *Manager) startForcedJoin(ctx context.Context, groupID, userID int64, lang locale.Lang, channel string) {
-	mute := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionMute, Reason: locale.T(lang, "em.forced_join_muted")}
+	m.registerGateMute(ctx, groupID, userID, models.JoinGateForcedJoin)
+	mute := models.ActionRequest{GroupID: groupID, UserID: userID, Action: models.ActionMute, Reason: locale.T(lang, "em.forced_join_muted"), RuleName: models.JoinGateForcedJoin, Producer: "events-manager/join-gate"}
 	m.emit(ctx, mute.ActionSubject(), mute)
 
 	prompt := models.ActionRequest{
@@ -31,15 +31,6 @@ func (m *Manager) startForcedJoin(ctx context.Context, groupID, userID int64, la
 	}
 	m.emit(ctx, prompt.ActionSubject(), prompt)
 
-	if m.redis != nil {
-		if err := m.redis.AddPendingGate(ctx, groupID, userID, models.JoinGateForcedJoin); err != nil {
-			// Same combined-gate-coordination risk as captcha's identical
-			// call (2026-08-10 audit fix) — a failure here means this
-			// gate never registers as pending, risking a premature unmute
-			// via another gate's RemovePendingGate seeing "none remaining".
-			m.log.Warn("forcedjoin: AddPendingGate failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", userID))
-		}
-	}
 }
 
 // verifyForcedJoin re-checks the target channel membership live and
@@ -62,20 +53,11 @@ func (m *Manager) verifyForcedJoin(ctx context.Context, event models.JoinGateCal
 		return locale.T(lang, "em.forced_join_not_yet")
 	}
 
-	if m.redis != nil {
-		anyRemaining, rerr := m.redis.RemovePendingGate(ctx, event.ChatID, event.UserID, models.JoinGateForcedJoin)
-		if rerr != nil {
-			// Fails safe (matches captcha's identical fix): skips the
-			// unmute below rather than risking one while another gate may
-			// still be pending — just previously invisible why.
-			m.log.Warn("forcedjoin: RemovePendingGate failed", logger.Error(rerr), logger.Int64("group_id", event.ChatID), logger.Int64("user_id", event.UserID))
-		} else if !anyRemaining {
-			unmute := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, Action: models.ActionUnlock, Reason: "forced-join satisfied"}
-			m.emit(ctx, unmute.ActionSubject(), unmute)
-		}
+	if !m.satisfyGate(ctx, event.ChatID, event.UserID, models.JoinGateForcedJoin, "forced-join satisfied") {
+		return locale.T(lang, "em.joingate_error")
 	}
 
-	del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "forced-join satisfied"}
+	del := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "forced-join satisfied", RuleName: models.JoinGateForcedJoin, Producer: "events-manager/join-gate-cleanup", AuthorID: event.BotID}
 	m.emit(ctx, del.ActionSubject(), del)
 
 	return locale.T(lang, "em.forced_join_verified")

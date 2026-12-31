@@ -161,7 +161,7 @@ func (h *Handler) applyLockMode(ctx context.Context, targetGroupID, actorID int6
 		return after, err
 	}
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: targetGroupID, ActorID: actorID,
 		Action: "settings_change:" + toggle.Key,
 		Reason: "panel lock mode: " + toggle.Key + " -> " + mode,
@@ -169,7 +169,9 @@ func (h *Handler) applyLockMode(ctx context.Context, targetGroupID, actorID int6
 			"field": toggle.Key, "policy_key": string(policyKey),
 			"mode": mode, "version": after.Version, "source": "panel",
 		},
-	})
+	}); err != nil {
+		return after, err
+	}
 	return after, nil
 }
 
@@ -364,7 +366,7 @@ func (h *Handler) applyLockModeDuration(ctx context.Context, targetGroupID, acto
 		return after, applied, err
 	}
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: targetGroupID, ActorID: actorID,
 		Action: "settings_change:" + toggle.Key,
 		Reason: "panel strict mode duration: " + toggle.Key + " -> " + dir,
@@ -372,7 +374,9 @@ func (h *Handler) applyLockModeDuration(ctx context.Context, targetGroupID, acto
 			"field": toggle.Key, "policy_key": string(policyKey),
 			"duration_seconds": newDuration, "version": after.Version, "source": "panel",
 		},
-	})
+	}); err != nil {
+		return after, applied, err
+	}
 	return after, applied, nil
 }
 

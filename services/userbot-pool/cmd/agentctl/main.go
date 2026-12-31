@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -55,7 +56,19 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	respPayload, err := userbotagent.Call(ctx, js, slot, op, payload, 45*time.Second)
+	// Punitive ops (delete_messages, purge_user) and message_authors are
+	// gated on an explicit caller identity (agentgate.go): the operator
+	// must name an allowlisted caller, actor, reason and decision id via
+	// env, or the agent refuses and records it. Non-punitive ops ignore
+	// the identity.
+	actorID, _ := strconv.ParseInt(os.Getenv("AGENTCTL_ACTOR_ID"), 10, 64)
+	identity := userbotagent.Identity{
+		Caller:     os.Getenv("AGENTCTL_CALLER"),
+		ActorID:    actorID,
+		Reason:     os.Getenv("AGENTCTL_REASON"),
+		DecisionID: os.Getenv("AGENTCTL_DECISION_ID"),
+	}
+	respPayload, err := userbotagent.CallAs(ctx, js, slot, op, payload, identity, 45*time.Second)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)

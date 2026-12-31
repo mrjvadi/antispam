@@ -45,6 +45,29 @@ type Deps struct {
 	ResolveTarget resolver.TargetFunc
 	// IsProtectedTarget matches cmdhandler's (*Handler).isProtectedTarget.
 	IsProtectedTarget func(ctx context.Context, groupID, actorID, targetID int64) (blocked, isCreator bool, err error)
+	// IsImmune is the full shared immunity check (creator/admin/VIP/
+	// exempt in the destination group, fix-COURT.md §1.2). When wired
+	// it gates every punitive action this executor publishes —
+	// ban/kick/mute/warn/delete/purge — regardless of whether the
+	// command's YAML declares protected_targets, because a missing
+	// declaration must not become a hole. kind names the protection
+	// ("creator"/"admin"/"vip"/"exempt"); an error means immunity is
+	// unknown and the action is refused (fail-closed).
+	IsImmune func(ctx context.Context, groupID, targetID int64) (immune bool, kind string, err error)
+	// IsDemoteProtected gates demote only: the creator is absolute and
+	// a fellow admin may only be demoted by the creator. Demote is
+	// step one of the court's two-step route (remove immunity, then
+	// punish), so it must NOT use the full immunity check or it would
+	// deadlock against admin immunity.
+	IsDemoteProtected func(ctx context.Context, groupID, actorID, targetID int64) (blocked, isCreator bool, err error)
+	// IsDryRun reads the destination group's current dry-run flag
+	// (fix-COURT.md category 6): a manual punitive command (demote
+	// included) must not execute in a dry-run group; it is refused with
+	// a clear reply and a dry_run audit row. An error means the setting
+	// is unknown and the action is refused (fail-closed). Production
+	// (cmdhandler) always wires it; a nil value is a legacy/test caller
+	// and action-worker's final dry-run gate remains the backstop.
+	IsDryRun func(ctx context.Context, groupID int64) (bool, error)
 	// IsFleetAccount matches pgstore.(*Store).IsFleetAccount — 2026-09-01
 	// fix for a real gap found live ("وقتی ادمین نباشه یکی از userbot ها
 	// botapi میتونه سکوت و همه چیز روش انجام بده"): handler.go's own
@@ -72,6 +95,10 @@ type Deps struct {
 	ConfirmText func(ctx context.Context, event models.CommandEvent, action models.ActionType, targetID int64, duration int) string
 	// WriteAuditLog is h.pg.WriteAuditLog.
 	WriteAuditLog func(ctx context.Context, entry pgstore.AuditEntry) error
+	// OnAuditError receives audit-write failures that must not be
+	// swallowed but also must not undo a fail-closed refusal (the
+	// refusal audit row). Production wires it to the service log.
+	OnAuditError func(err error)
 	// RecordEvidence is h.recordModerationEvidence — optional (nil-safe):
 	// a command whose Definition has no protected_targets skips this
 	// entirely, matching the old manualModerationActions gate.
@@ -147,6 +174,10 @@ const (
 	DenyUnknownAction    DenyReason = "unknown_action"
 	DenyUnknownPermCheck DenyReason = "protected_target_check_failed"
 	DenyInvalidDuration  DenyReason = "invalid_duration"
+	DenyProtectedTarget  DenyReason = "protected_target"
+	DenyImmunityUnknown  DenyReason = "immunity_unknown"
+	DenyDryRun           DenyReason = "dry_run"
+	DenyDryRunUnknown    DenyReason = "dry_run_unknown"
 )
 
 // Result reports what Execute actually did — callers (cmdhandler's own
@@ -180,10 +211,9 @@ func Execute(ctx context.Context, deps Deps, def *registry.Definition, event mod
 	if !def.TargetsGroup() {
 		resolved, err := resolver.Resolve(ctx, deps.ResolveTarget, event)
 		if err != nil {
-			// Matches the old generic tail exactly: logged by the caller,
-			// silently Acked, no user-facing reply — see ban.yaml's own
-			// messages.target_not_found doc comment for why no reply is
-			// sent here in Phase 0.
+			// Court category 7: the caller passed the admin gate, so
+			// this is a known admin owed a short reason, not silence.
+			replyDeny(ctx, deps, event, targetNotFoundText(langOf(ctx, deps, event.ChatID)))
 			return Result{Deny: DenyTargetNotFound}, nil
 		}
 		targetID = resolved
@@ -254,48 +284,12 @@ func Execute(ctx context.Context, deps Deps, def *registry.Definition, event mod
 	// user report: "سکوت" with no duration must be indefinite, not a
 	// silent 1-hour mute. Removed rather than kept dead.
 
-	if len(def.Policy.ProtectedTargets) > 0 && targetID != 0 && deps.IsProtectedTarget != nil {
-		blocked, isCreator, checkErr := deps.IsProtectedTarget(ctx, event.ChatID, event.UserID, targetID)
-		if checkErr != nil {
-			// Fail-open, exactly like the old tail's own doc comment
-			// explains (a live-Telegram lookup failing must not silently
-			// disable moderation) — logged by the caller.
-		} else if blocked {
-			reason := DenyProtectedAdmin
-			key := "cmd.mod_target_protected_admin"
-			if isCreator {
-				reason = DenyProtectedOwner
-				key = "cmd.mod_target_protected_owner"
-			}
-			if deps.Lang != nil && deps.PublishBestEffort != nil {
-				lang := deps.Lang(ctx, event.ChatID)
-				reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, key)}
-				deps.PublishBestEffort(ctx, reply.ActionSubject(), reply)
-				deps.PublishBestEffort(ctx, cleanupRequest(event).ActionSubject(), cleanupRequest(event))
-			}
-			return Result{Deny: reason, TargetID: targetID, Action: action}, nil
-		}
-	}
-
-	// Refuse a harmful action against one of this fleet's own accounts —
-	// same ProtectedTargets-declared gate as the check just above, mirrors
-	// handler.go's identical (*Handler).handle fleet-account block byte
-	// for byte (see IsFleetAccount's own doc comment for why this had to
-	// be added here separately: every command already migrated to this
-	// engine skipped it entirely before this fix).
-	if len(def.Policy.ProtectedTargets) > 0 && targetID != 0 && deps.IsFleetAccount != nil {
-		isFleet, checkErr := deps.IsFleetAccount(ctx, targetID)
-		if checkErr != nil {
-			// Fail-open, same posture as every other live lookup here.
-		} else if isFleet {
-			if deps.Lang != nil && deps.PublishBestEffort != nil {
-				lang := deps.Lang(ctx, event.ChatID)
-				reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.mod_target_protected_fleet")}
-				deps.PublishBestEffort(ctx, reply.ActionSubject(), reply)
-				deps.PublishBestEffort(ctx, cleanupRequest(event).ActionSubject(), cleanupRequest(event))
-			}
-			return Result{Deny: DenyProtectedFleet, TargetID: targetID, Action: action}, nil
-		}
+	// Immunity + fleet gate, keyed on the action itself (immunity.go):
+	// creator/admin/VIP/exempt refuse, unknown refuses, demote gets
+	// the hierarchy gate. A YAML definition that forgot
+	// protected_targets cannot open a hole.
+	if proceed, deny := gateTarget(ctx, deps, def, event, action, targetID); !proceed {
+		return Result{Deny: deny, TargetID: targetID, Action: action}, nil
 	}
 
 	req := models.ActionRequest{
@@ -309,7 +303,10 @@ func Execute(ctx context.Context, deps Deps, def *registry.Definition, event mod
 		// models.ActionRequest.ActorID's own doc comment for why
 		// action-worker's Anti-Betrayal hook needs this to distinguish a
 		// genuine admin ban/mute from an automated one.
-		ActorID: event.UserID,
+		ActorID:    event.UserID,
+		Producer:   producerManual,
+		AuthorID:   targetID,
+		DecisionID: fmt.Sprintf("cmd:%d:%d:%s", event.ChatID, event.MessageID, event.Command),
 	}
 	// «ارتقا پشمک شمشیری» — promote-and-set-title in one command, matching
 	// the old generic tail's own `if action == models.ActionPromote`
@@ -323,6 +320,52 @@ func Execute(ctx context.Context, deps Deps, def *registry.Definition, event mod
 		req.ConfirmText = deps.ConfirmText(ctx, event, action, targetID, duration)
 	}
 
+	// Audit metadata, built before publishing so a punitive/demote
+	// action can write its intent row first (below).
+	meta := map[string]any{
+		"command":      event.Command,
+		"args":         safeobs.SafeString("args", event.Args).Val,
+		"duration":     duration,
+		"engine":       "commandengine",
+		"engine_event": def.Audit.Event,
+		"producer":     producerManual,
+		"outcome":      "queued",
+	}
+	for _, spec := range def.Arguments {
+		if spec.Type == parser.ArgDuration {
+			continue
+		}
+		if v, ok := parsedArgs[spec.Name]; ok {
+			meta[spec.Name] = v
+		}
+	}
+	auditEntry := pgstore.AuditEntry{
+		GroupID: event.ChatID, TargetID: targetID, ActorID: event.UserID,
+		Action: string(action), Reason: req.Reason, Metadata: meta,
+	}
+	// No audit writer wired is an audit failure, not a silent skip:
+	// nothing is published unaudited.
+	if deps.WriteAuditLog == nil {
+		err := fmt.Errorf("commandengine/executor: audit writer not configured, action not published")
+		if deps.OnAuditError != nil {
+			deps.OnAuditError(err)
+		}
+		return Result{Deny: DenyPublishFailed, TargetID: targetID, Action: action, Duration: duration, Request: req}, err
+	}
+	// Punitive/demote: audit intent BEFORE publishing. If the audit
+	// write fails, nothing is published and the caller Naks — an
+	// unaudited punishment must never report success (court
+	// categories 3 and 7). Execution outcome is action-worker's row.
+	if punitiveAction(action) || action == models.ActionDemote {
+		if err := deps.WriteAuditLog(ctx, auditEntry); err != nil {
+			if deps.OnAuditError != nil {
+				deps.OnAuditError(err)
+			}
+			return Result{Deny: DenyPublishFailed, TargetID: targetID, Action: action, Duration: duration, Request: req},
+				fmt.Errorf("commandengine/executor: audit write failed, action not published: %w", err)
+		}
+	}
+
 	if deps.Publish == nil {
 		return Result{Deny: DenyPublishFailed}, fmt.Errorf("commandengine/executor: no Publish dependency configured")
 	}
@@ -330,53 +373,29 @@ func Execute(ctx context.Context, deps Deps, def *registry.Definition, event mod
 		return Result{Deny: DenyPublishFailed, TargetID: targetID, Action: action, Duration: duration, Request: req}, err
 	}
 
-	if len(def.Policy.ProtectedTargets) > 0 && deps.RecordEvidence != nil {
+	if punitiveAction(action) && deps.RecordEvidence != nil {
 		deps.RecordEvidence(ctx, event.ChatID, targetID, event.UserID, string(action))
 	}
 
 	if deps.PublishBestEffort != nil {
-		if len(def.Policy.ProtectedTargets) > 0 && event.ReplyToID != 0 {
-			del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.ReplyToID, Action: models.ActionDelete, Reason: fmt.Sprintf("cmd:%s target message cleanup", event.Command)}
+		if punitiveAction(action) && event.ReplyToID != 0 {
+			del := models.ActionRequest{GroupID: event.ChatID, UserID: targetID, MessageID: event.ReplyToID, Action: models.ActionDelete, Reason: fmt.Sprintf("cmd:%s target message cleanup", event.Command), ActorID: event.UserID, Producer: producerManual, AuthorID: targetID}
 			deps.PublishBestEffort(ctx, del.ActionSubject(), del)
 		}
 		cleanup := cleanupRequest(event)
 		deps.PublishBestEffort(ctx, cleanup.ActionSubject(), cleanup)
 	}
 
-	if deps.WriteAuditLog != nil {
-		meta := map[string]any{
-			"command":  event.Command,
-			"args":     safeobs.SafeString("args", event.Args).Val,
-			"duration": duration,
-			// engine/engine_event: see command.schema.json's own doc
-			// comment on audit.event for why the row's Action itself
-			// stays the OLD lowercase string, not this standardized name.
-			"engine":       "commandengine",
-			"engine_event": def.Audit.Event,
-		}
-		// Every declared non-duration argument this Definition parsed off
-		// the raw text is recorded verbatim under its own name — ban/kick/
-		// mute's "reason" and promote's "title" all flow through this one
-		// loop identically, rather than special-casing "reason" as the
-		// only capturable argument (Phase 0's original, narrower version
-		// of this). Duration is excluded because it's already recorded
-		// separately above as a parsed seconds count, not raw text.
-		for _, spec := range def.Arguments {
-			if spec.Type == parser.ArgDuration {
-				continue
+	// Remaining (non-punitive) actions audit after publishing; the
+	// error is returned, never swallowed into a fake success.
+	if !(punitiveAction(action) || action == models.ActionDemote) {
+		if err := deps.WriteAuditLog(ctx, auditEntry); err != nil {
+			if deps.OnAuditError != nil {
+				deps.OnAuditError(err)
 			}
-			if v, ok := parsedArgs[spec.Name]; ok {
-				meta[spec.Name] = v
-			}
+			return Result{TargetID: targetID, Action: action, Duration: duration, Request: req, ParsedArgs: parsedArgs},
+				fmt.Errorf("commandengine/executor: audit write failed: %w", err)
 		}
-		_ = deps.WriteAuditLog(ctx, pgstore.AuditEntry{
-			GroupID:  event.ChatID,
-			TargetID: targetID,
-			ActorID:  event.UserID,
-			Action:   string(action),
-			Reason:   req.Reason,
-			Metadata: meta,
-		})
 	}
 
 	return Result{TargetID: targetID, Action: action, Duration: duration, Request: req, ParsedArgs: parsedArgs}, nil
@@ -405,5 +424,7 @@ func cleanupRequest(event models.CommandEvent) models.ActionRequest {
 		MessageID: event.MessageID,
 		Action:    models.ActionDelete,
 		Reason:    "command message cleanup",
+		Producer:  "service:command-cleanup",
+		AuthorID:  event.UserID,
 	}
 }

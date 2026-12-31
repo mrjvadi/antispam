@@ -41,15 +41,17 @@ var (
 // Manager handles non-text, non-spam events:
 // joins, leaves, pins, bot added/removed, promotions, lockdowns.
 type Manager struct {
-	js        jetstream.JetStream
-	pub       *publisher.Publisher
-	redis     *redisstore.Store
-	pg        *pgstore.Store
-	settings  *groupsettings.Store
-	bots      *botregistry.Store
-	scheduler *scheduler.Store
-	cfg       sharedcfg.NATSConfig
-	log       *logger.Logger
+	js    jetstream.JetStream
+	pub   *publisher.Publisher
+	redis *redisstore.Store
+	pg    *pgstore.Store
+	// auditWrite overrides pg.WriteAuditLog in tests; nil in production.
+	auditWrite func(ctx context.Context, e pgstore.AuditEntry) error
+	settings   settingsStore
+	bots       *botregistry.Store
+	scheduler  *scheduler.Store
+	cfg        sharedcfg.NATSConfig
+	log        *logger.Logger
 	// Configurable thresholds
 	newMemberWelcome bool
 	botWhitelist     map[int64]struct{} // bot IDs allowed to be added
@@ -94,7 +96,7 @@ func New(
 	pub *publisher.Publisher,
 	redis *redisstore.Store,
 	pg *pgstore.Store,
-	settings *groupsettings.Store,
+	settings settingsStore,
 	bots *botregistry.Store,
 	sched *scheduler.Store,
 	cfg sharedcfg.NATSConfig,
@@ -360,19 +362,33 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 	}()
 	wg.Wait()
 
+	// Producer gate (immunity.go): VIP/exempt/admin/creator of this
+	// group, an unknown immunity read, and dry-run all suppress every
+	// punitive join action below (blacklist, tabchi, emergency, gates).
+	punitiveOK := gateOutcome(snap, settingsErr, event.UserID) == ""
+
 	// Check global blacklist — if banned globally, kick immediately
 	if blacklistErr != nil {
 		m.log.Warn("blacklist check failed", logger.Error(blacklistErr))
-	} else if banned {
+	} else if banned && !punitiveOK {
+		// Record the suppressed ban (immune/dry-run/unknown) instead of
+		// silently waving a blacklisted join through.
+		_ = m.punitiveAllowed(ctx, snap, settingsErr, event.UserID, models.ActionRequest{
+			GroupID: event.ChatID, UserID: event.UserID, Action: models.ActionBan,
+			Reason: "globally blacklisted user", RuleName: "global_blacklist",
+		})
+	} else if banned && punitiveOK {
 		m.log.Warn("blacklisted user joined — kicking",
 			logger.Int64("user_id", event.UserID),
 			logger.Int64("group_id", event.ChatID),
 		)
 		req := models.ActionRequest{
-			GroupID: event.ChatID,
-			UserID:  event.UserID,
-			Action:  models.ActionBan,
-			Reason:  "globally blacklisted user",
+			GroupID:  event.ChatID,
+			UserID:   event.UserID,
+			Action:   models.ActionBan,
+			Reason:   "globally blacklisted user",
+			RuleName: "global_blacklist",
+			Producer: "events-manager/global-blacklist",
 		}
 		m.emit(ctx, req.ActionSubject(), req)
 		return
@@ -386,7 +402,7 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 	// global blacklist above (that one outranks it and already returned)
 	// and before any welcome/join-gate work, so a confirmed Tabchi is
 	// never greeted or handed a captcha.
-	if settingsErr == nil && snap != nil && snap.Settings.BlockTabchi {
+	if punitiveOK && settingsErr == nil && snap != nil && snap.Settings.BlockTabchi {
 		if status, err := m.pg.TabchiStatus(ctx, event.UserID); err != nil {
 			m.log.Warn("tabchi status check failed", logger.Error(err), logger.Int64("user_id", event.UserID))
 		} else if status == pgstore.TabchiConfirmed {
@@ -394,12 +410,12 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 				logger.Int64("user_id", event.UserID), logger.Int64("group_id", event.ChatID))
 			req := models.ActionRequest{
 				GroupID: event.ChatID, UserID: event.UserID, Action: models.ActionBan,
-				Reason: "tabchi: confirmed advertising account", RuleName: "tabchi",
+				Reason: "tabchi: confirmed advertising account", RuleName: "tabchi", Producer: "events-manager/tabchi",
 			}
 			m.emit(ctx, req.ActionSubject(), req)
 			lang := locale.Lang(snap.Settings.Language)
 			notice := models.ActionRequest{
-				GroupID: event.ChatID, Action: models.ActionSendMessage,
+				GroupID: event.ChatID, UserID: event.UserID, Action: models.ActionSendMessage,
 				Reason: locale.T(lang, "auto.tabchi_banned", locale.Mention(event.UserID, "")),
 			}
 			m.emit(ctx, notice.ActionSubject(), notice)
@@ -418,7 +434,7 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 	// where every arrival is suspicious by construction and the volume is
 	// tiny. Backgrounded so the join path — welcome, captcha, join-gate —
 	// never waits on a Telegram round trip.
-	if settingsErr == nil && snap != nil && (snap.Settings.BlockTabchi || snap.Settings.TabchiHoneypot) {
+	if punitiveOK && settingsErr == nil && snap != nil && (snap.Settings.BlockTabchi || snap.Settings.TabchiHoneypot) {
 		userID, groupID := event.UserID, event.ChatID
 		firstName, username := event.FirstName, event.Username
 		go func() {
@@ -437,7 +453,7 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 	// Recorded after the ban gate above so a Tabchi already confirmed
 	// elsewhere is dealt with first, and only for real users — a bot join
 	// is handleBotJoinedByMember's business and returned long ago.
-	if settingsErr == nil && snap != nil && snap.Settings.TabchiHoneypot {
+	if punitiveOK && settingsErr == nil && snap != nil && snap.Settings.TabchiHoneypot {
 		if _, _, err := m.pg.RecordTabchiEvidence(ctx, event.UserID,
 			pgstore.TabchiEvidenceHoneypotJoin, event.ChatID, "joined honeypot group",
 			pgstore.DefaultTabchiThresholds()); err != nil {
@@ -503,7 +519,7 @@ func (m *Manager) handleJoin(ctx context.Context, event models.ChatActionEvent) 
 	// more than one applies — see AddPendingGate/RemovePendingGate's
 	// combined-gate coordination) and are only ever configured once a
 	// group has actually run /setup.
-	if governed {
+	if governed && punitiveOK {
 		// Emergency/Under-Attack mode (plan 008 §9.4) supersedes every
 		// other join-gate: admitting a member conditionally on a captcha
 		// during an active raid is still admitting them, which is exactly
@@ -631,7 +647,8 @@ func (m *Manager) handleBotJoinedByMember(ctx context.Context, event models.Chat
 	blockUnknownBots := sharedcfg.Bool("KICK_UNKNOWN_BOTS", false)
 	blockBotAdder := false
 	lang := locale.DefaultLang
-	if snap, err := m.settings.Get(ctx, event.ChatID); err == nil {
+	snap, settingsErr := m.settings.Get(ctx, event.ChatID)
+	if settingsErr == nil && snap != nil {
 		lang = locale.Lang(snap.Settings.Language)
 		if snap.Version > 0 {
 			blockUnknownBots = snap.Settings.BlockUnknownBots
@@ -645,14 +662,22 @@ func (m *Manager) handleBotJoinedByMember(ctx context.Context, event models.Chat
 		logger.Int64("added_by", event.AddedBy),
 	)
 
+	// Producer gate: dry-run or an unknown settings read suppresses the
+	// ban (the audit row below still records the join).
 	if blockUnknownBots {
 		req := models.ActionRequest{
-			GroupID: event.ChatID,
-			UserID:  event.UserID,
-			Action:  models.ActionBan,
-			Reason:  "unauthorized bot removed automatically",
+			GroupID:  event.ChatID,
+			UserID:   event.UserID,
+			Action:   models.ActionBan,
+			Reason:   "unauthorized bot removed automatically",
+			RuleName: "unknown_bot",
+			Producer: "events-manager/unknown-bot",
 		}
-		m.emit(ctx, req.ActionSubject(), req)
+		if m.punitiveAllowed(ctx, snap, settingsErr, event.UserID, req) {
+			m.emit(ctx, req.ActionSubject(), req)
+		} else {
+			blockUnknownBots = false
+		}
 	}
 
 	if blockBotAdder && event.AddedBy != 0 {
@@ -665,7 +690,7 @@ func (m *Manager) handleBotJoinedByMember(ctx context.Context, event models.Chat
 		m.emit(ctx, req.ActionSubject(), req)
 	}
 
-	_ = m.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	m.writeAuditEvent(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.UserID,
 		ActorID:  event.AddedBy,
@@ -703,7 +728,7 @@ func (m *Manager) handleKicked(ctx context.Context, event models.ChatActionEvent
 		logger.Int64("user_id", event.UserID),
 		logger.Int64("group_id", event.ChatID),
 	)
-	_ = m.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	m.writeAuditEvent(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.UserID,
 		Action:   "kicked",
@@ -757,10 +782,12 @@ func (m *Manager) handlePin(ctx context.Context, event models.ChatActionEvent) {
 			logger.Int64("group_id", event.ChatID),
 		)
 		req := models.ActionRequest{
-			GroupID: event.ChatID,
-			UserID:  event.UserID,
-			Action:  models.ActionUnpin,
-			Reason:  "unauthorized pin attempt",
+			GroupID:  event.ChatID,
+			UserID:   event.UserID,
+			Action:   models.ActionUnpin,
+			Reason:   "unauthorized pin attempt",
+			RuleName: "pin",
+			Producer: "events-manager/pin",
 		}
 		m.emit(ctx, req.ActionSubject(), req)
 	}
@@ -816,7 +843,7 @@ func (m *Manager) handleBotAdded(ctx context.Context, event models.ChatActionEve
 		logger.Int64("group_id", event.ChatID),
 	)
 
-	_ = m.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	m.writeAuditEvent(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.UserID,
 		Action:   "bot_added",
@@ -824,15 +851,31 @@ func (m *Manager) handleBotAdded(ctx context.Context, event models.ChatActionEve
 		Metadata: map[string]any{"bot_id": event.UserID, "whitelisted": false},
 	})
 
-	// Auto-kick unknown bots (configurable)
-	if sharedcfg.Bool("KICK_UNKNOWN_BOTS", false) {
+	// Auto-kick unknown bots (configurable). bot_added is classified from
+	// my_chat_member updates, so event.UserID is normally one of OUR bots
+	// — never ban it (A-06). The group's own BlockUnknownBots setting
+	// governs a governed group; the env var is only the ungoverned
+	// fallback, and dry-run/unknown settings suppress the ban.
+	if known, err := m.pg.IsKnownBot(ctx, event.UserID); err == nil && known {
+		return
+	}
+	blockUnknownBots := sharedcfg.Bool("KICK_UNKNOWN_BOTS", false)
+	snap, settingsErr := m.settings.Get(ctx, event.ChatID)
+	if settingsErr == nil && snap != nil && snap.Version > 0 {
+		blockUnknownBots = snap.Settings.BlockUnknownBots
+	}
+	if blockUnknownBots {
 		req := models.ActionRequest{
-			GroupID: event.ChatID,
-			UserID:  event.UserID,
-			Action:  models.ActionBan,
-			Reason:  "unauthorized bot removed automatically",
+			GroupID:  event.ChatID,
+			UserID:   event.UserID,
+			Action:   models.ActionBan,
+			Reason:   "unauthorized bot removed automatically",
+			RuleName: "unknown_bot",
+			Producer: "events-manager/unknown-bot",
 		}
-		m.emit(ctx, req.ActionSubject(), req)
+		if m.punitiveAllowed(ctx, snap, settingsErr, event.UserID, req) {
+			m.emit(ctx, req.ActionSubject(), req)
+		}
 	}
 }
 
@@ -855,7 +898,7 @@ func (m *Manager) handleBotRemoved(ctx context.Context, event models.ChatActionE
 	// Clear group pause key — bot can't act anyway, no point keeping it paused
 	_ = m.redis.PauseGroup(ctx, event.ChatID, 1*time.Millisecond)
 
-	_ = m.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	m.writeAuditEvent(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID,
 		Action:  "bot_removed",
 		Reason:  "bot was removed from group",
@@ -948,7 +991,7 @@ func (m *Manager) handlePromotion(ctx context.Context, event models.ChatActionEv
 		}
 	}
 
-	_ = m.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	m.writeAuditEvent(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.UserID,
 		Action:   action,
@@ -963,11 +1006,46 @@ func (m *Manager) handleRestricted(ctx context.Context, event models.ChatActionE
 		logger.Int64("user_id", event.UserID),
 		logger.Int64("group_id", event.ChatID),
 	)
-	_ = m.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	m.writeAuditEvent(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.UserID,
 		Action:   "restricted",
 	})
+}
+
+// writeAuditEvent is the one audit sink for the chat-action event
+// handlers (unknown_bot_joined, kicked, bot_added, bot_removed,
+// promoted/demoted, restricted). A failed write is never swallowed and
+// never reported as recorded: it logs at Error with the origin
+// (producer events-manager/<action>), the group/target/actor and the
+// honest outcome audit_write_failed, and returns the error so no caller
+// can mistake the event for audited. An unwired Postgres store is an
+// error too, not a silent success.
+func (m *Manager) writeAuditEvent(ctx context.Context, entry pgstore.AuditEntry) error {
+	var err error
+	switch {
+	case m.auditWrite != nil:
+		err = m.auditWrite(ctx, entry)
+	case m.pg != nil:
+		err = m.pg.WriteAuditLog(ctx, entry)
+	default:
+		err = fmt.Errorf("audit store unavailable")
+	}
+	if err != nil {
+		if m.log != nil {
+			m.log.Error("audit log write failed — event NOT recorded in audit log",
+				logger.Error(err),
+				logger.String("producer", "events-manager/"+entry.Action),
+				logger.String("action", entry.Action),
+				logger.String("outcome", "audit_write_failed"),
+				logger.Int64("group_id", entry.GroupID),
+				logger.Int64("target_id", entry.TargetID),
+				logger.Int64("actor_id", entry.ActorID),
+			)
+		}
+		return err
+	}
+	return nil
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1027,7 +1105,7 @@ func NewWithConfig(
 	pub *publisher.Publisher,
 	redis *redisstore.Store,
 	pg *pgstore.Store,
-	settings *groupsettings.Store,
+	settings settingsStore,
 	bots *botregistry.Store,
 	cfg sharedcfg.NATSConfig,
 	acfg Config,

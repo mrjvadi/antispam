@@ -123,8 +123,10 @@ func (w *Worker) scheduleMessageDelete(ctx context.Context, client *telegramClie
 		// auto-delete.
 		go func() {
 			time.Sleep(time.Duration(afterSeconds) * time.Second)
-			if err := client.deleteMessage(context.Background(), chatID, msgID); err != nil {
-				w.log.Warn("auto-delete failed", logger.Error(err))
+			if err := client.deleteMessage(context.Background(), chatID, msgID); err != nil && ClassifyTelegramError(err) != ErrClassAlreadyApplied {
+				w.log.Warn("auto-delete failed", logger.Error(err),
+					logger.String("producer", "service:delete-message"),
+					logger.Int64("group_id", chatID), logger.Int64("message_id", msgID))
 			}
 		}()
 		return nil
@@ -139,8 +141,10 @@ func (w *Worker) scheduleMessageDelete(ctx context.Context, client *telegramClie
 		// process restart, but is preferable to silently keeping the message.
 		go func() {
 			time.Sleep(time.Duration(afterSeconds) * time.Second)
-			if deleteErr := client.deleteMessage(context.Background(), chatID, msgID); deleteErr != nil {
-				w.log.Warn("auto-delete fallback failed", logger.Error(deleteErr))
+			if deleteErr := client.deleteMessage(context.Background(), chatID, msgID); deleteErr != nil && ClassifyTelegramError(deleteErr) != ErrClassAlreadyApplied {
+				w.log.Warn("auto-delete fallback failed", logger.Error(deleteErr),
+					logger.String("producer", "service:delete-message"),
+					logger.Int64("group_id", chatID), logger.Int64("message_id", msgID))
 			}
 		}()
 	}

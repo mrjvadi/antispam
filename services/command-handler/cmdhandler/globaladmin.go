@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/mrjvadi/antispamV2/shared/commands"
 	"github.com/mrjvadi/antispamV2/shared/locale"
@@ -114,21 +115,36 @@ func parseGlobalTargetIDs(args string) (targetIDs []int64, rest string, ok bool)
 }
 
 // fanOutModerationAction publishes one ActionRequest per group the bot
-// manages — the exact same Action/Reason/Duration shape a single-group
-// command would publish for its own event.ChatID, just looped. Returns
-// how many groups it fanned out to (0 on a listing failure, already
-// logged by the caller's use of h.settings.ListAllGroupIDs).
-func (h *Handler) fanOutModerationAction(ctx context.Context, action models.ActionType, targetID int64, duration int, reason string) int {
+// manages, through fanOutChecked (immunity.go): a punitive action is
+// gated by EACH destination group's own immunity, every request
+// carries ActorID/Producer/AuthorID, and the result counts succeeded /
+// refused / failed — never attempts. A listing failure is reported as
+// all-failed with Total 0 and the error, so the caller cannot reply a
+// fake "done in 0 groups".
+func (h *Handler) fanOutModerationAction(ctx context.Context, event models.CommandEvent, action models.ActionType, targetID, actorID int64, duration int, reason string, punitive bool) (fanoutResult, error) {
 	groupIDs, err := h.settings.ListAllGroupIDs(ctx)
 	if err != nil {
 		h.log.Warn("global action: failed to list groups", logger.Error(err))
-		return 0
+		return fanoutResult{}, err
 	}
-	for _, groupID := range groupIDs {
-		req := models.ActionRequest{GroupID: groupID, UserID: targetID, Action: action, Reason: reason, Duration: duration}
-		h.publishBestEffort(ctx, req.ActionSubject(), req)
+	decisionID := fmt.Sprintf("cmd:%d:%d:%s", event.ChatID, event.MessageID, event.Command)
+	return h.fanOutChecked(ctx, groupIDs, action, targetID, actorID, duration, reason, producerGlobal, decisionID, punitive), nil
+}
+
+// replyGlobalFanout sends the honest fan-out reply: the existing
+// done-text with the SUCCEEDED count, plus the succeeded/refused/
+// failed summary, plus an audit-failure note when the mother audit
+// row did not land.
+func (h *Handler) replyGlobalFanout(ctx context.Context, event models.CommandEvent, botID int64, lang locale.Lang, doneText string, res fanoutResult, auditErr error) {
+	text := doneText + "\n" + fanoutSummaryText(lang, res)
+	if auditErr != nil {
+		if lang == locale.En {
+			text += "\nWarning: the audit record for this action could not be written."
+		} else {
+			text += "\nهشدار: رکورد حسابرسی این اقدام نوشته نشد."
+		}
 	}
-	return len(groupIDs)
+	h.replyDM(ctx, event.ChatID, botID, text)
 }
 
 // refuseIfFleetAccount is /globalban's and /globalmute's own guard against
@@ -140,8 +156,10 @@ func (h *Handler) fanOutModerationAction(ctx context.Context, action models.Acti
 func (h *Handler) refuseIfFleetAccount(ctx context.Context, chatID, botID int64, lang locale.Lang, targetID int64) bool {
 	isFleet, err := h.isFleetAccountCached(ctx, targetID)
 	if err != nil {
-		h.log.Warn("global action: fleet-account target check failed — allowing (fail-open)", logger.Error(err), logger.Int64("target_id", targetID))
-		return false
+		// Fail-closed: unknown standing never fans out a punishment.
+		h.log.Warn("global action: fleet-account target check failed — refusing (fail-closed)", logger.Error(err), logger.Int64("target_id", targetID))
+		h.replyDM(ctx, chatID, botID, immunityRefusalText(lang, "", true))
+		return true
 	}
 	if !isFleet {
 		return false
@@ -167,38 +185,34 @@ func (h *Handler) handleGlobalBanCommand(ctx context.Context, event models.Comma
 	if reason == "" {
 		reason = fmt.Sprintf("global ban by super-admin %d", event.UserID)
 	}
-	// Register in the durable global blacklist BEFORE fanning out — found
-	// missing entirely 2026-08-28 (live user report about global-ban not
-	// scaling): this command path fanned a real ActionBan out to every
-	// CURRENT group (fanOutModerationAction, already the correct
-	// publish-N-requests pattern, no rate-limit problem here), but never
-	// wrote to pgstore's blacklist table at all, so isBlacklisted's
-	// join-time and message-time checks (manager.go, routemessage.go)
-	// never caught this user in any group added AFTER this command ran, or
-	// in a group where the fan-out publish itself failed. The OTHER
-	// global-ban path (action-worker's executeGlobalBan, triggered by
-	// automated severity-3 escalation) always wrote this row; this command
-	// path is now consistent with it. A matching "remove from blacklist"
-	// call now exists for /globalunban below (see RemoveFromBlacklist).
-	if err := h.pg.AddToBlacklist(ctx, targetID, event.UserID, reason, "", nil); err != nil {
-		h.log.Warn("global ban: failed to add to blacklist", logger.Error(err), logger.Int64("user_id", targetID))
+	// Fan out FIRST, gated by each destination group's own immunity
+	// (fix-COURT.md §1.2: fan-out never crosses destination immunity).
+	// The durable blacklist row is written only when at least one
+	// group actually accepted the ban: registering a target who was
+	// refused everywhere (e.g. VIP/admin in every group) would punish
+	// them in future groups where they may hold immunity the fan-out
+	// never checked. Future-group enforcement must still gate on that
+	// group's immunity at join/message time (dispatcher/events side).
+	res, err := h.fanOutModerationAction(ctx, event, models.ActionBan, targetID, event.UserID, 0, reason, true)
+	if err != nil {
+		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.panel_error"))
+		return
 	}
-	// Invalidate the Redis cache-aside result immediately, don't leave it
-	// to blacklistCacheTTL's 30-minute window — found 2026-08-28 alongside
-	// the /globalunban gap: this codebase's blacklist cache (manager.go's
-	// and dispatcher/blacklist.go's isBlacklisted) was pure TTL, so a user
-	// with a warm "not blacklisted" cache entry from just before this ban
-	// could keep reading as clear, and keep posting/joining unchecked, for
-	// up to 30 more minutes after this very call registered the ban in
-	// Postgres — undermining the whole point of the earlier same-day fix
-	// that made global-ban write to the blacklist table at all. Same
-	// register-before-fan-out ordering, same "log and continue" handling
-	// as the AddToBlacklist call above.
-	if err := h.redis.ClearBlacklistCache(ctx, targetID); err != nil {
-		h.log.Warn("global ban: failed to invalidate blacklist cache", logger.Error(err), logger.Int64("user_id", targetID))
+	blacklistNote := ""
+	if res.Succeeded > 0 {
+		if err := h.pg.AddToBlacklist(ctx, targetID, event.UserID, reason, "", nil); err != nil {
+			h.log.Warn("global ban: failed to add to blacklist", logger.Error(err), logger.Int64("user_id", targetID))
+			blacklistNote = "blacklist_write_failed"
+		}
+		if h.redis != nil {
+			if err := h.redis.ClearBlacklistCache(ctx, targetID); err != nil {
+				h.log.Warn("global ban: failed to invalidate blacklist cache", logger.Error(err), logger.Int64("user_id", targetID))
+			}
+		}
 	}
-	n := h.fanOutModerationAction(ctx, models.ActionBan, targetID, 0, reason)
-	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalban_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), n))
+	auditErr := h.auditFanout(ctx, event.ChatID, event.UserID, targetID, "global_ban", producerGlobal, reason+blacklistNote, res)
+	h.replyGlobalFanout(ctx, event, botID, lang,
+		locale.T(lang, "cmd.superpanel_globalban_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), res.Succeeded), res, auditErr)
 }
 
 func (h *Handler) handleGlobalUnbanCommand(ctx context.Context, event models.CommandEvent) {
@@ -228,11 +242,19 @@ func (h *Handler) handleGlobalUnbanCommand(ctx context.Context, event models.Com
 	// this, a user with a warm "blacklisted" cache entry from just before
 	// this unban would keep getting caught for up to 30 more minutes even
 	// though the Postgres row is already gone.
-	if err := h.redis.ClearBlacklistCache(ctx, targetID); err != nil {
-		h.log.Warn("global unban: failed to invalidate blacklist cache", logger.Error(err), logger.Int64("user_id", targetID))
+	if h.redis != nil {
+		if err := h.redis.ClearBlacklistCache(ctx, targetID); err != nil {
+			h.log.Warn("global unban: failed to invalidate blacklist cache", logger.Error(err), logger.Int64("user_id", targetID))
+		}
 	}
-	n := h.fanOutModerationAction(ctx, models.ActionUnban, targetID, 0, fmt.Sprintf("global unban by super-admin %d", event.UserID))
-	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalunban_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), n))
+	res, err := h.fanOutModerationAction(ctx, event, models.ActionUnban, targetID, event.UserID, 0, fmt.Sprintf("global unban by super-admin %d", event.UserID), false)
+	if err != nil {
+		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	auditErr := h.auditFanout(ctx, event.ChatID, event.UserID, targetID, "global_unban", producerGlobal, "global unban", res)
+	h.replyGlobalFanout(ctx, event, botID, lang,
+		locale.T(lang, "cmd.superpanel_globalunban_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), res.Succeeded), res, auditErr)
 }
 
 func (h *Handler) handleGlobalMuteCommand(ctx context.Context, event models.CommandEvent) {
@@ -261,8 +283,14 @@ func (h *Handler) handleGlobalMuteCommand(ctx context.Context, event models.Comm
 	if duration == 0 {
 		duration = 3600 // no duration given at all — same default handler.go's single-group /mute used to fall back to
 	}
-	n := h.fanOutModerationAction(ctx, models.ActionMute, targetID, duration, fmt.Sprintf("global mute by super-admin %d", event.UserID))
-	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalmute_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), n))
+	res, err := h.fanOutModerationAction(ctx, event, models.ActionMute, targetID, event.UserID, duration, fmt.Sprintf("global mute by super-admin %d", event.UserID), true)
+	if err != nil {
+		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	auditErr := h.auditFanout(ctx, event.ChatID, event.UserID, targetID, "global_mute", producerGlobal, "global mute", res)
+	h.replyGlobalFanout(ctx, event, botID, lang,
+		locale.T(lang, "cmd.superpanel_globalmute_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), res.Succeeded), res, auditErr)
 }
 
 func (h *Handler) handleGlobalUnmuteCommand(ctx context.Context, event models.CommandEvent) {
@@ -278,8 +306,14 @@ func (h *Handler) handleGlobalUnmuteCommand(ctx context.Context, event models.Co
 	// ActionUnlock is /unmute's own action too (handler.go's
 	// mapCommandToAction) — Telegram has no dedicated "unmute" API call,
 	// just restoring a chat member's normal permissions.
-	n := h.fanOutModerationAction(ctx, models.ActionUnlock, targetID, 0, fmt.Sprintf("global unmute by super-admin %d", event.UserID))
-	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalunmute_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), n))
+	res, err := h.fanOutModerationAction(ctx, event, models.ActionUnlock, targetID, event.UserID, 0, fmt.Sprintf("global unmute by super-admin %d", event.UserID), false)
+	if err != nil {
+		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	auditErr := h.auditFanout(ctx, event.ChatID, event.UserID, targetID, "global_unmute", producerGlobal, "global unmute", res)
+	h.replyGlobalFanout(ctx, event, botID, lang,
+		locale.T(lang, "cmd.superpanel_globalunmute_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), res.Succeeded), res, auditErr)
 }
 
 func (h *Handler) handleGlobalExemptCommand(ctx context.Context, event models.CommandEvent) {
@@ -313,19 +347,31 @@ func (h *Handler) handleGlobalExemptCommand(ctx context.Context, event models.Co
 	// group in the fleet strictly-sequential datastore round trips on one
 	// JetStream processing slot, which passes CMD_ACK_WAIT long before it
 	// finishes and gets the whole command redelivered mid-fan-out.
+	var mu sync.Mutex
+	succeeded, failed := 0, 0
 	parallelDo(len(groupIDs), storeFanoutConcurrency, func(i int) {
 		groupID := groupIDs[i]
 		for _, targetID := range targetIDs {
-			if _, err := h.settings.AddExemption(ctx, groupID, targetID, event.UserID, rest); err != nil {
+			_, err := h.settings.AddExemption(ctx, groupID, targetID, event.UserID, rest)
+			mu.Lock()
+			if err != nil {
+				failed++
 				h.log.Warn("global exempt: failed for group", logger.Int64("group_id", groupID), logger.Error(err))
+			} else {
+				succeeded++
 			}
+			mu.Unlock()
 		}
 	})
+	res := fanoutResult{Succeeded: succeeded, Failed: failed, Total: len(groupIDs) * len(targetIDs)}
+	auditErr := h.auditFanout(ctx, event.ChatID, event.UserID, targetIDs[0], "global_exempt", producerGlobal, rest, res)
 	if len(targetIDs) == 1 {
-		h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalexempt_done", locale.Mention(targetIDs[0], h.userLabel(ctx, 0, targetIDs[0])), len(groupIDs)))
+		h.replyGlobalFanout(ctx, event, botID, lang,
+			locale.T(lang, "cmd.superpanel_globalexempt_done", locale.Mention(targetIDs[0], h.userLabel(ctx, 0, targetIDs[0])), succeeded), res, auditErr)
 		return
 	}
-	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalexempt_bulk_done", len(targetIDs), len(groupIDs)))
+	h.replyGlobalFanout(ctx, event, botID, lang,
+		locale.T(lang, "cmd.superpanel_globalexempt_bulk_done", len(targetIDs), succeeded), res, auditErr)
 }
 
 func (h *Handler) handleGlobalTitleCommand(ctx context.Context, event models.CommandEvent) {
@@ -387,13 +433,24 @@ func (h *Handler) handleGlobalUnexemptCommand(ctx context.Context, event models.
 	// handleGlobalExemptCommand's own loop above, and safe for the same
 	// reason: each iteration read-modify-writes a different group's own
 	// settings document, so no two goroutines ever touch the same one.
+	var mu sync.Mutex
+	succeeded, failed := 0, 0
 	parallelDo(len(groupIDs), storeFanoutConcurrency, func(i int) {
 		groupID := groupIDs[i]
-		if _, err := h.settings.RemoveExemption(ctx, groupID, targetID); err != nil {
+		_, err := h.settings.RemoveExemption(ctx, groupID, targetID)
+		mu.Lock()
+		if err != nil {
+			failed++
 			h.log.Warn("global unexempt: failed for group", logger.Int64("group_id", groupID), logger.Error(err))
+		} else {
+			succeeded++
 		}
+		mu.Unlock()
 	})
-	h.replyDM(ctx, event.ChatID, botID, locale.T(lang, "cmd.superpanel_globalunexempt_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), len(groupIDs)))
+	res := fanoutResult{Succeeded: succeeded, Failed: failed, Total: len(groupIDs)}
+	auditErr := h.auditFanout(ctx, event.ChatID, event.UserID, targetID, "global_unexempt", producerGlobal, "global unexempt", res)
+	h.replyGlobalFanout(ctx, event, botID, lang,
+		locale.T(lang, "cmd.superpanel_globalunexempt_done", locale.Mention(targetID, h.userLabel(ctx, 0, targetID)), succeeded), res, auditErr)
 }
 
 // handleGlobalBroadcastCommand posts event.Args verbatim to every group the

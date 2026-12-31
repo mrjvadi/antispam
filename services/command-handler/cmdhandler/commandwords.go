@@ -58,7 +58,9 @@ func (h *Handler) handleSetCommandWordCommand(ctx context.Context, event models.
 			return
 		}
 		confirm = locale.T(lang, "cmd.setcommandword_reset_confirm", string(id))
-		h.auditCommandWordChange(ctx, event, id, "", "")
+		if err := h.auditCommandWordChange(ctx, event, id, "", ""); err != nil {
+			confirm = auditFailureText(lang)
+		}
 	} else {
 		previous, err := h.redis.SetGroupCommandTrigger(ctx, event.ChatID, string(id), newWord)
 		if err != nil {
@@ -66,7 +68,9 @@ func (h *Handler) handleSetCommandWordCommand(ctx context.Context, event models.
 			return
 		}
 		confirm = locale.T(lang, "cmd.setcommandword_confirm", string(id), newWord)
-		h.auditCommandWordChange(ctx, event, id, previous, newWord)
+		if err := h.auditCommandWordChange(ctx, event, id, previous, newWord); err != nil {
+			confirm = auditFailureText(lang)
+		}
 	}
 
 	confirmMsg := models.ActionRequest{
@@ -86,12 +90,15 @@ func (h *Handler) handleSetCommandWordCommand(ctx context.Context, event models.
 	h.publishBestEffort(ctx, cleanup.ActionSubject(), cleanup)
 }
 
-func (h *Handler) auditCommandWordChange(ctx context.Context, event models.CommandEvent, id commands.ID, oldWord, newWord string) {
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+func (h *Handler) auditCommandWordChange(ctx context.Context, event models.CommandEvent, id commands.ID, oldWord, newWord string) error {
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		ActorID:  event.UserID,
 		Action:   "command_word_change:" + string(id),
 		Reason:   oldWord + " -> " + newWord,
 		Metadata: map[string]any{"command_id": string(id), "old_word": oldWord, "new_word": newWord},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }

@@ -130,13 +130,16 @@ func (h *Handler) applyLifetimePreset(ctx context.Context, lang locale.Lang, tar
 		return renderLifetimeSection(lang, snap.Settings)
 	}
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID:  targetGroupID,
 		ActorID:  actorID,
 		Action:   "settings_change:message_lifetime_default",
 		Reason:   fmt.Sprintf("panel: message lifetime default -> %s (%s)", chosen.Mode, key),
 		Metadata: map[string]any{"field": "message_lifetime_default", "mode": string(chosen.Mode), "preset": key, "version": after.Version},
-	})
+	}); err != nil {
+		text, markup := renderLifetimeSection(lang, after.Settings)
+		return auditFailureText(lang) + "\n\n" + text, markup
+	}
 
 	return renderLifetimeSection(lang, after.Settings)
 }

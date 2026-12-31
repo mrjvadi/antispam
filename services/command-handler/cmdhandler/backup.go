@@ -65,6 +65,15 @@ func (h *Handler) handleBackupCommand(ctx context.Context, event models.CommandE
 			h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.backup_too_large"))
 			return
 		}
+		// Audit before the export leaves: an unaudited settings export
+		// must not happen, not merely be reported after the fact.
+		if err := h.auditRequired(ctx, pgstore.AuditEntry{
+			GroupID: event.ChatID, ActorID: event.UserID, Action: "backup",
+			Reason: "settings exported as file (too large for a text message)", Metadata: map[string]any{"version": snap.Version},
+		}); err != nil {
+			h.replyAndCleanup(ctx, event, auditFailureText(lang))
+			return
+		}
 		doc := models.ActionRequest{
 			GroupID: event.ChatID, Action: models.ActionSendDocument,
 			Reason:           locale.T(lang, "cmd.backup_file_caption"),
@@ -73,22 +82,19 @@ func (h *Handler) handleBackupCommand(ctx context.Context, event models.CommandE
 		}
 		h.publishBestEffort(ctx, doc.ActionSubject(), doc)
 		h.cleanupCommandMessage(ctx, event)
-
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-			GroupID: event.ChatID, ActorID: event.UserID, Action: "backup",
-			Reason: "settings exported as file (too large for a text message)", Metadata: map[string]any{"version": snap.Version},
-		})
 		return
 	}
 
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, Action: "backup",
+		Reason: "settings exported", Metadata: map[string]any{"version": snap.Version},
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 	reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: text}
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)
 	h.cleanupCommandMessage(ctx, event)
-
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-		GroupID: event.ChatID, ActorID: event.UserID, Action: "backup",
-		Reason: "settings exported", Metadata: map[string]any{"version": snap.Version},
-	})
 }
 
 // handleRestoreCommand previews (bare /restore) or applies (/restore
@@ -146,8 +152,7 @@ func (h *Handler) handleRestoreCommand(ctx context.Context, event models.Command
 		return err
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.restore_done", len(diffs)))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "restore",
 		Reason: fmt.Sprintf("restored settings from backup (source version %d)", backup.SourceVersion),
 		Metadata: map[string]any{
@@ -156,7 +161,11 @@ func (h *Handler) handleRestoreCommand(ctx context.Context, event models.Command
 			"backup_source_at": backup.ExportedAt,
 			"fields_changed":   len(diffs),
 		},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.restore_done", len(diffs)))
 	return nil
 }
 

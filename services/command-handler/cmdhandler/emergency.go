@@ -69,11 +69,12 @@ func (h *Handler) handleUnderAttackCommand(ctx context.Context, event models.Com
 	}
 
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.underattack_on", durationSecs/60))
-	if h.pg != nil {
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-			GroupID: event.ChatID, ActorID: event.UserID, Action: "underattack",
-			Reason: fmt.Sprintf("emergency mode activated for %ds", durationSecs),
-		})
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, Action: "underattack",
+		Reason: fmt.Sprintf("emergency mode activated for %ds", durationSecs),
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
 	}
 }
 
@@ -93,11 +94,12 @@ func (h *Handler) handleNoAttackCommand(ctx context.Context, event models.Comman
 	}
 	_ = h.redis.ClearEmergencyActive(ctx, event.ChatID)
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.noattack_done"))
-	if h.pg != nil {
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-			GroupID: event.ChatID, ActorID: event.UserID, Action: "noattack",
-			Reason: "emergency mode deactivated manually",
-		})
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, Action: "noattack",
+		Reason: "emergency mode deactivated manually",
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
 	}
 }
 
@@ -146,8 +148,11 @@ func (h *Handler) handleUnverifyCommand(ctx context.Context, event models.Comman
 		}
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unverify_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "unverify",
 		Reason: "global verification revoked",
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 }

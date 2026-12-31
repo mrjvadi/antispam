@@ -8,7 +8,6 @@ import (
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
-	"github.com/mrjvadi/antispamV2/shared/pgstore"
 )
 
 // antibetrayal.go implements plan 090's Anti-Betrayal feature (ضد خیانت) —
@@ -43,29 +42,29 @@ func shouldDemoteForAntiBetrayal(count int64, maxActions int) bool {
 // just requested"). Best-effort throughout: any failure here only risks a
 // missed or duplicate demotion, never blocks or retries the ban/mute this
 // hook rides on.
-func (w *Worker) checkAntiBetrayal(ctx context.Context, req models.ActionRequest) {
+func (w *Worker) checkAntiBetrayal(ctx context.Context, req models.ActionRequest) error {
 	// ActorID is 0 for every automated action (Rule Engine, severity
 	// ladder, warn escalation, captcha auto-kick, tabchi enforcement, ...)
 	// — see models.ActionRequest.ActorID's own doc comment. Anti-Betrayal is
 	// specifically about a human ADMIN mass-restricting members; an
 	// automated ban/mute has no admin to demote and must never count.
 	if req.ActorID == 0 {
-		return
+		return nil
 	}
 	if req.Action != models.ActionBan && req.Action != models.ActionMute {
-		return
+		return nil
 	}
 	if w.settings == nil || w.store == nil {
-		return
+		return nil
 	}
 
 	snap, err := w.settings.Get(ctx, req.GroupID)
 	if err != nil {
 		w.log.Warn("anti-betrayal: settings lookup failed", logger.Error(err), logger.Int64("group_id", req.GroupID))
-		return
+		return nil
 	}
 	if !snap.Settings.AntiBetrayalEnabled {
-		return
+		return nil
 	}
 
 	windowMinutes := snap.Settings.AntiBetrayalWindowMinutes
@@ -85,11 +84,11 @@ func (w *Worker) checkAntiBetrayal(ctx context.Context, req models.ActionRequest
 	if err != nil {
 		w.log.Warn("anti-betrayal: counter increment failed", logger.Error(err),
 			logger.Int64("group_id", req.GroupID), logger.Int64("actor_id", req.ActorID))
-		return
+		return nil
 	}
 
 	if !shouldDemoteForAntiBetrayal(count, maxActions) {
-		return
+		return nil
 	}
 
 	// count and maxActions having already crossed here is what gets
@@ -97,42 +96,31 @@ func (w *Worker) checkAntiBetrayal(ctx context.Context, req models.ActionRequest
 	// comment for the exact boundary rule.
 	reason := fmt.Sprintf("anti-betrayal: %d ban/mute actions within %d minute(s) (limit %d)", count, windowMinutes, maxActions)
 	demote := models.ActionRequest{
-		GroupID: req.GroupID,
-		UserID:  req.ActorID,
-		Action:  models.ActionDemote,
-		Reason:  reason,
+		GroupID:    req.GroupID,
+		UserID:     req.ActorID,
+		Action:     models.ActionDemote,
+		Reason:     reason,
+		Producer:   "action-worker/anti-betrayal",
+		DecisionID: fmt.Sprintf("anti-betrayal:%d:%d:%d", req.GroupID, req.ActorID, count),
 	}
-	if w.pub != nil {
-		// Publishing a new ActionRequest from inside action-worker itself
-		// (rather than executing the demotion inline here) mirrors this
-		// same package's existing globalban.go fan-out pattern — one more
-		// independent request through the normal bot-selection/retry
-		// pipeline, not a second, parallel execution path.
-		if err := w.pub.Publish(ctx, demote.ActionSubject(), demote); err != nil {
-			w.log.Warn("anti-betrayal: demote publish failed", logger.Error(err),
-				logger.Int64("group_id", req.GroupID), logger.Int64("actor_id", req.ActorID))
-		}
+	// Publishing a new ActionRequest from inside action-worker itself
+	// (rather than executing the demotion inline here) mirrors this
+	// package's globalban.go fan-out pattern — one more independent
+	// request through the normal gate/bot-selection/retry pipeline, where
+	// the creator-immunity gate and the terminal audit row live. There is
+	// deliberately no pre-execution audit row here anymore: an audit row
+	// written before the demote (and kept even when publishing failed)
+	// recorded a demotion that never happened (fix-COURT.md D-13).
+	if w.pub == nil {
+		return fmt.Errorf("anti-betrayal: publisher unavailable, demote not published")
 	}
-
-	if w.pg != nil {
-		_ = w.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-			GroupID:  req.GroupID,
-			TargetID: req.ActorID,
-			// ActorID stays 0 (system-triggered, no human actor) — matches
-			// how the audit rows for other automated moderation decisions in
-			// this file (aggregation.go, automatedwarn.go) are already
-			// written.
-			Action: "anti_betrayal_demote",
-			Reason: reason,
-			Metadata: map[string]any{
-				"count":           count,
-				"window_minutes":  windowMinutes,
-				"max_actions":     maxActions,
-				"trigger_action":  string(req.Action),
-				"trigger_message": req.MessageID,
-			},
-		})
+	if err := w.pub.Publish(ctx, demote.ActionSubject(), demote); err != nil {
+		return fmt.Errorf("anti-betrayal: demote publish: %w", err)
 	}
+	w.log.Warn("anti-betrayal: demote published",
+		logger.Int64("group_id", req.GroupID), logger.Int64("actor_id", req.ActorID),
+		logger.Int64("count", count), logger.Int("max_actions", maxActions),
+		logger.String("producer", demote.Producer), logger.String("decision_id", demote.DecisionID))
 
 	// Clears the counter so a straggling action queued just before this
 	// demotion actually applies doesn't immediately re-trigger a second
@@ -141,4 +129,5 @@ func (w *Worker) checkAntiBetrayal(ctx context.Context, req models.ActionRequest
 		w.log.Warn("anti-betrayal: counter reset failed", logger.Error(err),
 			logger.Int64("group_id", req.GroupID), logger.Int64("actor_id", req.ActorID))
 	}
+	return nil
 }

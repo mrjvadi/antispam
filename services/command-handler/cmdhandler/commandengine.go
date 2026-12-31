@@ -36,6 +36,12 @@ func (h *Handler) engineDeps() executor.Deps {
 	return executor.Deps{
 		ResolveTarget:     h.resolveTarget,
 		IsProtectedTarget: h.isProtectedTarget,
+		// Full immunity gate (immunity.go) + demote hierarchy gate,
+		// wired so the declarative engine enforces the court's rule
+		// keyed on the action, not on YAML protected_targets.
+		IsImmune:          h.checkTargetImmunity,
+		IsDemoteProtected: h.isDemoteProtectedTarget,
+		IsDryRun:          h.checkDryRun,
 		IsFleetAccount:    h.isFleetAccountCached,
 		// h.pub.Publish/h.publishBestEffort both take `any` (they're
 		// shared across every request shape this service publishes, not
@@ -50,8 +56,11 @@ func (h *Handler) engineDeps() executor.Deps {
 		PublishBestEffort: func(ctx context.Context, subject string, req models.ActionRequest) {
 			h.publishBestEffort(ctx, subject, req)
 		},
-		ConfirmText:    h.modActionConfirmText,
-		WriteAuditLog:  h.pg.WriteAuditLog,
+		ConfirmText:   h.modActionConfirmText,
+		WriteAuditLog: h.writeAudit,
+		OnAuditError: func(err error) {
+			h.log.Error("commandengine: audit write failed", logger.Error(err))
+		},
 		RecordEvidence: h.recordModerationEvidence,
 		Lang:           h.langFor,
 		ParseDuration:  ParseDuration,

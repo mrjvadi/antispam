@@ -77,38 +77,69 @@ func (h *Handler) handleDeleteCommand(ctx context.Context, event models.CommandE
 		// MTProto account already present in the group — see
 		// handleDeleteUserMessagesCommand's own doc comment for the
 		// no-userbot failure path.
+		if n > maxPurgeHardCap {
+			h.auditRefusal(ctx, event.ChatID, event.UserID, event.TargetID, "del_user_messages", producerDelete, "over_hard_cap", false)
+			lang := h.langFor(ctx, event.ChatID)
+			if lang == locale.En {
+				h.replyAndCleanup(ctx, event, fmt.Sprintf("Delete refused: %d messages requested, hard cap is %d per invocation.", n, maxPurgeHardCap))
+			} else {
+				h.replyAndCleanup(ctx, event, fmt.Sprintf("حذف رد شد: %d پیام درخواست شده و سقف سخت هر بار %d پیام است.", n, maxPurgeHardCap))
+			}
+			return nil
+		}
 		return h.handleDeleteUserMessagesCommand(ctx, event, n)
 	}
 
 	targetMsgID := resolveDeleteTargetMessageID(event.ReplyToID, event.Args)
 	if targetMsgID == 0 {
-		// Info, not Debug: this project's default LOG_LEVEL is Info (see
-		// shared/logger.New), so a Debug-only line here was invisible to an
-		// operator unless LOG_LEVEL=debug was explicitly set — a silent
-		// no-op that left no visible trace at all in a normal run.
 		h.log.Info("del: no reply or valid message id — ignoring", logger.Int64("group_id", event.ChatID), logger.Int64("user_id", event.UserID))
+		h.replyAndCleanup(ctx, event, targetNotFoundText(h.langFor(ctx, event.ChatID)))
+		return nil
+	}
+
+	// Immunity gate (fix-COURT.md §1.2): deleting a user's message is
+	// punitive. The author is known on the reply path
+	// (event.TargetID); an immune author refuses, unknown immunity
+	// refuses. A bare numeric id with no known author cannot be
+	// verified, so it refuses too rather than deleting blind.
+	if event.ReplyToID == 0 || event.TargetID == 0 {
+		h.auditRefusal(ctx, event.ChatID, event.UserID, event.TargetID, "del", producerDelete, "author_unknown", true)
+		h.replyAndCleanup(ctx, event, immunityRefusalText(h.langFor(ctx, event.ChatID), "", true))
+		return nil
+	}
+	if proceed, kind, unknown := h.gatePunitiveTarget(ctx, event.ChatID, event.UserID, event.TargetID, "del", producerDelete); !proceed {
+		h.replyAndCleanup(ctx, event, immunityRefusalText(h.langFor(ctx, event.ChatID), kind, unknown))
 		return nil
 	}
 
 	req := models.ActionRequest{
-		GroupID:   event.ChatID,
-		MessageID: targetMsgID,
-		Action:    models.ActionDelete,
-		Reason:    fmt.Sprintf("cmd:del by admin:%d", event.UserID),
+		GroupID:    event.ChatID,
+		UserID:     event.TargetID,
+		MessageID:  targetMsgID,
+		Action:     models.ActionDelete,
+		Reason:     fmt.Sprintf("cmd:del by admin:%d", event.UserID),
+		ActorID:    event.UserID,
+		Producer:   producerDelete,
+		AuthorID:   event.TargetID,
+		DecisionID: fmt.Sprintf("cmd:%d:%d:del", event.ChatID, event.MessageID),
 	}
-	if err := h.pub.Publish(ctx, req.ActionSubject(), req); err != nil {
+	if err := h.publishChecked(ctx, req); err != nil {
 		return fmt.Errorf("publish delete action: %w", err)
 	}
 
 	h.cleanupCommandMessage(ctx, event)
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.writeAudit(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.TargetID,
 		ActorID:  event.UserID,
 		Action:   "del",
-		Reason:   fmt.Sprintf("deleted message %d", targetMsgID),
-	})
+		Reason:   fmt.Sprintf("queued delete of message %d", targetMsgID),
+		Metadata: map[string]any{"producer": producerDelete, "outcome": "queued", "message_id": targetMsgID},
+	}); err != nil {
+		h.log.Error("del: audit write failed", logger.Error(err))
+		return fmt.Errorf("del audit: %w", err)
+	}
 	return nil
 }
 
@@ -129,6 +160,11 @@ func (h *Handler) handleDeleteCommand(ctx context.Context, event models.CommandE
 // never risk this command's own ack deadline" reasoning as
 // installhelper.go's finishInstallHelper split.
 func (h *Handler) handleDeleteUserMessagesCommand(ctx context.Context, event models.CommandEvent, limit int) error {
+	// Immunity gate before any bulk delete of this user's messages.
+	if proceed, kind, unknown := h.gatePunitiveTarget(ctx, event.ChatID, event.UserID, event.TargetID, "del_user_messages", producerDelete); !proceed {
+		h.replyAndCleanup(ctx, event, immunityRefusalText(h.langFor(ctx, event.ChatID), kind, unknown))
+		return nil
+	}
 	lang := h.langFor(ctx, event.ChatID)
 	go h.finishDeleteUserMessages(ctx, event, lang, limit)
 	return nil
@@ -153,7 +189,16 @@ func (h *Handler) finishDeleteUserMessages(ctx context.Context, event models.Com
 	}
 
 	payload := map[string]any{"chat_id": event.ChatID, "user_id": event.TargetID, "limit": limit}
-	respPayload, err := userbotagent.Call(ctx, h.js, slot, "purge_user", payload, userbotJoinTimeout)
+	// purge_user is behind the agent's final gate (identity + chat
+	// allowlist + dry-run + target immunity + audit): name this
+	// command's caller, actor, reason and decision explicitly.
+	identity := userbotagent.Identity{
+		Caller:     producerDelete,
+		ActorID:    event.UserID,
+		Reason:     fmt.Sprintf("cmd:del user messages by admin:%d", event.UserID),
+		DecisionID: fmt.Sprintf("cmd:%d:%d:del", event.ChatID, event.MessageID),
+	}
+	respPayload, err := userbotagent.CallAs(ctx, h.js, slot, "purge_user", payload, identity, userbotJoinTimeout)
 	if err != nil {
 		h.log.Warn("del: purge_user failed", logger.Error(err), logger.Int64("group_id", event.ChatID), logger.Int64("target_id", event.TargetID))
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.del_user_failed"))
@@ -167,14 +212,20 @@ func (h *Handler) finishDeleteUserMessages(ctx context.Context, event models.Com
 	}
 
 	h.cleanupCommandMessage(ctx, event)
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	auditErr := h.writeAudit(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.TargetID,
 		ActorID:  event.UserID,
 		Action:   "del",
 		Reason:   fmt.Sprintf("deleted %d of target's own messages (requested up to %d)", resp.Deleted, limit),
+		Metadata: map[string]any{"producer": producerDelete, "outcome": "deleted", "count": resp.Deleted, "requested": limit},
 	})
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.del_user_done", resp.Deleted, locale.Mention(event.TargetID, h.userLabel(ctx, event.ChatID, event.TargetID))))
+	text := locale.T(lang, "cmd.del_user_done", resp.Deleted, locale.Mention(event.TargetID, h.userLabel(ctx, event.ChatID, event.TargetID)))
+	if auditErr != nil {
+		h.log.Error("del: audit write failed", logger.Error(auditErr))
+		text += "\nهشدار: رکورد حسابرسی این اقدام نوشته نشد."
+	}
+	h.replyAndCleanup(ctx, event, text)
 }
 
 // handlePinCommand pins the replied-to message — /pin always requires a
@@ -203,7 +254,7 @@ func (h *Handler) handlePinCommand(ctx context.Context, event models.CommandEven
 
 	h.cleanupCommandMessage(ctx, event)
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	_ = h.auditOrLog(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.TargetID,
 		ActorID:  event.UserID,
@@ -237,7 +288,7 @@ func (h *Handler) handleUnpinCommand(ctx context.Context, event models.CommandEv
 	if event.ReplyToID != 0 {
 		reason = fmt.Sprintf("unpinned message %d", event.ReplyToID)
 	}
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	_ = h.auditOrLog(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.TargetID,
 		ActorID:  event.UserID,
@@ -283,7 +334,7 @@ func (h *Handler) handleUnwarnCommand(ctx context.Context, event models.CommandE
 	h.cleanupCommandMessage(ctx, event)
 
 	if removed {
-		_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+		_ = h.auditOrLog(ctx, pgstore.AuditEntry{
 			GroupID:  event.ChatID,
 			TargetID: targetID,
 			ActorID:  event.UserID,

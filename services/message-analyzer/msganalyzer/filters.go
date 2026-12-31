@@ -3,6 +3,7 @@ package msganalyzer
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mrjvadi/antispamV2/shared/groupsettings"
 )
@@ -49,12 +50,27 @@ func isVIP(settings groupsettings.Settings, userID int64) bool {
 // settings-only and used only by its own test — the two NATS consumers
 // are the actual live enforcement path.
 func isGroupAdmin(admins []groupsettings.Admin, userID int64) bool {
+	now := time.Now()
 	for _, a := range admins {
-		if a.UserID == userID {
-			return true
+		if a.UserID != userID {
+			continue
 		}
+		// An expired admin is not immune (fix-court category 1).
+		return a.ExpiresAt == nil || !now.After(*a.ExpiresAt)
 	}
 	return false
+}
+
+// snapshotImmune is the shared three-state producer gate for a fetched
+// snapshot, in the boolean shape this package's call sites use: true
+// means "do not punish" — the user is immune (VIP, exempt, or
+// non-expired admin/creator of this group) OR immunity is unknown
+// (nil/degraded/default snapshot, zero target). Only a checked
+// not-immune user returns false, so a degraded snapshot with default
+// anti-spam-on settings and empty immunity lists can never produce a
+// punitive action.
+func snapshotImmune(snap *groupsettings.Snapshot, userID int64) bool {
+	return groupsettings.ProducerImmunityInSnapshot(snap, 0, userID, time.Now()).State != groupsettings.ImmunityNotImmune
 }
 
 // matchFilter checks text against every blocked word/phrase configured for

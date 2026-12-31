@@ -71,13 +71,16 @@ func (h *Handler) handleSettingsCommand(ctx context.Context, event models.Comman
 		return fmt.Errorf("update settings: %w", err)
 	}
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		ActorID:  event.UserID,
 		Action:   "settings_change:" + field,
 		Reason:   fmt.Sprintf("%s: %s -> %s", field, oldVal, newVal),
 		Metadata: map[string]any{"field": field, "old": oldVal, "new": newVal, "version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(locale.Lang(before.Settings.Language)))
+		return nil
+	}
 
 	confirm := models.ActionRequest{
 		GroupID:         event.ChatID,
@@ -403,13 +406,16 @@ func (h *Handler) handleSetupCommand(ctx context.Context, event models.CommandEv
 	if force && alreadyConfigured {
 		auditAction, auditReason = "group_reinstall", "existing settings reset and reinstalled via /reinstall"
 	}
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		ActorID:  event.UserID,
 		Action:   auditAction,
 		Reason:   auditReason,
 		Metadata: map[string]any{"version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(locale.Lang(after.Settings.Language)))
+		return
+	}
 
 	h.log.Info("group setup completed",
 		logger.Int64("group_id", event.ChatID), logger.Int64("by", event.UserID))

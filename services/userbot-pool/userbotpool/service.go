@@ -50,6 +50,9 @@ type Service struct {
 	// tests) just always falls back to locale.DefaultLang.
 	settings *groupsettings.Store
 	log      *logger.Logger
+	// gate overrides agentgate.go's production gate deps field by field
+	// in tests; nil in production.
+	gate *agentGateDeps
 }
 
 func NewService(bots *botregistry.Store, pg *pgstore.Store, js jetstream.JetStream, pub *publisher.Publisher, settings *groupsettings.Store, log *logger.Logger) *Service {

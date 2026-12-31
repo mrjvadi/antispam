@@ -147,6 +147,26 @@ func (a *Analyzer) recordTabchiEvidence(ctx context.Context, event models.TextEv
 	}
 }
 
+// tabchiFanoutDecision is the pure per-destination-group gate for the
+// fan-out: "ban", "dry_run", or "" (skip this group). Unknown settings,
+// anti-spam off, tabchi not opted in, and target immunity in the
+// destination group all skip.
+func tabchiFanoutDecision(snap *groupsettings.Snapshot, settingsErr error, userID int64) string {
+	if settingsErr != nil || snap == nil {
+		return ""
+	}
+	if !snap.Settings.AntiSpamEnabled || !snap.Settings.BlockTabchi {
+		return ""
+	}
+	if snapshotImmune(snap, userID) {
+		return ""
+	}
+	if snap.Settings.DryRunEnabled {
+		return "dry_run"
+	}
+	return "ban"
+}
+
 // enforceTabchi fans a freshly-confirmed Tabchi out to exactly the groups
 // that asked for it — the user's own description: "داخل هر گروهی که قفل
 // تبچی فعال شد چک میکنیم ببینیم این ایدی داخل گروهش هست یا نه".
@@ -162,13 +182,30 @@ func (a *Analyzer) enforceTabchi(ctx context.Context, userID int64) {
 		return
 	}
 	for _, groupID := range groupIDs {
+		// Per-destination-group gate (court categories 1+6): the fan-out
+		// checks THIS group's anti-spam switch, tabchi opt-in, dry-run,
+		// and the target's VIP/exempt/admin immunity in THIS group. An
+		// unknown settings read skips the group — never bans from a
+		// default snapshot.
+		if a.settings == nil {
+			a.log.Warn("tabchi: settings store unwired — fan-out suppressed", logger.Int64("group_id", groupID))
+			continue
+		}
 		snap, err := a.settings.Get(ctx, groupID)
-		if err != nil || !snap.Settings.BlockTabchi {
+		decision := tabchiFanoutDecision(snap, err, userID)
+		if decision == "" {
+			if err != nil || snap == nil {
+				a.log.Warn("tabchi: destination settings unknown — group skipped", logger.Error(err), logger.Int64("group_id", groupID))
+			}
 			continue
 		}
 		req := models.ActionRequest{
 			GroupID: groupID, UserID: userID, Action: models.ActionBan,
-			Reason: "tabchi: confirmed advertising account", RuleName: "tabchi",
+			Reason: "tabchi: confirmed advertising account", RuleName: "tabchi", Producer: "message-analyzer/tabchi",
+		}
+		if decision == "dry_run" {
+			a.suppressDryRun(ctx, req)
+			continue
 		}
 		if err := a.pub.Publish(ctx, req.ActionSubject(), req); err != nil {
 			a.log.Warn("tabchi: ban publish failed", logger.Error(err), logger.Int64("group_id", groupID))
@@ -176,7 +213,7 @@ func (a *Analyzer) enforceTabchi(ctx context.Context, userID int64) {
 		}
 		lang := locale.Lang(snap.Settings.Language)
 		notice := models.ActionRequest{
-			GroupID: groupID, Action: models.ActionSendMessage,
+			GroupID: groupID, UserID: userID, Action: models.ActionSendMessage,
 			Reason: locale.T(lang, "auto.tabchi_banned", locale.Mention(userID, "")),
 		}
 		_ = a.pub.Publish(ctx, notice.ActionSubject(), notice)

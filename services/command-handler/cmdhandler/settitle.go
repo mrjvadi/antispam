@@ -104,11 +104,14 @@ func (h *Handler) handleSetTitleCommand(ctx context.Context, event models.Comman
 	// allowlists.go's "allow_mention") is not consulted by any of
 	// pgstore's `action IN (...)` filters (store.go/learning.go), so
 	// introducing it changes no existing query's results.
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID,
 		Action: "settitle", Reason: title,
 		Metadata: map[string]any{"title": title},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 }
 
 // handleClearTitleCommand is handleSetTitleCommand's exact inverse
@@ -153,8 +156,11 @@ func (h *Handler) handleClearTitleCommand(ctx context.Context, event models.Comm
 
 	// Same real gap as handleSetTitleCommand's own fix above — cleartitle
 	// wrote no audit row either.
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID,
 		Action: "cleartitle",
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 }

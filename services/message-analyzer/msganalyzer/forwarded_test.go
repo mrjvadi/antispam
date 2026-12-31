@@ -34,6 +34,7 @@ func TestAnalyzeWithSettingsDeletesForwardWithoutText(t *testing.T) {
 	result, err := a.AnalyzeWithSettings(context.Background(), models.TextEvent{
 		ChatID: -100123, UserID: 77, MessageID: 42, IsForwarded: true,
 	}, groupsettings.Settings{
+		AntiSpamEnabled:   true,
 		BlockForwarded:    true,
 		BlockDuplicateMsg: true,
 		CrossGroupEnabled: true,

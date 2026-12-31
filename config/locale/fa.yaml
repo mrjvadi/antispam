@@ -182,7 +182,7 @@ cmd.help_fun_text: '{emoji:fun} <b>سرگرمی و کاربردی</b>
 
   {emoji:cash_exchange} <code>نرخ</code> — نرخ لحظه‌ای بازار ارز
 
-  {emoji:gold_bar} <code>طلا</code> — قیمت طلا و سکه'
+  {emoji:gold_bar} <code>طلا</code> — قیمت طلا و سکه (فعلاً در دسترس نیست)'
 cmd.help_header: '{emoji:help} <b>مرکز راهنمای ربات</b>
 
   <i>یک دسته را انتخاب کن تا فرمان‌ها و توضیح کاملشون رو ببینی:</i>'
@@ -658,7 +658,7 @@ cmd.help_topic_gold: '{emoji:fun} <b>طلا و سکه</b>
 
   ─── ❖ ───
 
-  برای دیدن قیمت لحظه‌ای طلا و سکه بفرست: <code>طلا</code>'
+  قیمت طلا و سکه فعلاً در دسترس نیست؛ این فرمان در حال حاضر خاموش است.'
 cmd.help_topic_points: '{emoji:fun} <b>امتیاز و رتبه</b>
 
   ─── ❖ ───
@@ -1661,6 +1661,7 @@ em.welcome_message_untitled: '{emoji:welcome} <b>سلام {mention} عزیز!</b
   {emoji:calendar} ساعت: <code>%[1]s</code>
 
   {emoji:calendar_date} تاریخ: <code>%[2]s</code>'
+util.gold_unavailable: قیمت طلا و سکه فعلاً در دسترس نیست؛ این فرمان در حال حاضر خاموش است.
 util.price_result: 'قیمت لحظه‌ای %[1]s: $%[2]s'
 util.price_unavailable: قیمت %[1]s الان در دسترس نیست، کمی بعد دوباره امتحان کن.
 util.price_usage: 'نحوه استفاده: <code>/price BTC</code>'

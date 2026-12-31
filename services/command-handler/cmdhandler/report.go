@@ -76,13 +76,16 @@ func (h *Handler) handleReportCommand(ctx context.Context, event models.CommandE
 
 	h.cleanupCommandMessage(ctx, event)
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID:  event.ChatID,
 		TargetID: event.TargetID,
 		ActorID:  event.UserID,
 		Action:   "report",
 		Reason:   fmt.Sprintf("reported message %d", event.ReplyToID),
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 }
 
 // reportGroupNotice builds the in-group reply text for one report. ok is

@@ -112,7 +112,7 @@ func (h *Handler) handleReloadAdminsCommand(ctx context.Context, event models.Co
 		return
 	}
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID,
 		ActorID: event.UserID,
 		Action:  "reloadadmins",
@@ -120,7 +120,10 @@ func (h *Handler) handleReloadAdminsCommand(ctx context.Context, event models.Co
 		Metadata: map[string]any{
 			"updated": updated, "removed": removed,
 		},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 
 	reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.reloadadmins_done", updated, removed)}
 	h.publishBestEffort(ctx, reply.ActionSubject(), reply)

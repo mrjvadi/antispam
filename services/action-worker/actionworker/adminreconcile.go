@@ -162,12 +162,14 @@ func (w *Worker) handleAdminReconcileTask(ctx context.Context, _ []byte) error {
 	if len(toAdd) > 0 || len(toRemove) > 0 {
 		w.log.Info("admin reconcile: drift corrected",
 			logger.Int64("group_id", groupID), logger.Int("added", len(toAdd)), logger.Int("removed", len(toRemove)))
-		if w.pg != nil {
-			_ = w.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-				GroupID: groupID,
-				Action:  "admin_reconcile",
-				Reason:  fmt.Sprintf("added %d, removed %d admin(s) to match Telegram", len(toAdd), len(toRemove)),
-			})
+		if err := w.writeAudit(ctx, pgstore.AuditEntry{
+			GroupID: groupID,
+			Action:  "admin_reconcile",
+			Reason:  fmt.Sprintf("added %d, removed %d admin(s) to match Telegram", len(toAdd), len(toRemove)),
+			Metadata: map[string]any{"producer": "action-worker/admin-reconcile", "outcome": "succeeded",
+				"added": len(toAdd), "removed": len(toRemove)},
+		}); err != nil {
+			w.log.Error("admin reconcile: audit write failed", logger.Error(err), logger.Int64("group_id", groupID))
 		}
 	}
 
@@ -194,11 +196,14 @@ func (w *Worker) handleAdminReconcileTask(ctx context.Context, _ []byte) error {
 			if len(botDiffs) > 0 {
 				w.log.Info("admin reconcile: bot permission drift corrected",
 					logger.Int64("group_id", groupID), logger.Int("corrected", len(botDiffs)))
-				_ = w.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-					GroupID: groupID,
-					Action:  "admin_reconcile_bot_permissions",
-					Reason:  fmt.Sprintf("corrected %d bot_group_permissions row(s) to match Telegram", len(botDiffs)),
-				})
+				if err := w.writeAudit(ctx, pgstore.AuditEntry{
+					GroupID:  groupID,
+					Action:   "admin_reconcile_bot_permissions",
+					Reason:   fmt.Sprintf("corrected %d bot_group_permissions row(s) to match Telegram", len(botDiffs)),
+					Metadata: map[string]any{"producer": "action-worker/admin-reconcile", "outcome": "succeeded", "corrected": len(botDiffs)},
+				}); err != nil {
+					w.log.Error("admin reconcile: bot-permissions audit write failed", logger.Error(err), logger.Int64("group_id", groupID))
+				}
 			}
 		}
 	}

@@ -88,19 +88,24 @@ func (d *Dispatcher) publishJoin(ctx context.Context, updateID, chatID, userID, 
 // dispatcher-level structural locks (قفل فایل, قفل سرویس تلگرام) that
 // decide to delete a message before it ever reaches message-analyzer.
 //
-// settings is threaded through so this goes via publishOrDryRun — see that
-// function's own doc comment for why every structural lock needs it (found
-// 2026-08-26: DryRunEnabled only ever gated message-analyzer's Rule Engine
-// path, so a group testing dry-run mode still had its structural locks
-// delete/mute/ban for real).
-func (d *Dispatcher) publishDelete(ctx context.Context, chatID, messageID int64, settings groupsettings.Settings) error {
+// snap is threaded through so this goes via punitiveGate (immunity.go):
+// VIP/exempt/admin/anonymous-admin immunity, unknown-immunity fail-closed,
+// and dry-run suppression all apply here, at the producer.
+func (d *Dispatcher) publishDelete(ctx context.Context, snap *groupsettings.Snapshot, userID int64, anonymous bool, chatID, messageID int64) error {
 	req := models.ActionRequest{
 		GroupID:   chatID,
+		UserID:    userID,
 		MessageID: messageID,
 		Action:    models.ActionDelete,
 		Reason:    "blocked by group lock",
+		RuleName:  "structural_lock",
+		Producer:  "dispatcher/structural-lock",
+		AuthorID:  userID,
 	}
-	return d.publishOrDryRun(ctx, settings, req)
+	if !d.punitiveGate(ctx, snap, userID, anonymous, req) {
+		return nil
+	}
+	return d.pub.Publish(ctx, req.ActionSubject(), req)
 }
 
 // publishDelayedDelete schedules a not-locked message for deletion after
@@ -108,13 +113,23 @@ func (d *Dispatcher) publishDelete(ctx context.Context, chatID, messageID int64,
 // ActionRequest.DeleteAfterSeconds, the same delay-not-immediate mechanism
 // action-worker's scheduleMessageDelete already implements for the bot's
 // own sends, applied here to a user's own media instead.
-func (d *Dispatcher) publishDelayedDelete(ctx context.Context, chatID, messageID int64, delaySeconds int) error {
+func (d *Dispatcher) publishDelayedDelete(ctx context.Context, snap *groupsettings.Snapshot, userID int64, anonymous bool, chatID, messageID int64, delaySeconds int) error {
 	req := models.ActionRequest{
 		GroupID:            chatID,
+		UserID:             userID,
 		MessageID:          messageID,
 		Action:             models.ActionDelete,
 		DeleteAfterSeconds: delaySeconds,
 		Reason:             "temporary media",
+		RuleName:           "temporary_media",
+		Producer:           "dispatcher/temporary-media",
+		AuthorID:           userID,
+	}
+	// Temporary-media delete used to bypass both immunity and dry-run
+	// (it published straight to NATS); it now goes through the same
+	// producer gate as every other structural lock.
+	if !d.punitiveGate(ctx, snap, userID, anonymous, req) {
+		return nil
 	}
 	return d.pub.Publish(ctx, req.ActionSubject(), req)
 }
@@ -136,10 +151,23 @@ func (d *Dispatcher) publishDelayedDelete(ctx context.Context, chatID, messageID
 // Settings.Policies yet), this function is behavior-identical to
 // publishDelete for every group that exists today — proven by test, not
 // just argued.
-func (d *Dispatcher) publishPolicyOrDelete(ctx context.Context, chatID, userID, messageID int64, policyKey models.PolicyKey, settings groupsettings.Settings) error {
+func (d *Dispatcher) publishPolicyOrDelete(ctx context.Context, snap *groupsettings.Snapshot, chatID, userID int64, anonymous bool, messageID int64, policyKey models.PolicyKey) error {
+	var settings groupsettings.Settings
+	if snap != nil {
+		settings = snap.Settings
+	}
 	lang := locale.Lang(settings.Language)
 	for _, action := range policyOrDeleteActions(chatID, userID, messageID, policyKey, settings.Policies, lang) {
-		if err := d.publishOrDryRun(ctx, settings, action); err != nil {
+		if action.Producer == "" {
+			action.Producer = "dispatcher/policy-lock"
+		}
+		if action.Action == models.ActionDelete && action.AuthorID == 0 {
+			action.AuthorID = userID
+		}
+		if !d.punitiveGate(ctx, snap, userID, anonymous, action) {
+			continue
+		}
+		if err := d.pub.Publish(ctx, action.ActionSubject(), action); err != nil {
 			return err
 		}
 	}
@@ -212,7 +240,9 @@ func policyOrDeleteActions(chatID, userID, messageID int64, policyKey models.Pol
 	spec, configured := policies[policyKey]
 	if !configured || !spec.Enabled {
 		return []models.ActionRequest{{
-			GroupID: chatID, MessageID: messageID, Action: models.ActionDelete, Reason: "blocked by group lock",
+			GroupID: chatID, UserID: userID, MessageID: messageID, Action: models.ActionDelete,
+			Reason: "blocked by group lock", RuleName: string(policyKey),
+			Producer: "dispatcher/policy-lock", AuthorID: userID,
 		}}
 	}
 	event := models.TextEvent{ChatID: chatID, UserID: userID, MessageID: messageID}
@@ -297,14 +327,26 @@ func (d *Dispatcher) isRegisteredBot(ctx context.Context, groupID, botID int64) 
 }
 
 func (d *Dispatcher) groupSettings(ctx context.Context, groupID int64) (groupsettings.Settings, bool) {
-	if d.settings == nil {
-		return groupsettings.Settings{}, false
-	}
-	snap, err := d.settings.Get(ctx, groupID)
-	if err != nil {
+	snap, ok := d.groupSnapshot(ctx, groupID)
+	if !ok {
 		return groupsettings.Settings{}, false
 	}
 	return snap.Settings, true
+}
+
+// groupSnapshot is groupSettings' full-Snapshot sibling: the producer
+// immunity gate needs Snapshot.Admins plus Settings.VIPs/Exemptions, which
+// the Settings-only shape drops. ok == false is the gate's "unknown"
+// state — no punitive action may be built from it.
+func (d *Dispatcher) groupSnapshot(ctx context.Context, groupID int64) (*groupsettings.Snapshot, bool) {
+	if d.settings == nil {
+		return nil, false
+	}
+	snap, err := d.settings.Get(ctx, groupID)
+	if err != nil || snap == nil {
+		return nil, false
+	}
+	return snap, true
 }
 
 // commandLanguages returns the global trigger languages accepted in a

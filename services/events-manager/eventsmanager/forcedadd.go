@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/mrjvadi/antispamV2/shared/locale"
-	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
 
@@ -29,20 +28,15 @@ func (m *Manager) startForcedAdd(ctx context.Context, groupID, userID int64, lan
 	// impossible for the muted member to ever satisfy themselves — they'd
 	// need to invite people, but couldn't generate/share an invite link
 	// while muted. Every other permission still stays off.
+	m.registerGateMute(ctx, groupID, userID, "forced_add")
 	mute := models.ActionRequest{
 		GroupID: groupID, UserID: userID, Action: models.ActionMute,
 		Reason:                locale.T(lang, "em.forced_add_notice", required),
 		AllowInviteWhileMuted: true,
+		RuleName:              "forced_add",
+		Producer:              "events-manager/join-gate",
 	}
 	m.emit(ctx, mute.ActionSubject(), mute)
-
-	if m.redis != nil {
-		if err := m.redis.AddPendingGate(ctx, groupID, userID, "forced_add"); err != nil {
-			// Same combined-gate-coordination risk as captcha/forced-join's
-			// identical calls (2026-08-10 audit fix).
-			m.log.Warn("forcedadd: AddPendingGate failed", logger.Error(err), logger.Int64("group_id", groupID), logger.Int64("user_id", userID))
-		}
-	}
 }
 
 // checkForcedAddSatisfied re-checks one user's total add-count against the
@@ -58,11 +52,7 @@ func (m *Manager) checkForcedAddSatisfied(ctx context.Context, groupID, adderID 
 	if err != nil || total < int64(required) {
 		return
 	}
-	anyRemaining, rerr := m.redis.RemovePendingGate(ctx, groupID, adderID, "forced_add")
-	if rerr != nil {
-		m.log.Warn("forcedadd: RemovePendingGate failed", logger.Error(rerr), logger.Int64("group_id", groupID), logger.Int64("user_id", adderID))
-	} else if !anyRemaining {
-		unmute := models.ActionRequest{GroupID: groupID, UserID: adderID, Action: models.ActionUnlock, Reason: "forced-add satisfied"}
-		m.emit(ctx, unmute.ActionSubject(), unmute)
-	}
+	// Only a forced-add gate that actually muted this user may unlock
+	// them; adding members while punitively muted changes nothing.
+	_ = m.satisfyGate(ctx, groupID, adderID, "forced_add", "forced-add satisfied")
 }

@@ -16,7 +16,7 @@ func main() {
 			logger.String("raid_window", cfg.RaidWindow.String()),
 			logger.String("lock_duration", cfg.LockDuration.String()),
 		)
-		d := sybil.New(inf.JS, inf.Pub, inf.Redis, inf.Scheduler, inf.PG, inf.Base.NATS, inf.Log)
+		d := sybil.New(inf.JS, inf.Pub, inf.Redis, inf.Scheduler, inf.PG, inf.Base.NATS, inf.Log, sybil.WithSettings(inf.Settings))
 		return d.Start(ctx)
 	})
 }

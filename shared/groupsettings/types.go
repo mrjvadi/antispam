@@ -927,6 +927,14 @@ type Snapshot struct {
 	Settings  Settings  `json:"settings"`
 	Admins    []Admin   `json:"admins"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Degraded marks a snapshot assembled from a failed durable read
+	// (settings or admins): Settings may be system defaults and the
+	// immunity lists (VIPs/Exemptions/Admins) may be empty because the
+	// read failed, not because the group has none. Such a snapshot may
+	// back a panel display, but it must never be the basis of a punitive
+	// action — ImmunityInSnapshot reports it as unknown (fail-closed),
+	// and it is never written to the Redis cache.
+	Degraded bool `json:"degraded,omitempty"`
 }
 
 // defaultSettings mirrors the old Postgres `groups` table's column defaults,

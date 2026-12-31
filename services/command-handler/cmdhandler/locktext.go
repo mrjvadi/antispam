@@ -113,12 +113,15 @@ func (h *Handler) handleLockNameCommandForTopic(ctx context.Context, event model
 	h.publishBestEffort(ctx, confirm.ActionSubject(), confirm)
 	h.cleanupCommandMessage(ctx, event)
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID,
 		ActorID: event.UserID,
 		Action:  "locktopic",
 		Reason:  fmt.Sprintf("topic %d: %s -> %v", topicID, toggle.Key, locked),
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 }
 
 // resolveLockCommand classifies what follows the lock/unlock verb. A group

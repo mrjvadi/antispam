@@ -56,11 +56,14 @@ func (h *Handler) setTemplateCommand(ctx context.Context, event models.CommandEv
 	if err != nil {
 		return err
 	}
-	h.replyAndCleanup(ctx, event, locale.T(locale.Lang(after.Settings.Language), doneKey))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: auditAction,
 		Reason: auditAction + " template updated", Metadata: map[string]any{"version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(locale.Lang(after.Settings.Language)))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(locale.Lang(after.Settings.Language), doneKey))
 	return nil
 }
 
@@ -69,10 +72,13 @@ func (h *Handler) clearTemplateCommand(ctx context.Context, event models.Command
 	if err != nil {
 		return err
 	}
-	h.replyAndCleanup(ctx, event, locale.T(locale.Lang(after.Settings.Language), doneKey))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: auditAction,
 		Reason: auditAction + " template cleared", Metadata: map[string]any{"version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(locale.Lang(after.Settings.Language)))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(locale.Lang(after.Settings.Language), doneKey))
 	return nil
 }

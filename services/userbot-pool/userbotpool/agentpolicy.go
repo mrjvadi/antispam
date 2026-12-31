@@ -96,6 +96,13 @@ var agentPolicies = map[string]*opPolicy{
 		// abuse without ever being felt in normal use.
 		limiter: rate.NewLimiter(rate.Every(10*time.Second), 3),
 	},
+	"message_authors": {
+		validate: validateDeleteMessages,
+		// Read-only author resolution (same payload shape as
+		// delete_messages), gated by identity + chat allowlist in
+		// agentgate.go; capped like read_recent.
+		limiter: rate.NewLimiter(rate.Every(time.Second), 10),
+	},
 	"leave_chat": {
 		validate: validateLeaveChat,
 		// As tightly capped as join_invite — leaving and rejoining

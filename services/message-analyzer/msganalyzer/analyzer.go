@@ -94,8 +94,13 @@ type Analyzer struct {
 	// with the Redis cache-aside already inside Store.Get itself — see
 	// SettingsGetter's own doc comment in shared/groupsettings/store.go.)
 	settings groupsettings.SettingsGetter
-	registry *rules.Registry
-	cfg      sharedcfg.NATSConfig
+	// settingsRequired distinguishes the live constructors (New/
+	// NewWithConfig: a missing or failing settings read is the unknown
+	// immunity state and must fail closed) from NewWithStore's explicit
+	// test harness (no settings store by design; defaults apply).
+	settingsRequired bool
+	registry         *rules.Registry
+	cfg              sharedcfg.NATSConfig
 	// profanityByLang holds one word set per embedded language file (see
 	// the profanity package's own doc comment for why these are embedded
 	// rather than left to an operator-supplied path). profanityMu guards
@@ -287,6 +292,7 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, store *redisstore.Sto
 		mongo:                               mongo,
 		pg:                                  pg,
 		settings:                            settings,
+		settingsRequired:                    true,
 		registry:                            newRegistry(longTextThreshold),
 		cfg:                                 cfg,
 		profanityByLang:                     profanity.Load(),
@@ -322,30 +328,74 @@ func New(js jetstream.JetStream, pub *publisher.Publisher, store *redisstore.Sto
 	return a
 }
 
-// resolveSettings fetches the group's live settings snapshot. Best-effort:
-// a missing store or a lookup failure falls back to permissive system
-// defaults (anti-spam and cross-group checks on, no per-group filters set)
-// rather than blocking the moderation pipeline.
+// resolveSettings fetches the group's live settings. On an unknown read
+// (see resolveSnapshot) AntiSpamEnabled is false: a default snapshot
+// without the immunity lists must never drive a punitive action
+// (fix-court categories 1+6).
 func (a *Analyzer) resolveSettings(ctx context.Context, groupID int64) groupsettings.Settings {
-	return a.resolveSnapshot(ctx, groupID).Settings
+	snap, known := a.resolveSnapshot(ctx, groupID)
+	if !known {
+		// Unknown read (incl. degraded): AntiSpamEnabled stays false so
+		// a default snapshot never drives a punitive action.
+		return groupsettings.Settings{}
+	}
+	return snap.Settings
 }
 
-// resolveSnapshot is resolveSettings' full-Snapshot sibling — added
-// 2026-08-29 alongside isGroupAdmin so handle()/handleMedia() can check a
-// sender's real Telegram admin status (Snapshot.Admins) without a second
-// groupsettings.Store round-trip. resolveSettings above stays as a thin
-// wrapper for the one caller (Analyze) that only ever wanted Settings.
-func (a *Analyzer) resolveSnapshot(ctx context.Context, groupID int64) *groupsettings.Snapshot {
-	defaults := &groupsettings.Snapshot{Settings: groupsettings.Settings{AntiSpamEnabled: true, CrossGroupEnabled: true}}
+// resolveSnapshot returns the group's snapshot and whether the immunity
+// read is known. Unknown (known == false) means the settings store is
+// unwired in a live constructor, the lookup failed, or the snapshot is
+// degraded / stamped for another group — the same unknown state the
+// shared three-state gate (ProducerImmunityInSnapshot) reports, so the
+// flag and the gate cannot disagree (round-2 fix: a degraded snapshot
+// previously returned known == true). Callers must not build any
+// punitive action on an unknown read. Only NewWithStore's test harness
+// (settings nil, settingsRequired false) gets known defaults.
+func (a *Analyzer) resolveSnapshot(ctx context.Context, groupID int64) (*groupsettings.Snapshot, bool) {
 	if a.settings == nil {
-		return defaults
+		if a.settingsRequired {
+			return &groupsettings.Snapshot{}, false
+		}
+		return &groupsettings.Snapshot{Settings: groupsettings.Settings{AntiSpamEnabled: true, CrossGroupEnabled: true}}, true
 	}
 	snap, err := a.settings.Get(ctx, groupID)
-	if err != nil {
-		a.log.Warn("groupsettings: get failed — using defaults", logger.Int64("group_id", groupID), logger.Error(err))
-		return defaults
+	if err != nil || snap == nil {
+		a.log.Warn("groupsettings: get failed — immunity unknown, failing closed", logger.Int64("group_id", groupID), logger.Error(err))
+		return &groupsettings.Snapshot{}, false
 	}
-	return snap
+	if snap.Degraded || (snap.GroupID != 0 && snap.GroupID != groupID) {
+		a.log.Warn("groupsettings: degraded/mismatched snapshot — immunity unknown, failing closed",
+			logger.Int64("group_id", groupID), logger.Int64("snapshot_group_id", snap.GroupID),
+			logger.Bool("degraded", snap.Degraded))
+		return snap, false
+	}
+	return snap, true
+}
+
+// suppressDryRun audit-records one would-be punitive action in a dry-run
+// group instead of publishing it — same audit shape as the Rule Engine
+// dry-run branch in handle().
+func (a *Analyzer) suppressDryRun(ctx context.Context, action models.ActionRequest) {
+	a.log.Info("dry run — action suppressed",
+		logger.Int64("group_id", action.GroupID),
+		logger.Int64("user_id", action.UserID),
+		logger.Int64("message_id", action.MessageID),
+		logger.String("action", string(action.Action)),
+	)
+	if a.pg != nil {
+		if err := a.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+			GroupID:           action.GroupID,
+			TargetID:          action.UserID,
+			Action:            string(action.Action),
+			Reason:            action.Reason,
+			RuleName:          action.RuleName,
+			TelegramAPIResult: "dry_run",
+			TraceID:           tracer.TraceIDFromContext(ctx),
+			Metadata:          map[string]any{"message_id": action.MessageID, "producer": "message-analyzer"},
+		}); err != nil {
+			a.log.Warn("dry run audit log write failed", logger.Error(err))
+		}
+	}
 }
 
 func resolveIntPtr(p *int, def int) int {
@@ -471,9 +521,9 @@ func (a *Analyzer) handleMedia(ctx context.Context, msg jetstream.Msg) {
 		_ = msg.Term()
 		return
 	}
-	snap := a.resolveSnapshot(ctx, event.ChatID)
+	snap, known := a.resolveSnapshot(ctx, event.ChatID)
 	settings := snap.Settings
-	if !settings.AntiSpamEnabled || isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || isGroupAdmin(snap.Admins, event.UserID) || a.isUserbotAccount(event.UserID) || event.FileUniqueID == "" {
+	if !known || !settings.AntiSpamEnabled || snapshotImmune(snap, event.UserID) || a.isUserbotAccount(event.UserID) || event.FileUniqueID == "" {
 		_ = msg.Ack()
 		return
 	}
@@ -481,7 +531,12 @@ func (a *Analyzer) handleMedia(ctx context.Context, msg jetstream.Msg) {
 		_ = msg.Ack()
 		return
 	}
-	del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "blocked by media filter"}
+	del := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "blocked by media filter", RuleName: "media_filter", Producer: "message-analyzer/media-filter", AuthorID: event.UserID}
+	if settings.DryRunEnabled {
+		a.suppressDryRun(ctx, del)
+		_ = msg.Ack()
+		return
+	}
 	if err := a.pub.Publish(ctx, del.ActionSubject(), del); err != nil {
 		a.log.Warn("media filter delete publish failed — retrying source event", logger.Error(err))
 		_ = msg.Nak()
@@ -510,9 +565,9 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	snap := a.resolveSnapshot(ctx, event.ChatID)
+	snap, known := a.resolveSnapshot(ctx, event.ChatID)
 	settings := snap.Settings
-	if !settings.AntiSpamEnabled {
+	if !known || !settings.AntiSpamEnabled {
 		_ = msg.Ack()
 		return
 	}
@@ -525,7 +580,7 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	// (deleting a message is exactly the kind of automated action
 	// exemption exists to opt a trusted user out of) — checked before
 	// filters now, not after (2026-08-13 fix, see below).
-	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || isGroupAdmin(snap.Admins, event.UserID) || a.isUserbotAccount(event.UserID) {
+	if snapshotImmune(snap, event.UserID) || a.isUserbotAccount(event.UserID) {
 		_ = msg.Ack()
 		return
 	}
@@ -539,12 +594,17 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	tabchiCache, _ := a.store.(tabchiStatusCache)
 	if TabchiShouldBan(ctx, a.pg, tabchiCache, settings, event.UserID) {
 		ban := models.ActionRequest{
-			GroupID: event.ChatID, UserID: event.UserID, Action: models.ActionBan,
-			Reason: "tabchi: confirmed advertising account", RuleName: "tabchi",
+			GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionBan,
+			Reason: "tabchi: confirmed advertising account", RuleName: "tabchi", Producer: "message-analyzer/tabchi",
 		}
-		a.publishBestEffort(ctx, ban)
-		del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "tabchi"}
-		a.publishBestEffort(ctx, del)
+		del := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "tabchi", RuleName: "tabchi", Producer: "message-analyzer/tabchi", AuthorID: event.UserID}
+		if settings.DryRunEnabled {
+			a.suppressDryRun(ctx, ban)
+			a.suppressDryRun(ctx, del)
+		} else {
+			a.publishBestEffort(ctx, ban)
+			a.publishBestEffort(ctx, del)
+		}
 		_ = msg.Ack()
 		return
 	}
@@ -556,7 +616,12 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	// کاری بکن نه این که بیا اون رو پاسخ بده." See matchFilter's own doc
 	// comment for the full story.
 	if _, found := matchFilter(settings, event.Text); found {
-		del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "blocked by filter"}
+		del := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "blocked by filter", RuleName: "filter", Producer: "message-analyzer/filter", AuthorID: event.UserID}
+		if settings.DryRunEnabled {
+			a.suppressDryRun(ctx, del)
+			_ = msg.Ack()
+			return
+		}
 		if err := a.pub.Publish(ctx, del.ActionSubject(), del); err != nil {
 			a.log.Warn("filter delete publish failed — retrying source event", logger.Error(err))
 			_ = msg.Nak()
@@ -627,9 +692,18 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	result := a.registry.Run(ctx, pctx)
 	violations := result.Violations
 
-	a.archiveViolations(ctx, event, hash, violations, pctx.ShadowNormalizerVersion)
+	// Dry-run side effects (court category 6): archive, behavior signals,
+	// tabchi evidence and the review queue are suppressed in a dry-run
+	// group so a trial record can never become the basis of a later real
+	// action. Rule evaluation and the dry-run audit below still run.
+	if !settings.DryRunEnabled {
+		a.archiveViolations(ctx, event, hash, violations, pctx.ShadowNormalizerVersion)
+	}
 
 	for _, v := range violations {
+		if settings.DryRunEnabled {
+			break
+		}
 		a.emitBehaviorSignal(ctx, models.BehaviorSignalEvent{
 			UserID: event.UserID, GroupID: event.ChatID, MessageID: event.MessageID,
 			Timestamp: time.Unix(event.Date, 0), SignalType: behaviorSignalForViolation(v.Type),
@@ -643,7 +717,9 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	// evidence must not depend on whether this message also produced an
 	// enforceable violation (CrossGroupRule, the strongest Tabchi signal,
 	// deliberately produces none at all any more).
-	a.recordTabchiEvidence(ctx, event, settings, violations)
+	if !settings.DryRunEnabled {
+		a.recordTabchiEvidence(ctx, event, settings, violations)
+	}
 
 	// Quarantine / Review Queue (phase 3K, prog.md §45): a violation whose
 	// rule scored it below reviewConfidenceThreshold is held for admin
@@ -652,7 +728,7 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	// unaffected — this only changes behavior for the specific rules that
 	// opted into scoring themselves.
 	autoViolations, reviewViolations := PartitionByConfidence(violations, a.reviewConfidenceThreshold)
-	if len(reviewViolations) > 0 {
+	if len(reviewViolations) > 0 && !settings.DryRunEnabled {
 		a.enqueueReview(ctx, event, reviewViolations)
 	}
 
@@ -665,6 +741,15 @@ func (a *Analyzer) handle(ctx context.Context, msg jetstream.Msg) {
 	// drove the delete.
 	if notice, ok := buildProfanityRevealNotice(locale.Lang(settings.Language), event, violations, actions, a.mongo != nil); ok {
 		actions = append(actions, notice)
+	}
+
+	for i := range actions {
+		if actions[i].Producer == "" {
+			actions[i].Producer = "message-analyzer/rule"
+		}
+		if actions[i].Action == models.ActionDelete && actions[i].AuthorID == 0 {
+			actions[i].AuthorID = event.UserID
+		}
 	}
 
 	if pctx.DryRun {
@@ -993,32 +1078,48 @@ type AnalysisResult struct {
 	DryRun bool
 }
 
-// Analyze runs the Rule Engine on a TextEvent through the same
-// PipelineContext/Registry path handle() uses. Used by unit tests.
+// Analyze runs the Rule Engine on a TextEvent through the same gates as
+// the live handle() path: unknown settings read, anti-spam off, and
+// VIP/exempt/admin immunity all produce no violations and no actions.
+// It never publishes; DryRun only reports the flag (the live path is
+// what suppresses the publish).
 func (a *Analyzer) Analyze(ctx context.Context, event models.TextEvent) (*AnalysisResult, error) {
-	return a.AnalyzeWithSettings(ctx, event, a.resolveSettings(ctx, event.ChatID))
+	snap, known := a.resolveSnapshot(ctx, event.ChatID)
+	if !known {
+		return &AnalysisResult{}, nil
+	}
+	return a.AnalyzeWithSnapshot(ctx, event, snap)
 }
 
-// AnalyzeWithSettings is Analyze with settings resolution replaced by an
-// explicit value — lets tests exercise settings-dependent behavior (e.g.
-// DryRunEnabled) without a real groupsettings.Store, the same way
-// NewWithStore lets them replace the Redis-backed store.
+// AnalyzeWithSettings is Analyze with an explicit Settings value.
+// LIMITATION, explicit: Settings alone carries no admin roster, so this
+// entry point cannot apply admin/creator immunity — it applies
+// VIP/exempt, anti-spam-off and the filter exactly like the live path.
+// Anything that needs the full gate must use Analyze/AnalyzeWithSnapshot.
 func (a *Analyzer) AnalyzeWithSettings(ctx context.Context, event models.TextEvent, settings groupsettings.Settings) (*AnalysisResult, error) {
-	// Exempt users (Rose's Approvals / DigiAnti's معاف — phase 3G) are
-	// immune to every automated Rule Engine action, including a filter
-	// match below; short-circuit before any rule runs, same shape as the
-	// normalized=="" early return below. Checked before filters now, not
-	// after (2026-08-13 fix, see handle()'s own matching comment).
-	if isExempt(settings, event.UserID) || isVIP(settings, event.UserID) || a.isUserbotAccount(event.UserID) {
+	return a.AnalyzeWithSnapshot(ctx, event, &groupsettings.Snapshot{Settings: settings})
+}
+
+// AnalyzeWithSnapshot is the shared analysis core behind Analyze and
+// AnalyzeWithSettings, gated identically to handle().
+func (a *Analyzer) AnalyzeWithSnapshot(ctx context.Context, event models.TextEvent, snap *groupsettings.Snapshot) (*AnalysisResult, error) {
+	if snap == nil {
 		return &AnalysisResult{}, nil
+	}
+	settings := snap.Settings
+	if !settings.AntiSpamEnabled {
+		return &AnalysisResult{DryRun: settings.DryRunEnabled}, nil
+	}
+	if snapshotImmune(snap, event.UserID) || a.isUserbotAccount(event.UserID) {
+		return &AnalysisResult{DryRun: settings.DryRunEnabled}, nil
 	}
 
 	// Filters (DigiAnti's کلمات فیلتر) — a matched blocked word/phrase
 	// deletes the message, corrected 2026-08-13 from the original
 	// auto-reply design (see matchFilter's own doc comment).
 	if _, found := matchFilter(settings, event.Text); found {
-		del := models.ActionRequest{GroupID: event.ChatID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "blocked by filter"}
-		return &AnalysisResult{Actions: []models.ActionRequest{del}}, nil
+		del := models.ActionRequest{GroupID: event.ChatID, UserID: event.UserID, MessageID: event.MessageID, Action: models.ActionDelete, Reason: "blocked by filter", RuleName: "filter", Producer: "message-analyzer/filter", AuthorID: event.UserID}
+		return &AnalysisResult{Actions: []models.ActionRequest{del}, DryRun: settings.DryRunEnabled}, nil
 	}
 
 	normalized := a.normalize(event.Text)
@@ -1082,6 +1183,7 @@ func NewWithConfig(
 		mongo:                     mongo,
 		pg:                        pg,
 		settings:                  settings,
+		settingsRequired:          true,
 		registry:                  newRegistry(acfg.LongTextThreshold),
 		cfg:                       cfg,
 		profanityByLang:           profanity.Load(),

@@ -47,7 +47,6 @@ import (
 
 	"github.com/mrjvadi/antispamV2/shared/commandengine/registry"
 	"github.com/mrjvadi/antispamV2/shared/commandengine/resolver"
-	"github.com/mrjvadi/antispamV2/shared/locale"
 	"github.com/mrjvadi/antispamV2/shared/models"
 )
 
@@ -83,60 +82,17 @@ func ExecuteWarn(ctx context.Context, deps WarnDeps, def *registry.Definition, e
 
 	targetID, err := resolver.Resolve(ctx, deps.ResolveTarget, event)
 	if err != nil {
-		// Matches the old generic tail exactly: logged by the caller,
-		// silently Acked, no user-facing reply.
+		// Known admin (passed the gate) is owed the short reason.
+		replyDeny(ctx, deps.Deps, event, targetNotFoundText(langOf(ctx, deps.Deps, event.ChatID)))
 		return Result{Deny: DenyTargetNotFound, Action: action}, nil
 	}
 
-	if len(def.Policy.ProtectedTargets) > 0 && targetID != 0 && deps.IsProtectedTarget != nil {
-		blocked, isCreator, checkErr := deps.IsProtectedTarget(ctx, event.ChatID, event.UserID, targetID)
-		if checkErr != nil {
-			// Fail-open, exactly like Execute's own doc comment explains (a
-			// live-Telegram lookup failing must not silently disable
-			// moderation) — logged by the caller.
-		} else if blocked {
-			reason := DenyProtectedAdmin
-			key := "cmd.mod_target_protected_admin"
-			if isCreator {
-				reason = DenyProtectedOwner
-				key = "cmd.mod_target_protected_owner"
-			}
-			if deps.Lang != nil && deps.PublishBestEffort != nil {
-				lang := deps.Lang(ctx, event.ChatID)
-				reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, key)}
-				deps.PublishBestEffort(ctx, reply.ActionSubject(), reply)
-				deps.PublishBestEffort(ctx, cleanupRequest(event).ActionSubject(), cleanupRequest(event))
-			}
-			return Result{Deny: reason, TargetID: targetID, Action: action}, nil
-		}
-	}
-
-	// Refuse a warn against one of this fleet's own accounts — the same
-	// guard Execute() applies to ban/kick/mute, which this function had
-	// been missing entirely.
-	//
-	// Found live 2026-09-03 by driving the real bot: /ban, /kick and /mute
-	// aimed at a userbot account were all correctly refused, but three
-	// warns still escalated into a real mute executed against that same
-	// account (action-worker logged `warn limit reached — escalating` then
-	// `executing action mute`). Warn is the one harmful action that reaches
-	// Telegram indirectly — via HandleWarn's own threshold escalation — so
-	// checking only at the escalation site would still leave the counter
-	// climbing on an account that can never legitimately be punished.
-	// Refusing the warn itself is what actually closes the hole.
-	if len(def.Policy.ProtectedTargets) > 0 && targetID != 0 && deps.IsFleetAccount != nil {
-		isFleet, checkErr := deps.IsFleetAccount(ctx, targetID)
-		if checkErr != nil {
-			// Fail-open, same posture as every other live lookup here.
-		} else if isFleet {
-			if deps.Lang != nil && deps.PublishBestEffort != nil {
-				lang := deps.Lang(ctx, event.ChatID)
-				reply := models.ActionRequest{GroupID: event.ChatID, Action: models.ActionSendMessage, Reason: locale.T(lang, "cmd.mod_target_protected_fleet")}
-				deps.PublishBestEffort(ctx, reply.ActionSubject(), reply)
-				deps.PublishBestEffort(ctx, cleanupRequest(event).ActionSubject(), cleanupRequest(event))
-			}
-			return Result{Deny: DenyProtectedFleet, TargetID: targetID, Action: action}, nil
-		}
+	// Full immunity + fleet gate (immunity.go): warn is punitive, so
+	// VIP/exempt/admin/creator refuse and unknown refuses — the warn
+	// counter must never start climbing on an immune target, because
+	// escalation would turn it into a mute/ban.
+	if proceed, deny := gateTarget(ctx, deps.Deps, def, event, models.ActionWarn, targetID); !proceed {
+		return Result{Deny: deny, TargetID: targetID, Action: action}, nil
 	}
 
 	if err := deps.HandleWarn(ctx, event, targetID); err != nil {

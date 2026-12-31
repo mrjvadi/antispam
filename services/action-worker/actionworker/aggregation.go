@@ -14,9 +14,7 @@ import (
 
 	"github.com/mrjvadi/antispamV2/shared/logger"
 	"github.com/mrjvadi/antispamV2/shared/models"
-	"github.com/mrjvadi/antispamV2/shared/pgstore"
 	"github.com/mrjvadi/antispamV2/shared/redisstore"
-	"github.com/mrjvadi/antispamV2/shared/tracer"
 )
 
 // aggregateMemberHash gives each buffered ActionRequest a short, stable
@@ -80,83 +78,140 @@ func CoalesceActions(aggKey string, reqs []models.ActionRequest) []models.Action
 // opinions about the same underlying decision (prog.md §18) — deliberately
 // omits the action type (unlike idempotencyKeyFor) so a Delete+Warn from
 // message-analyzer and a Delete+Mute from nsfw-scanner on the same message
-// land in the same bucket and get coalesced together.
+// land in the same bucket and get coalesced together. The target user is
+// part of the key (fix-COURT.md D-02): two users' actions on one message
+// must never coalesce into one, eating the other user's action.
 func aggregationKeyFor(req models.ActionRequest) string {
 	if req.Global {
 		return "global:" + strconv.FormatInt(req.UserID, 10)
 	}
+	target := req.PunitiveTargetID()
 	if req.MessageID != 0 {
-		return strconv.FormatInt(req.GroupID, 10) + ":" + strconv.FormatInt(req.MessageID, 10)
+		return strconv.FormatInt(req.GroupID, 10) + ":" + strconv.FormatInt(req.MessageID, 10) + ":" + strconv.FormatInt(target, 10)
 	}
-	return strconv.FormatInt(req.GroupID, 10) + ":" + strconv.FormatInt(req.UserID, 10)
+	return strconv.FormatInt(req.GroupID, 10) + ":" + strconv.FormatInt(target, 10)
 }
 
 // punitiveRank orders the "pick the strongest, drop the rest" actions
-// (prog.md §18: "Ban supersedes mute", "mute may supersede warn"). Actions
-// not listed here (Delete, Unpin, LockGroup, ...) are never superseded —
-// each distinct one executes once instead.
+// (prog.md §18: "Ban supersedes mute", "mute may supersede warn"; kick
+// ranks between ban and mute). Actions not listed here (Delete, Unpin,
+// LockGroup, ...) are never superseded — each distinct one executes once.
 var punitiveRank = map[models.ActionType]int{
-	models.ActionGlobalBan: 4,
-	models.ActionBan:       3,
+	models.ActionGlobalBan: 5,
+	models.ActionBan:       4,
+	models.ActionKick:      3,
 	models.ActionMute:      2,
 	models.ActionWarn:      1,
 }
 
+// supersededMember is one buffered request that coalescing dropped in
+// favour of a stronger/distinct winner. It keeps its own reason, producer
+// and decision so aggregate() can record it separately — reasons are
+// never concatenated onto the winner (fix-COURT.md category 5).
+type supersededMember struct {
+	req          models.ActionRequest
+	winnerAction models.ActionType
+}
+
 // coalesceActions merges every ActionRequest buffered for one aggregation
-// key into the minimal set that should actually execute: the single
-// strongest punitive action (Ban supersedes Mute supersedes Warn), plus
-// each distinct non-punitive action (Delete executes once even if multiple
-// rules asked for it) — with reasons concatenated and a stable merged
-// idempotency key so a redelivered buffer entry still executes at most
-// once.
+// key into the minimal set that should actually execute.
 func coalesceActions(aggKey string, reqs []models.ActionRequest) []models.ActionRequest {
+	out, _ := coalesceActionsWithSuperseded(aggKey, reqs)
+	return out
+}
+
+// coalesceActionsWithSuperseded is coalesceActions plus the dropped
+// members. Requests are grouped by target user first (defence in depth
+// behind the user-scoped aggregation key), then per user the single
+// strongest punitive action wins — ties broken by longer duration
+// (permanent beats timed) — plus each distinct non-punitive action once.
+// Every winner keeps its own reason/producer/decision and gets a stable
+// merged idempotency key so a redelivered buffer entry executes at most
+// once.
+func coalesceActionsWithSuperseded(aggKey string, reqs []models.ActionRequest) ([]models.ActionRequest, []supersededMember) {
 	if len(reqs) == 0 {
-		return nil
+		return nil, nil
 	}
 	if len(reqs) == 1 {
-		return reqs
+		return reqs, nil
 	}
 
-	var reasons []string
-	seenReasons := map[string]struct{}{}
-	nonPunitive := map[models.ActionType]models.ActionRequest{}
-	var strongest *models.ActionRequest
-	strongestRank := -1
-
-	for i := range reqs {
-		r := reqs[i]
-		if r.Reason != "" {
-			if _, ok := seenReasons[r.Reason]; !ok {
-				reasons = append(reasons, r.Reason)
-				seenReasons[r.Reason] = struct{}{}
-			}
+	byTarget := map[int64][]models.ActionRequest{}
+	var targets []int64
+	for _, r := range reqs {
+		t := r.PunitiveTargetID()
+		if _, ok := byTarget[t]; !ok {
+			targets = append(targets, t)
 		}
-		if rank, tracked := punitiveRank[r.Action]; tracked {
-			if rank > strongestRank {
-				strongestRank = rank
-				cp := r
-				strongest = &cp
-			}
-			continue
-		}
-		nonPunitive[r.Action] = r
+		byTarget[t] = append(byTarget[t], r)
 	}
-
-	mergedReason := strings.Join(reasons, "; ")
-	idemBase := "agg:" + aggKey
 
 	var out []models.ActionRequest
-	for action, r := range nonPunitive {
-		r.Reason = mergedReason
-		r.IdempotencyKey = idemBase + ":" + string(action)
-		out = append(out, r)
+	var superseded []supersededMember
+	for _, target := range targets {
+		group := byTarget[target]
+		nonPunitive := map[models.ActionType]models.ActionRequest{}
+		var nonPunitiveOrder []models.ActionType
+		var strongest *models.ActionRequest
+		strongestRank := -1
+		var dropped []models.ActionRequest
+
+		for i := range group {
+			r := group[i]
+			if rank, tracked := punitiveRank[r.Action]; tracked {
+				if rank > strongestRank ||
+					(rank == strongestRank && strongest != nil && longerDuration(r.Duration, strongest.Duration)) {
+					if strongest != nil {
+						dropped = append(dropped, *strongest)
+					}
+					strongestRank = rank
+					cp := r
+					strongest = &cp
+				} else {
+					dropped = append(dropped, r)
+				}
+				continue
+			}
+			if _, exists := nonPunitive[r.Action]; exists {
+				dropped = append(dropped, r)
+				continue
+			}
+			nonPunitive[r.Action] = r
+			nonPunitiveOrder = append(nonPunitiveOrder, r.Action)
+		}
+
+		idemBase := "agg:" + aggKey + ":" + strconv.FormatInt(target, 10)
+		winnerFor := func(r models.ActionRequest) models.ActionType {
+			if _, tracked := punitiveRank[r.Action]; tracked && strongest != nil {
+				return strongest.Action
+			}
+			return r.Action
+		}
+		for _, action := range nonPunitiveOrder {
+			r := nonPunitive[action]
+			r.IdempotencyKey = idemBase + ":" + string(action)
+			out = append(out, r)
+		}
+		if strongest != nil {
+			strongest.IdempotencyKey = idemBase + ":" + string(strongest.Action)
+			out = append(out, *strongest)
+		}
+		for _, d := range dropped {
+			superseded = append(superseded, supersededMember{req: d, winnerAction: winnerFor(d)})
+		}
 	}
-	if strongest != nil {
-		strongest.Reason = mergedReason
-		strongest.IdempotencyKey = idemBase + ":" + string(strongest.Action)
-		out = append(out, *strongest)
+	return out, superseded
+}
+
+// longerDuration reports whether a outlasts b, with 0 (permanent) longest.
+func longerDuration(a, b int) bool {
+	if a == 0 {
+		return b != 0
 	}
-	return out
+	if b == 0 {
+		return false
+	}
+	return a > b
 }
 
 // setAggregateStatus wraps store.SetAggregateStatus and logs (not
@@ -226,7 +281,7 @@ func (w *Worker) aggregate(ctx context.Context, msg jetstream.Msg, req models.Ac
 			// the redelivered attempt cleanly become its own leader
 			// instead of racing the same lock again.
 			retryDelay := w.aggregationWindow + time.Second + 250*time.Millisecond
-			w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, retryDelay, req.ActionSubject(), waitErr)
+			w.nakOrDeadLetter(ctx, msg, retryDelay, req.ActionSubject(), waitErr)
 			return true
 		}
 		_ = msg.Ack()
@@ -247,7 +302,7 @@ func (w *Worker) aggregate(ctx context.Context, msg jetstream.Msg, req models.Ac
 		}
 		w.log.Warn("aggregation drain failed — retrying aggregate", logger.Error(err))
 		w.setAggregateStatus(ctx, key, redisstore.AggregateStatusRetry, w.cfg.AckWait)
-		w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 0, req.ActionSubject(), err)
+		w.nakOrDeadLetter(ctx, msg, 0, req.ActionSubject(), err)
 		return true
 	}
 
@@ -263,37 +318,69 @@ func (w *Worker) aggregate(ctx context.Context, msg jetstream.Msg, req models.Ac
 	if len(reqs) == 0 {
 		err = errors.New("aggregation buffer contained no valid requests")
 		w.setAggregateStatus(ctx, key, redisstore.AggregateStatusRetry, w.cfg.AckWait)
-		w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 0, req.ActionSubject(), err)
+		w.nakOrDeadLetter(ctx, msg, 0, req.ActionSubject(), err)
 		return true
 	}
 
+	merged, superseded := coalesceActionsWithSuperseded(key, reqs)
+
+	// Superseded members keep their own reason/producer/decision in their
+	// own audit row — never concatenated onto the winner.
 	needsRetry := false
-	for _, merged := range coalesceActions(key, reqs) {
-		terminal, execErr := w.executeAggregated(ctx, merged)
+	for _, sup := range superseded {
+		if err := w.recordTerminal(ctx, sup.req, 0, nil, "superseded", "superseded",
+			map[string]any{"aggregated": true, "winner_action": string(sup.winnerAction)}, false); err != nil {
+			needsRetry = true
+			w.log.Warn("aggregated superseded audit failed — retrying members", logger.Error(err))
+		}
+	}
+
+	terminalKeys := map[models.ActionType]string{} // winner action -> claim key, for retry dedup
+	for _, m := range merged {
+		terminal, execErr := w.executeAggregated(ctx, m)
 		if terminal {
+			terminalKeys[m.Action] = idempotencyKeyFor(m)
 			continue
 		}
 		needsRetry = true
-		w.log.Warn("aggregated action requires retry", logger.Error(execErr), logger.String("action", string(merged.Action)))
+		w.log.Warn("aggregated action requires retry", logger.Error(execErr), logger.String("action", string(m.Action)))
 	}
 
 	if needsRetry {
-		// Republish every original member, not only the coalesced winner. The
-		// followers will Nak and the leader is Acked only after these durable
-		// retry publications succeed. SkipAggregation sends retries through the
-		// normal per-action retry/dead-letter path.
+		// Republish the original members through the normal per-action
+		// path. A member whose merged winner already reached a terminal
+		// disposition carries that winner's claim key, so the normal path
+		// records it as a duplicate instead of executing it a second
+		// time — only genuinely failed members re-execute.
+		supersededWinner := map[string]models.ActionType{}
+		for _, sup := range superseded {
+			b, _ := json.Marshal(sup.req)
+			supersededWinner[aggregateMemberHash(b)] = sup.winnerAction
+		}
 		for _, retryReq := range reqs {
 			retryReq.SkipAggregation = true
+			if key, ok := terminalKeys[retryReq.Action]; ok {
+				retryReq.IdempotencyKey = key
+			} else if winner, ok := supersededWinner[aggregateMemberHash(mustMarshal(retryReq))]; ok {
+				if key, ok := terminalKeys[winner]; ok {
+					retryReq.IdempotencyKey = key
+				}
+			}
 			payload, marshalErr := json.Marshal(retryReq)
 			if marshalErr != nil {
 				w.setAggregateStatus(ctx, key, redisstore.AggregateStatusRetry, w.cfg.AckWait)
-				w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 0, req.ActionSubject(), marshalErr)
+				w.nakOrDeadLetter(ctx, msg, 0, req.ActionSubject(), marshalErr)
+				return true
+			}
+			if w.js == nil {
+				w.setAggregateStatus(ctx, key, redisstore.AggregateStatusRetry, w.cfg.AckWait)
+				w.nakOrDeadLetter(ctx, msg, 0, req.ActionSubject(), errors.New("aggregated retry: publisher unavailable"))
 				return true
 			}
 			if _, publishErr := w.js.Publish(ctx, retryReq.ActionSubject(), payload); publishErr != nil {
 				w.log.Warn("aggregated retry republish failed", logger.Error(publishErr))
 				w.setAggregateStatus(ctx, key, redisstore.AggregateStatusRetry, w.cfg.AckWait)
-				w.dl.HandleNak(ctx, msg, w.cfg.MaxDeliver, 0, req.ActionSubject(), publishErr)
+				w.nakOrDeadLetter(ctx, msg, 0, req.ActionSubject(), publishErr)
 				return true
 			}
 		}
@@ -311,17 +398,86 @@ func (w *Worker) aggregate(ctx context.Context, msg jetstream.Msg, req models.Ac
 	return true
 }
 
-// executeAggregated runs one coalesced action through the same candidate
-// selection, capability filtering, and error classification as handle()'s
-// single-request path. It returns terminal=true for success, already-applied,
-// and permanent outcomes. Retryable outcomes are returned to aggregate(),
-// which republishes the member before acknowledging the leader message.
+func mustMarshal(req models.ActionRequest) []byte {
+	b, _ := json.Marshal(req)
+	return b
+}
+
+// executeAggregated runs one coalesced action through exactly the same
+// chain as handle()'s single-request path (fix-COURT.md D-02): group
+// pause, global automation pause, final immunity gate, idempotency claim,
+// candidate selection, error classification, audit/outcome/notification
+// recording. It returns terminal=true for success, already-applied,
+// permanent, blocked, duplicate and pause-drop dispositions; retryable
+// outcomes return false so aggregate() republishes the members.
 func (w *Worker) executeAggregated(ctx context.Context, req models.ActionRequest) (bool, error) {
+	w.logActionStart(req)
+
+	if paused, err := w.groupPaused(ctx, req.GroupID); err != nil {
+		w.log.Warn("aggregated group pause check failed — proceeding", logger.Error(err), logger.Int64("group_id", req.GroupID))
+	} else if paused {
+		w.logActionEnd(req, "group_pause_retry", nil)
+		return false, errors.New("group paused")
+	}
+
+	if isAutomatedRequest(req) && w.globalPaused(ctx) {
+		if err := w.recordTerminal(ctx, req, 0, nil, "pause_drop", "pause_drop",
+			map[string]any{"aggregated": true}, true); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	if gate := w.checkImmunityGate(ctx, req); gate.blocked {
+		extra := map[string]any{"aggregated": true, "immunity_reason": gate.result.Reason, "immunity_state": gate.result.State.String()}
+		if gate.err != nil {
+			extra["gate_error"] = gate.err.Error()
+		}
+		if err := w.recordTerminal(ctx, req, 0, nil, gate.outcome, gate.outcome, extra, true); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
 	candidates, err := w.candidateBotsFor(ctx, req)
 	if err != nil || len(candidates) == 0 {
 		w.log.Warn("aggregated action: no eligible bot",
 			logger.String("action", string(req.Action)), logger.Int64("group_id", req.GroupID), logger.Error(err))
+		if err == nil {
+			err = errors.New("no eligible action bot")
+		}
+		w.logActionEnd(req, "retry", err)
 		return false, err
+	}
+
+	// Idempotency claim, same contract as handle(): duplicate is a
+	// recorded terminal disposition; a claim-store error on a punitive
+	// action retries instead of executing possibly-twice.
+	var claimKey string
+	if w.store != nil && !isBotMessageAction(req.Action) {
+		claimKey = idempotencyKeyFor(req)
+		claimed, cerr := w.store.TryClaimActionIdempotency(ctx, claimKey, w.idempotencyTTL)
+		if cerr != nil {
+			w.log.Warn("aggregated idempotency claim failed", logger.Error(cerr), logger.String("idempotency_key", claimKey))
+			if isPunitiveRequest(req) {
+				w.logActionEnd(req, "retry", cerr)
+				return false, cerr
+			}
+			claimKey = ""
+		} else if !claimed {
+			if rerr := w.recordTerminal(ctx, req, 0, nil, "duplicate", "duplicate",
+				map[string]any{"aggregated": true, "idempotency_key": claimKey}, true); rerr != nil {
+				return false, rerr
+			}
+			return true, nil
+		}
+	}
+	releaseClaim := func() {
+		if claimKey != "" && w.store != nil {
+			if err := w.store.ReleaseActionIdempotency(ctx, claimKey); err != nil {
+				w.log.Warn("release aggregated idempotency claim failed", logger.Error(err), logger.String("idempotency_key", claimKey))
+			}
+		}
 	}
 
 	for _, botID := range candidates {
@@ -332,38 +488,31 @@ func (w *Worker) executeAggregated(ctx context.Context, req models.ActionRequest
 			continue
 		}
 
-		w.pending[botID].Add(1)
+		if w.pending[botID] != nil {
+			w.pending[botID].Add(1)
+		}
 		pendingActions.Inc()
 		execErr := w.execute(ctx, client, req, nil)
-		w.pending[botID].Add(-1)
+		if w.pending[botID] != nil {
+			w.pending[botID].Add(-1)
+		}
 		pendingActions.Dec()
 
 		if execErr == nil {
 			actionsExecuted.WithLabelValues(string(req.Action), "ok").Inc()
-			// Confirmation strictly after execution, same as the
-			// non-aggregated success path (worker.go's own handle()) —
-			// missing here meant every action routed through aggregation
-			// (the default: ACTION_AGGREGATION_WINDOW > 0 for every
-			// non-independent-send action, i.e. every mute/ban/kick/
-			// promote/demote/unban/unmute/lock/unlock) executed correctly
-			// but silently dropped its req.ConfirmText, with no error
-			// logged anywhere (found live 2026-08-28: audit_log showed
-			// "aggregated": true on 100% of recent moderation actions,
-			// each missing its confirmation message).
+			if rerr := w.recordTerminal(ctx, req, botID, client, "succeeded", "ok",
+				map[string]any{"aggregated": true}, false); rerr != nil {
+				releaseClaim()
+				return false, rerr
+			}
 			w.sendConfirmText(ctx, client, req)
-			_ = w.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-				GroupID:           req.GroupID,
-				TargetID:          req.UserID,
-				Action:            string(req.Action),
-				Reason:            req.Reason,
-				Metadata:          map[string]any{"message_id": req.MessageID, "bot_id": botID, "global": req.Global, "aggregated": true},
-				RuleName:          req.RuleName,
-				RuleVersion:       req.RuleVersion,
-				Confidence:        req.Confidence,
-				SelectedActionBot: botID,
-				TelegramAPIResult: "ok",
-				TraceID:           tracer.TraceIDFromContext(ctx),
-			})
+			w.notifyDefault(ctx, client, req, "succeeded")
+			w.emitBehaviorSignal(ctx, req)
+			if aerr := w.checkAntiBetrayal(ctx, req); aerr != nil {
+				w.log.Error("anti-betrayal check failed", logger.Error(aerr),
+					logger.Int64("group_id", req.GroupID), logger.Int64("actor_id", req.ActorID))
+			}
+			w.releaseCounterpartClaim(ctx, req)
 			return true, nil
 		}
 
@@ -371,23 +520,42 @@ func (w *Worker) executeAggregated(ctx context.Context, req models.ActionRequest
 		case ErrClassRateLimited:
 			var tgErr *telegramError
 			if errors.As(execErr, &tgErr) {
-				if err := w.store.PauseGroup(ctx, req.GroupID, time.Duration(tgErr.RetryAfter+5)*time.Second); err != nil {
-					w.log.Warn("PauseGroup failed", logger.Error(err), logger.Int64("group_id", req.GroupID))
+				if w.store != nil {
+					if err := w.store.PauseGroup(ctx, req.GroupID, time.Duration(tgErr.RetryAfter+5)*time.Second); err != nil {
+						w.log.Warn("PauseGroup failed", logger.Error(err), logger.Int64("group_id", req.GroupID))
+					}
 				}
 				w.reportFlood(ctx, botID, tgErr.RetryAfter)
 			}
 			actionsExecuted.WithLabelValues(string(req.Action), "rate_limited").Inc()
+			w.logActionEnd(req, "retry", execErr)
+			releaseClaim()
 			return false, execErr
 		case ErrClassAlreadyApplied:
 			actionsExecuted.WithLabelValues(string(req.Action), "already_applied").Inc()
+			if rerr := w.recordTerminal(ctx, req, botID, client, "already_applied", "already_applied",
+				map[string]any{"aggregated": true}, false); rerr != nil {
+				releaseClaim()
+				return false, rerr
+			}
+			w.sendConfirmText(ctx, client, req)
+			w.notifyDefault(ctx, client, req, "already_applied")
+			w.releaseCounterpartClaim(ctx, req)
 			return true, nil
 		case ErrClassPermanent:
 			actionsExecuted.WithLabelValues(string(req.Action), "permanent").Inc()
+			if rerr := w.recordTerminal(ctx, req, botID, client, "failed", "permanent",
+				map[string]any{"aggregated": true, "error": execErr.Error()}, true); rerr != nil {
+				releaseClaim()
+				return false, rerr
+			}
 			return true, nil
 		default:
 			continue // try next candidate
 		}
 	}
 	actionsExecuted.WithLabelValues(string(req.Action), "error").Inc()
+	w.logActionEnd(req, "retry", errors.New("all aggregated candidate bots failed"))
+	releaseClaim()
 	return false, errors.New("all aggregated candidate bots failed")
 }

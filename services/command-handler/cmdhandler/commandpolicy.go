@@ -57,11 +57,14 @@ func (h *Handler) handleDisableCommand(ctx context.Context, event models.Command
 		return err
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.disable_done", target))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "disable_command",
 		Reason: "disabled /" + target, Metadata: map[string]any{"command": target, "version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.disable_done", target))
 	return nil
 }
 
@@ -91,11 +94,14 @@ func (h *Handler) handleEnableCommand(ctx context.Context, event models.CommandE
 		return err
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.enable_done", target))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "enable_command",
 		Reason: "enabled /" + target, Metadata: map[string]any{"command": target, "version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.enable_done", target))
 	return nil
 }
 

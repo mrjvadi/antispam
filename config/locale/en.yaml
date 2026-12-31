@@ -182,7 +182,7 @@ cmd.help_fun_text: '{emoji:fun} <b>Fun & Utility Commands</b>
 
   {emoji:cash_exchange} <code>rate</code> — Live currency exchange rates
 
-  {emoji:gold_bar} <code>gold</code> — Gold and coin prices'
+  {emoji:gold_bar} <code>gold</code> — Gold and coin prices (currently unavailable)'
 cmd.help_header: '{emoji:help} <b>Bot Help Center</b>
 
   <i>Pick a category below to see its commands and how they work:</i>'
@@ -658,7 +658,7 @@ cmd.help_topic_gold: '{emoji:fun} <b>Gold Rates</b>
 
   ─── ❖ ───
 
-  For live gold and coin prices, send: <code>gold</code>'
+  Gold and coin prices are currently unavailable — this command is off for now.'
 cmd.help_topic_points: '{emoji:fun} <b>Points & Leaderboard</b>
 
   ─── ❖ ───
@@ -1661,6 +1661,7 @@ em.welcome_message_untitled: '{emoji:welcome} <b>Hey {mention}!</b>
   {emoji:calendar} Time: <code>%[1]s</code>
 
   {emoji:calendar_date} Date: <code>%[2]s</code>'
+util.gold_unavailable: Gold and coin prices aren't available right now — this command is currently off.
 util.price_result: '%[1]s price right now: $%[2]s'
 util.price_unavailable: Couldn't fetch the price for %[1]s right now — try again shortly.
 util.price_usage: 'Usage: <code>/price BTC</code>'

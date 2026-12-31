@@ -53,11 +53,14 @@ func (h *Handler) handleAllowMentionCommand(ctx context.Context, event models.Co
 		return err
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.allowmention_done", target))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "allow_mention",
 		Reason: "whitelisted mention " + target, Metadata: map[string]any{"username": target, "version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.allowmention_done", target))
 	return nil
 }
 
@@ -82,11 +85,14 @@ func (h *Handler) handleUnallowMentionCommand(ctx context.Context, event models.
 		return err
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unallowmention_done", target))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "unallow_mention",
 		Reason: "removed mention whitelist " + target, Metadata: map[string]any{"username": target, "version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unallowmention_done", target))
 	return nil
 }
 
@@ -111,11 +117,14 @@ func (h *Handler) handleAllowLinkCommand(ctx context.Context, event models.Comma
 		return err
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.allowlink_done", target))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "allow_link",
 		Reason: "whitelisted domain " + target, Metadata: map[string]any{"domain": target, "version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.allowlink_done", target))
 	return nil
 }
 
@@ -140,10 +149,13 @@ func (h *Handler) handleUnallowLinkCommand(ctx context.Context, event models.Com
 		return err
 	}
 
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unallowlink_done", target))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "unallow_link",
 		Reason: "removed domain whitelist " + target, Metadata: map[string]any{"domain": target, "version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return nil
+	}
+	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unallowlink_done", target))
 	return nil
 }

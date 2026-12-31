@@ -171,7 +171,7 @@ func main() {
 		"message-analyzer":   msganalyzer.New(js, pub, redis, mongo, pg, settings, base.NATS, log),
 		"command-handler":    cmdhandler.New(js, pub, redis, pg, mongo, settings, featureStore, bots, dl, sched, base.NATS, log),
 		"events-manager":     eventsmanager.New(js, pub, redis, pg, settings, bots, sched, base.NATS, log),
-		"sybil-detection":    sybil.New(js, pub, redis, sched, pg, base.NATS, log),
+		"sybil-detection":    sybil.New(js, pub, redis, sched, pg, base.NATS, log, sybil.WithSettings(settings)),
 		"nsfw-scanner":       nsfwscanner.New(js, pub, mongo, settings, dl, base.NATS, log),
 		"nsfw-model":         nsfwmodel.NewService(log, redis),
 		"utility-market":     utilitymarket.New(js, pub, redis, settings, base.NATS, log),

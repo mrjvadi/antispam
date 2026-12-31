@@ -21,8 +21,8 @@
     {
       "id": "LAW-ANTISPAM-INGRESS-04",
       "kind": "law",
-      "title": "یک گروه، یک ربات ورودی؛ bypass فقط فهرست صریح",
-      "keywords": "ورودی گیت‌وی وب‌هوک | ingress gateway webhook polling | یک گروه، یک ربات ورودی؛ bypass فقط فهرست صریح"
+      "title": "lease ورودی فقط group و supergroup است، چت خصوصی و کانال bypass صریح دارد",
+      "keywords": "ورودی lease گروه چت خصوصی کانال bypass محدوده | ingress lease group supergroup private chat channel bypass scope | lease ورودی فقط group و supergroup است"
     },
     {
       "id": "LAW-ANTISPAM-BUS-01",
@@ -99,8 +99,8 @@
     {
       "id": "LAW-ANTISPAM-DETECT-01",
       "kind": "law",
-      "title": "دروازه آنتی‌اسپم و مصونیت قبل از هر اقدام خودکار",
-      "keywords": "تشخیص اسپم مصونیت | spam detection immunity | دروازه آنتی‌اسپم و مصونیت قبل از هر اقدام خودکار"
+      "title": "مصونیت VIP و معاف و ادمین در برابر بن و میوت و حذف خودکار و دستی، با گیت دو لایه",
+      "keywords": "مصونیت VIP معاف ادمین سازنده بن خودکار میوت حذف اقدام دستی گیت نهایی سه‌حالته نامعلوم | immunity VIP exempt admin creator automatic ban mute delete manual action final gate three-state unknown | مصونیت VIP و معاف و ادمین در برابر بن و میوت و حذف خودکار و دستی، با گیت دو لایه"
     },
     {
       "id": "LAW-ANTISPAM-RULE-01",
@@ -153,20 +153,20 @@
     {
       "id": "LAW-ANTISPAM-NSFW-02",
       "kind": "law",
-      "title": "پروفایل اسکم/پورن و بن سراسری",
-      "keywords": "محتوای نامناسب مدل | nsfw model profile | پروفایل اسکم/پورن و بن سراسری"
+      "title": "بن سراسری خودکار پروفایل اسکم و پورن خاموش است، خروجی فقط پیشنهاد و صف بازبینی",
+      "keywords": "پروفایل اسکم پورن بن سراسری خودکار خاموش صف بازبینی گروه مبدأ | scam porn profile automatic global ban disabled review queue origin group | بن سراسری خودکار پروفایل اسکم و پورن خاموش است"
     },
     {
       "id": "LAW-ANTISPAM-REVIEW-01",
       "kind": "law",
-      "title": "کم‌اطمینان به صف بازبینی، نه اکشن و نه گم‌شدن",
-      "keywords": "صف بازبینی | review queue confidence | کم‌اطمینان به صف بازبینی، نه اکشن و نه گم‌شدن"
+      "title": "کم‌اطمینان به صف بازبینی، حل فقط با id و group_id و چک دوباره مصونیت",
+      "keywords": "صف بازبینی اعتماد group_id مصونیت تایید Postgres | review queue confidence group scope immunity approval | صف بازبینی با id و group_id و چک دوباره مصونیت"
     },
     {
       "id": "LAW-ANTISPAM-DRYRUN-01",
       "kind": "law",
-      "title": "dry-run یعنی بدون اثر واقعی، یا اسمش عوض شود",
-      "keywords": "حالت آزمایشی | dry run simulation | dry-run یعنی بدون اثر واقعی، یا اسمش عوض شود"
+      "title": "dry-run یعنی هیچ اقدام تنبیهی واقعی، فقط audit با نتیجه dry-run",
+      "keywords": "حالت آزمایشی درای ران سرکوب اقدام تنبیهی audit | dry run suppress punitive action audit simulation | dry-run یعنی هیچ اقدام تنبیهی واقعی"
     },
     {
       "id": "LAW-ANTISPAM-DSL-01",
@@ -183,8 +183,8 @@
     {
       "id": "LAW-ANTISPAM-FEATURES-01",
       "kind": "law",
-      "title": "کلید سراسری قابلیت باید اجرا را هم ببندد",
-      "keywords": "کلید قابلیت | feature flag toggle | کلید سراسری قابلیت باید اجرا را هم ببندد"
+      "title": "کلید سراسری قابلیت در ورودی هر مسیر و چک نهایی اجرا enforce می‌شود",
+      "keywords": "کلید قابلیت سراسری خاموش اجرا fail-closed نامعلوم | feature flag kill switch enforcement fail closed unknown | کلید سراسری قابلیت در ورودی و چک نهایی اجرا"
     },
     {
       "id": "LAW-ANTISPAM-EVIDENCE-01",
@@ -219,8 +219,8 @@
     {
       "id": "LAW-ANTISPAM-CMD-02",
       "kind": "law",
-      "title": "ترتیب گیت فرمان ثابت است و رد شدن فرمان بی‌صداست",
-      "keywords": "فرمان دستور | command capability trigger | ترتیب گیت فرمان ثابت است و رد شدن فرمان بی‌صداست"
+      "title": "ترتیب گیت فرمان ثابت است و رد فرمان برای ادمین شناخته‌شده پاسخ دلیل دارد",
+      "keywords": "فرمان دستور رد پاسخ دلیل ادمین شناخته‌شده سکوت غیرادمین | command rejection reason known admin silent non-admin | رد فرمان برای ادمین شناخته‌شده پاسخ دلیل دارد"
     },
     {
       "id": "LAW-ANTISPAM-CMD-03",
@@ -303,86 +303,104 @@
     {
       "id": "LAW-ANTISPAM-CONFIRM-01",
       "kind": "law",
-      "title": "کار مخرب یا سراسری تایید دوم می‌خواهد",
-      "keywords": "تایید دوم مخرب | confirmation destructive | کار مخرب یا سراسری تایید دوم می‌خواهد"
+      "title": "کار مخرب و سراسری و فن‌اوت و purge پیش‌نمایش و تایید دوم یک‌بارمصرف می‌خواهد",
+      "keywords": "تایید دوم مخرب سراسری فن‌اوت purge پیش‌نمایش scope | second confirmation destructive global fanout purge scope preview | کار مخرب و سراسری و فن‌اوت و purge تایید دوم می‌خواهد"
     },
     {
       "id": "LAW-ANTISPAM-ACTION-01",
       "kind": "law",
       "title": "صف action یک اجراکننده دارد، اجرای مستقیم بیرون صف استثنای نام‌دار است",
-      "keywords": "اکشن اجرا صف | action worker queue telegram | صف action یک اجراکننده دارد، اجرای مستقیم بیرون صف استثنای نام‌دار است"
+      "keywords": "اکشن اجرا صف منشأ اطلاع audit outcome مصونیت | action worker queue origin audit outcome immunity | صف action یک اجراکننده دارد، اجرای مستقیم بیرون صف استثنای نام‌دار است"
     },
     {
       "id": "LAW-ANTISPAM-ACTION-02",
       "kind": "law",
       "title": "سرنوشت هر پیام صف دقیقاً یکی است: Ack، Nak با تأخیر، Term با dead-letter",
-      "keywords": "اکشن اجرا صف | action worker queue telegram | سرنوشت هر پیام صف دقیقاً یکی است: Ack، Nak با تأخیر، Term با dead-letter"
+      "keywords": "اکشن اجرا صف منشأ اطلاع audit outcome مصونیت | action worker queue origin audit outcome immunity | سرنوشت هر پیام صف دقیقاً یکی است: Ack، Nak با تأخیر، Term با dead-letter"
     },
     {
       "id": "LAW-ANTISPAM-ACTION-03",
       "kind": "law",
       "title": "idempotency بر اساس معنای خود action است، نه یک کلید عمومی",
-      "keywords": "اکشن اجرا صف | action worker queue telegram | idempotency بر اساس معنای خود action است، نه یک کلید عمومی"
+      "keywords": "اکشن اجرا صف منشأ اطلاع audit outcome مصونیت | action worker queue origin audit outcome immunity | idempotency بر اساس معنای خود action است، نه یک کلید عمومی"
     },
     {
       "id": "LAW-ANTISPAM-ACTION-04",
       "kind": "law",
       "title": "aggregation نباید هیچ قاعده‌ای از مسیر عادی را دور بزند",
-      "keywords": "اکشن اجرا صف | action worker queue telegram | aggregation نباید هیچ قاعده‌ای از مسیر عادی را دور بزند"
+      "keywords": "اکشن اجرا صف منشأ اطلاع audit outcome مصونیت | action worker queue origin audit outcome immunity | aggregation نباید هیچ قاعده‌ای از مسیر عادی را دور بزند"
     },
     {
       "id": "LAW-ANTISPAM-ACTION-05",
       "kind": "law",
       "title": "ربات اجراکننده از عضویت، قابلیت واقعی، سلامت و flood انتخاب می‌شود",
-      "keywords": "اکشن اجرا صف | action worker queue telegram | ربات اجراکننده از عضویت، قابلیت واقعی، سلامت و flood انتخاب می‌شود"
+      "keywords": "اکشن اجرا صف منشأ اطلاع audit outcome مصونیت | action worker queue origin audit outcome immunity | ربات اجراکننده از عضویت، قابلیت واقعی، سلامت و flood انتخاب می‌شود"
     },
     {
       "id": "LAW-ANTISPAM-ACTION-06",
       "kind": "law",
       "title": "خطای تلگرام یک جا طبقه‌بندی می‌شود و 429 کل گروه را نگه می‌دارد",
-      "keywords": "اکشن اجرا صف | action worker queue telegram | خطای تلگرام یک جا طبقه‌بندی می‌شود و 429 کل گروه را نگه می‌دارد"
+      "keywords": "اکشن اجرا صف منشأ اطلاع audit outcome مصونیت | action worker queue origin audit outcome immunity | خطای تلگرام یک جا طبقه‌بندی می‌شود و 429 کل گروه را نگه می‌دارد"
     },
     {
       "id": "LAW-ANTISPAM-ACTION-07",
       "kind": "law",
       "title": "تسک زمان‌دار یا کامل انجام می‌شود یا قابل بازیابی می‌ماند",
-      "keywords": "اکشن اجرا صف | action worker queue telegram | تسک زمان‌دار یا کامل انجام می‌شود یا قابل بازیابی می‌ماند"
+      "keywords": "اکشن اجرا صف منشأ اطلاع audit outcome مصونیت | action worker queue origin audit outcome immunity | تسک زمان‌دار یا کامل انجام می‌شود یا قابل بازیابی می‌ماند"
     },
     {
       "id": "LAW-ANTISPAM-ACTION-08",
       "kind": "law",
       "title": "اخطار خودکار دقیقاً یک بار شمرده می‌شود",
-      "keywords": "اکشن اجرا صف | action worker queue telegram | اخطار خودکار دقیقاً یک بار شمرده می‌شود"
+      "keywords": "اکشن اجرا صف منشأ اطلاع audit outcome مصونیت | action worker queue origin audit outcome immunity | اخطار خودکار دقیقاً یک بار شمرده می‌شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-ACTION-09",
+      "kind": "law",
+      "title": "هر اقدام منشأ و لاگ و اطلاع و audit و outcome دارد، اقدام بی‌صدا ممنوع است",
+      "keywords": "اقدام بی‌صدا اطلاع‌رسانی منشأ لاگ audit outcome رکورد اقدام | silent action notification origin log audit outcome action record | هر اقدام منشأ و لاگ و اطلاع و audit و outcome دارد"
     },
     {
       "id": "LAW-ANTISPAM-USERBOT-01",
       "kind": "law",
       "title": "هر slot یک session رمز‌شده با مالک مشخص دارد",
-      "keywords": "یوزربات سشن لاگین | userbot session login | هر slot یک session رمز‌شده با مالک مشخص دارد"
+      "keywords": "یوزربات سشن لاگین اکانت baseprog | userbot session login baseprog account | هر slot یک session رمز‌شده با مالک مشخص دارد"
     },
     {
       "id": "LAW-ANTISPAM-USERBOT-02",
       "kind": "law",
       "title": "لاگین تعاملی به ادمین، مرحله و سؤال مشخص مقید است",
-      "keywords": "یوزربات سشن لاگین | userbot session login | لاگین تعاملی به ادمین، مرحله و سؤال مشخص مقید است"
+      "keywords": "یوزربات سشن لاگین اکانت baseprog | userbot session login baseprog account | لاگین تعاملی به ادمین، مرحله و سؤال مشخص مقید است"
     },
     {
       "id": "LAW-ANTISPAM-USERBOT-03",
       "kind": "law",
       "title": "فرمان به حساب واقعی فقط با هویت صدا زننده، مجوز، سقف نرخ و audit است",
-      "keywords": "یوزربات سشن لاگین | userbot session login | فرمان به حساب واقعی فقط با هویت صدا زننده، مجوز، سقف نرخ و audit است"
+      "keywords": "یوزربات سشن لاگین اکانت baseprog | userbot session login baseprog account | فرمان به حساب واقعی فقط با هویت صدا زننده، مجوز، سقف نرخ و audit است"
     },
     {
       "id": "LAW-ANTISPAM-USERBOT-04",
       "kind": "law",
       "title": "قابلیت و عضویت یوزربات از واقعیت تلگرام خوانده می‌شود، نه حدس",
-      "keywords": "یوزربات سشن لاگین | userbot session login | قابلیت و عضویت یوزربات از واقعیت تلگرام خوانده می‌شود، نه حدس"
+      "keywords": "یوزربات سشن لاگین اکانت baseprog | userbot session login baseprog account | قابلیت و عضویت یوزربات از واقعیت تلگرام خوانده می‌شود، نه حدس"
     },
     {
       "id": "LAW-ANTISPAM-USERBOT-05",
       "kind": "law",
       "title": "شبیه‌ساز زنده فقط روی گروه و حساب مجاز با برگرداندن تضمینی اجرا می‌شود",
-      "keywords": "یوزربات سشن لاگین | userbot session login | شبیه‌ساز زنده فقط روی گروه و حساب مجاز با برگرداندن تضمینی اجرا می‌شود"
+      "keywords": "یوزربات سشن لاگین اکانت baseprog | userbot session login baseprog account | شبیه‌ساز زنده فقط روی گروه و حساب مجاز با برگرداندن تضمینی اجرا می‌شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-BASEPROG-01",
+      "kind": "law",
+      "title": "قانون مصوب baseprog ارجاعی ثبت و اعمال می‌شود و متن مشترک تکثیر نمی‌شود",
+      "keywords": "قانون مصوب baseprog رجیستری ارجاعی نسخه اعمال نیاز مشترک | approved baseprog law registry reference version apply shared need | قانون مصوب baseprog ارجاعی ثبت و اعمال می‌شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-BASEPROG-02",
+      "kind": "law",
+      "title": "اجاره اختصاصی اکانت تلگرامی از baseprog، در مدت اجاره به دیگری داده نمی‌شود",
+      "keywords": "اجاره اختصاصی اکانت تلگرامی baseprog انقضا لغو نشست | exclusive telegram account lease baseprog expiry revoke session | اجاره اختصاصی اکانت تلگرامی از baseprog"
     },
     {
       "id": "LAW-ANTISPAM-REGISTRY-01",
@@ -393,8 +411,8 @@
     {
       "id": "LAW-ANTISPAM-EXTERNAL-01",
       "kind": "law",
-      "title": "هر داده بیرونی منبع، TTL، تازگی و رفتار نبودن دارد",
-      "keywords": "داده بیرونی قیمت هوا | external data price weather | هر داده بیرونی منبع، TTL، تازگی و رفتار نبودن دارد"
+      "title": "داده بیرونی منبع و تازگی دارد و نیاز مشترک مقصدش baseprog است",
+      "keywords": "داده بیرونی قیمت طلا نرخ هوا currency weather baseprog | external data price gold rate weather currency baseprog | داده بیرونی منبع و تازگی دارد و نیاز مشترک مقصدش baseprog است"
     },
     {
       "id": "LAW-ANTISPAM-EXTERNAL-02",
@@ -423,14 +441,14 @@
     {
       "id": "LAW-ANTISPAM-DATA-02",
       "kind": "law",
-      "title": "جدایی گروه در لایه داده enforce می‌شود",
-      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | جدایی گروه در لایه داده enforce می‌شود"
+      "title": "محدوده گروه در query لایه داده بسته می‌شود، اقدام فقط داخل گروه خودش",
+      "keywords": "محدوده گروه جدایی داده group_id federation_id سرایت | group scope data isolation group_id federation_id cross-group | محدوده گروه در query لایه داده بسته می‌شود"
     },
     {
       "id": "LAW-ANTISPAM-DATA-03",
       "kind": "law",
-      "title": "snapshot کش نسخه و گروه را ثابت می‌کند",
-      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | snapshot کش نسخه و گروه را ثابت می‌کند"
+      "title": "snapshot کش گروه و نسخه ترکیبی و سقف سن را ثابت می‌کند",
+      "keywords": "snapshot کش نسخه ترکیبی تنظیمات ادمین سقف سن مصونیت | snapshot cache combined version settings admins max age immunity | snapshot کش گروه و نسخه ترکیبی و سقف سن"
     },
     {
       "id": "LAW-ANTISPAM-DATA-04",
@@ -441,8 +459,8 @@
     {
       "id": "LAW-ANTISPAM-DATA-05",
       "kind": "law",
-      "title": "scheduler durable، dedup درست و fencing کامل",
-      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | scheduler durable، dedup درست و fencing کامل"
+      "title": "scheduler durable با dedup وضعیت‌دار و fencing و نسل VIP",
+      "keywords": "زمان‌بند تسک dedup وضعیت‌دار fencing نسل VIP انقضا | scheduler durable dedup fencing VIP generation expiry | scheduler durable با dedup وضعیت‌دار و fencing و نسل VIP"
     },
     {
       "id": "LAW-ANTISPAM-DATA-06",
@@ -581,6 +599,12 @@
       "kind": "law",
       "title": "تحویل به سرور فقط از مسیر امن و با پشتیبان env",
       "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | تحویل به سرور فقط از مسیر امن و با پشتیبان env"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-11",
+      "kind": "law",
+      "title": "فیک و شبیه‌ساز تلگرام با تمام قابلیت‌ها و چند نقش برای هر سناریو",
+      "keywords": "فیک شبیه‌ساز تلگرام قابلیت چند نقش سناریو checkpoint مسدود | fake telegram simulator capability multi role scenario checkpoint blocked | فیک و شبیه‌ساز تلگرام با تمام قابلیت‌ها و چند نقش"
     },
     {
       "id": "registry",
@@ -940,6 +964,11 @@
       "kind": "registered_in"
     },
     {
+      "from": "LAW-ANTISPAM-ACTION-09",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
       "from": "LAW-ANTISPAM-USERBOT-01",
       "to": "registry",
       "kind": "registered_in"
@@ -961,6 +990,16 @@
     },
     {
       "from": "LAW-ANTISPAM-USERBOT-05",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-BASEPROG-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-BASEPROG-02",
       "to": "registry",
       "kind": "registered_in"
     },
@@ -1130,6 +1169,11 @@
       "kind": "registered_in"
     },
     {
+      "from": "LAW-ANTISPAM-INFRA-11",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
       "from": "pack-board",
       "to": "registry",
       "kind": "reads"
@@ -1176,9 +1220,9 @@
     }
   ],
   "counts": {
-    "nodes": 107,
-    "edges": 106,
-    "laws": 97,
+    "nodes": 111,
+    "edges": 110,
+    "laws": 101,
     "skills": 9
   }
 }

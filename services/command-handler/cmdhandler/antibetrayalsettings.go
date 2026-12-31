@@ -117,10 +117,13 @@ func (h *Handler) applyAntiBetrayalToggle(ctx context.Context, event models.Comm
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, key))
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "antibetrayal_toggle",
 		Metadata: map[string]any{"enabled": enabled, "version": after.Version},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 }
 
 func (h *Handler) applyAntiBetrayalThreshold(ctx context.Context, event models.CommandEvent, lang locale.Lang, maxActions, windowMinutes int) {
@@ -140,14 +143,17 @@ func (h *Handler) applyAntiBetrayalThreshold(ctx context.Context, event models.C
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.antibetrayal_threshold_set",
 		after.Settings.AntiBetrayalMaxActions, after.Settings.AntiBetrayalWindowMinutes))
 
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
+	if err := h.auditRequired(ctx, pgstore.AuditEntry{
 		GroupID: event.ChatID, ActorID: event.UserID, Action: "antibetrayal_threshold",
 		Metadata: map[string]any{
 			"max_actions":    after.Settings.AntiBetrayalMaxActions,
 			"window_minutes": after.Settings.AntiBetrayalWindowMinutes,
 			"version":        after.Version,
 		},
-	})
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, auditFailureText(lang))
+		return
+	}
 }
 
 // showAntiBetraySettings reports the current configuration when «ضد

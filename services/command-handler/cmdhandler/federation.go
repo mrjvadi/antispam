@@ -38,6 +38,15 @@ func (h *Handler) handleNewFedCommand(ctx context.Context, event models.CommandE
 	_, publicID, err := h.pg.CreateFederation(ctx, name, event.UserID)
 	if err != nil {
 		h.log.Error("newfed: create failed", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if err := h.auditOrLog(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, Action: "fed_create",
+		Reason:   fmt.Sprintf("federation %q created", name),
+		Metadata: map[string]any{"producer": producerFederation, "federation_name": name},
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
 		return
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.newfed_done", name, publicID))
@@ -82,6 +91,15 @@ func (h *Handler) handleRenameFedCommand(ctx context.Context, event models.Comma
 	}
 	if err := h.pg.RenameFederation(ctx, fed.ID, name); err != nil {
 		h.log.Error("renamefed: failed", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if err := h.auditOrLog(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, Action: "fed_rename",
+		Reason:   fmt.Sprintf("federation %d renamed to %q", fed.ID, name),
+		Metadata: map[string]any{"producer": producerFederation, "federation_id": fed.ID},
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
 		return
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.renamefed_done", name))
@@ -117,8 +135,54 @@ func (h *Handler) handleJoinFedCommand(ctx context.Context, event models.Command
 		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.joinfed_not_found"))
 		return
 	}
+	// Court category 2: joinfed without the federation owner/manager's
+	// approval must not complete membership — a leaked code must not
+	// pull a group under another federation's fban fan-out. There is
+	// no pending-join store yet (pgstore is outside this change), so
+	// the nearest correct interim is: only a federation owner/admin
+	// completes the join here; anyone else's attempt is recorded as
+	// an audited join REQUEST, the federation owner is notified, and
+	// membership does not change. A durable pending-join table with
+	// an approve action is the store-side follow-up.
+	isFedAdmin, err := h.pg.IsFederationAdmin(ctx, fed.ID, event.UserID)
+	if err != nil {
+		h.log.Warn("joinfed: federation admin check failed — refusing (fail-closed)", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if !isFedAdmin {
+		if err := h.auditOrLog(ctx, pgstore.AuditEntry{
+			GroupID: event.ChatID, ActorID: event.UserID, TargetID: fed.OwnerID, Action: "fed_join_request",
+			Reason:   fmt.Sprintf("join requested for federation %d (%s); awaiting owner/manager approval", fed.ID, fed.Name),
+			Metadata: map[string]any{"producer": producerFederation, "federation_id": fed.ID, "outcome": "pending_approval"},
+		}); err != nil {
+			h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+			return
+		}
+		// Notify the federation owner (private chat id == user id),
+		// pinned to the bot this command arrived on when known.
+		if botID, has := resolveBotIDFromLabel(event.BotLabel); has && fed.OwnerID != 0 {
+			notice := models.ActionRequest{
+				GroupID: fed.OwnerID, Action: models.ActionSendMessage, BotID: botID,
+				Reason:   fmt.Sprintf("درخواست پیوستن گروه %d به فدراسیون «%s» ثبت شد و منتظر تایید شماست؛ عضویت هنوز انجام نشده است.", event.ChatID, fed.Name),
+				Producer: producerFederation, ActorID: event.UserID,
+			}
+			h.publishBestEffort(ctx, notice.ActionSubject(), notice)
+		}
+		h.replyAndCleanup(ctx, event, "درخواست پیوستن ثبت شد و برای مالک فدراسیون ارسال شد؛ عضویت فقط بعد از تایید مالک/مدیر فدراسیون کامل می‌شود.")
+		return
+	}
 	if err := h.pg.JoinFederation(ctx, fed.ID, event.ChatID, event.UserID); err != nil {
 		h.log.Error("joinfed: failed", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if err := h.auditOrLog(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, Action: "fed_join",
+		Reason:   fmt.Sprintf("group joined federation %d (%s) by federation owner/admin", fed.ID, fed.Name),
+		Metadata: map[string]any{"producer": producerFederation, "federation_id": fed.ID},
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
 		return
 	}
 	h.replyAndCleanup(ctx, event, locale.TSafeHTML(lang, "cmd.joinfed_done", fed.Name))
@@ -136,6 +200,15 @@ func (h *Handler) handleLeaveFedCommand(ctx context.Context, event models.Comman
 	}
 	if err := h.pg.LeaveFederation(ctx, event.ChatID); err != nil {
 		h.log.Error("leavefed: failed", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if err := h.auditOrLog(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, Action: "fed_leave",
+		Reason:   fmt.Sprintf("group left federation %d (%s)", fed.ID, fed.Name),
+		Metadata: map[string]any{"producer": producerFederation, "federation_id": fed.ID},
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
 		return
 	}
 	h.replyAndCleanup(ctx, event, locale.TSafeHTML(lang, "cmd.leavefed_done", fed.Name))
@@ -201,6 +274,15 @@ func (h *Handler) handleAddFedAdminCommand(ctx context.Context, event models.Com
 	}
 	if err := h.pg.AddFederationAdmin(ctx, fed.ID, targetID, event.UserID); err != nil {
 		h.log.Error("addfedadmin: failed", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if err := h.auditOrLog(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "fed_admin_add",
+		Reason:   fmt.Sprintf("federation %d admin added", fed.ID),
+		Metadata: map[string]any{"producer": producerFederation, "federation_id": fed.ID},
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
 		return
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.addfedadmin_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
@@ -219,6 +301,15 @@ func (h *Handler) handleRemoveFedAdminCommand(ctx context.Context, event models.
 	}
 	if err := h.pg.RemoveFederationAdmin(ctx, fed.ID, targetID); err != nil {
 		h.log.Error("removefedadmin: failed", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
+		return
+	}
+	if err := h.auditOrLog(ctx, pgstore.AuditEntry{
+		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "fed_admin_remove",
+		Reason:   fmt.Sprintf("federation %d admin removed", fed.ID),
+		Metadata: map[string]any{"producer": producerFederation, "federation_id": fed.ID},
+	}); err != nil {
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
 		return
 	}
 	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.removefedadmin_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID))))
@@ -265,19 +356,28 @@ func (h *Handler) handleFBanCommand(ctx context.Context, event models.CommandEve
 		return
 	}
 
-	if err := h.pg.FBan(ctx, fed.ID, targetID, event.UserID, reason); err != nil {
-		h.log.Error("fban: record failed", logger.Error(err))
-		return
+	// Per-destination immunity gate + honest counts (fix-COURT.md
+	// §1.2): a target who is VIP/admin/creator in a destination group
+	// is refused there, and the reply reports succeeded/refused/
+	// failed, never attempts. The durable federation-ban record is
+	// written only when at least one group accepted the ban.
+	res := h.fanOutChecked(ctx, groupIDs, models.ActionBan, targetID, event.UserID, 0, reason, producerFederation, fmt.Sprintf("cmd:%d:%d:%s", event.ChatID, event.MessageID, event.Command), true)
+	recordNote := ""
+	if res.Succeeded > 0 {
+		if err := h.pg.FBan(ctx, fed.ID, targetID, event.UserID, reason); err != nil {
+			h.log.Error("fban: record failed", logger.Error(err))
+			recordNote = " [federation ban record failed]"
+		}
 	}
-	for _, gid := range groupIDs {
-		req := models.ActionRequest{GroupID: gid, UserID: targetID, Action: models.ActionBan, Reason: reason}
-		h.publishBestEffort(ctx, req.ActionSubject(), req)
+	auditErr := h.auditFanout(ctx, event.ChatID, event.UserID, targetID, "fban", producerFederation,
+		fmt.Sprintf("federation %d ban: %s%s", fed.ID, reason, recordNote), res)
+	text := locale.T(lang, "cmd.fban_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), res.Succeeded) +
+		"\n" + fanoutSummaryText(lang, res)
+	if auditErr != nil {
+		h.log.Error("fban: audit write failed", logger.Error(auditErr))
+		text += "\nهشدار: رکورد حسابرسی این اقدام نوشته نشد."
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.fban_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), len(groupIDs)))
-	_ = h.pg.WriteAuditLog(ctx, pgstore.AuditEntry{
-		GroupID: event.ChatID, ActorID: event.UserID, TargetID: targetID, Action: "fban",
-		Reason: fmt.Sprintf("federation %d ban across %d groups: %s", fed.ID, len(groupIDs), reason),
-	})
+	h.replyAndCleanup(ctx, event, text)
 }
 
 func (h *Handler) handleUnFBanCommand(ctx context.Context, event models.CommandEvent) {
@@ -298,13 +398,20 @@ func (h *Handler) handleUnFBanCommand(ctx context.Context, event models.CommandE
 	}
 	if err := h.pg.UnFBan(ctx, fed.ID, targetID); err != nil {
 		h.log.Error("unfban: record failed", logger.Error(err))
+		h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.panel_error"))
 		return
 	}
-	for _, gid := range groupIDs {
-		req := models.ActionRequest{GroupID: gid, UserID: targetID, Action: models.ActionUnban}
-		h.publishBestEffort(ctx, req.ActionSubject(), req)
+	res := h.fanOutChecked(ctx, groupIDs, models.ActionUnban, targetID, event.UserID, 0,
+		fmt.Sprintf("federation %d unban by %d", fed.ID, event.UserID), producerFederation, fmt.Sprintf("cmd:%d:%d:%s", event.ChatID, event.MessageID, event.Command), false)
+	auditErr := h.auditFanout(ctx, event.ChatID, event.UserID, targetID, "unfban", producerFederation,
+		fmt.Sprintf("federation %d unban", fed.ID), res)
+	text := locale.T(lang, "cmd.unfban_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), res.Succeeded) +
+		"\n" + fanoutSummaryText(lang, res)
+	if auditErr != nil {
+		h.log.Error("unfban: audit write failed", logger.Error(auditErr))
+		text += "\nهشدار: رکورد حسابرسی این اقدام نوشته نشد."
 	}
-	h.replyAndCleanup(ctx, event, locale.T(lang, "cmd.unfban_done", locale.Mention(targetID, h.userLabel(ctx, event.ChatID, targetID)), len(groupIDs)))
+	h.replyAndCleanup(ctx, event, text)
 }
 
 func (h *Handler) handleFedBansCommand(ctx context.Context, event models.CommandEvent) {
