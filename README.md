@@ -511,3 +511,21 @@ For a live integration run:
 make infra
 make test-integration
 ```
+
+## قوانین پروژه و گراف (RulesSkill)
+
+بسته قوانین RulesSkill داخل خود پروژه است و پروژه به مخزن جدا نیاز ندارد:
+`rules-skill/` (قوانین کلی، 9 اسکیل pack-*، قالب‌ها و سازنده گراف، از
+commit 6660b44 مخزن RulesSkill). قوانین خاص همین پروژه از خود کد نوشته شده‌اند
+و در `laws/` هستند: `laws/PROJECT.md` برگه پروژه، `laws/LAWS.md` رجیستری
+97 قانون (78 approved و 19 draft)، گراف `laws/GRAPH.md` و `laws/GRAPH.json`
+و گزارش منشی و دادگاه و تصمیم‌های مالک در `laws/reports/`.
+
+قبل از هر کار گراف و قوانین حاکم خوانده می‌شوند. ساخت و پرس‌وجوی گراف از
+ریشه مخزن:
+
+```bash
+python3 rules-skill/tools/graph_build.py --project laws --skills rules-skill/skills
+python3 rules-skill/tools/graph_query.py --project laws "گیت ورود کپچا"
+python3 rules-skill/tools/graph_query.py --project laws "join gate captcha"
+```

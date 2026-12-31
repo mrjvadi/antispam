@@ -1,0 +1,115 @@
+# گراف پروژه
+
+- گره: 107
+- قانون: 97
+- اسکیل: 9
+- یال: 106
+
+## گره‌ها
+- `LAW-ANTISPAM-INGRESS-01` (law) — gateway فقط درِ ورودی است، قاضی نیست
+- `LAW-ANTISPAM-INGRESS-02` (law) — پذیرش webhook: اول انتشار بادوام، بعد 200
+- `LAW-ANTISPAM-INGRESS-03` (law) — polling: offset فقط بعد از انتشار جلو می‌رود
+- `LAW-ANTISPAM-INGRESS-04` (law) — یک گروه، یک ربات ورودی؛ bypass فقط فهرست صریح
+- `LAW-ANTISPAM-BUS-01` (law) — یک استریم، انتشار با ack، تحویل at-least-once
+- `LAW-ANTISPAM-DISPATCH-01` (law) — dedup قبل از کار، Ack/Nak/Term با معنای ثابت
+- `LAW-ANTISPAM-DISPATCH-02` (law) — ترجمه آپدیت به رویداد تایپ‌دار، یک جدول مسیریابی
+- `LAW-ANTISPAM-DISPATCH-03` (law) — قفل ساختاری در dispatcher، اجرا هرگز در dispatcher
+- `LAW-ANTISPAM-DISPATCH-04` (law) — callback داده قرارداد است و شکلش سخت چک می‌شود
+- `LAW-ANTISPAM-EVENTS-01` (law) — chat action یک بار پردازش می‌شود و خطای انتشار retry دارد
+- `LAW-ANTISPAM-EVENTS-02` (law) — گیت ورود: mute اول، unmute فقط وقتی همه گیت‌ها تمام شدند
+- `LAW-ANTISPAM-EVENTS-03` (law) — درخواست عضویت: approve پیش‌فرض، gate فقط با تنظیم گروه
+- `LAW-ANTISPAM-EVENTS-04` (law) — رجیستری ربات و ادمین از رویداد عضویت حقیقت می‌گیرد
+- `LAW-ANTISPAM-ORCH-01` (law) — سوکت Docker فقط این‌جا و فقط 3 عملیات
+- `LAW-ANTISPAM-SHARED-01` (law) — مدل و subject یک جا، envelope برای همه یا هیچ‌کدام
+- `LAW-ANTISPAM-SHARED-02` (law) — bootstrap یکسان، config صریح، dead-letter قبل از Term
+- `LAW-ANTISPAM-DETECT-01` (law) — دروازه آنتی‌اسپم و مصونیت قبل از هر اقدام خودکار
+- `LAW-ANTISPAM-RULE-01` (law) — قانون خالص، تخلف با سیاست و severity
+- `LAW-ANTISPAM-RULE-02` (law) — قفل‌ها، آستانه پیش‌فرض و استثنای داخل قانون
+- `LAW-ANTISPAM-FINGERPRINT-01` (law) — fingerprint دقیق و دامنه، تشخیص بین‌گروهی بدون بن
+- `LAW-ANTISPAM-BEHAVIOR-01` (law) — سیگنال رفتار بدون متن خام و بدون تصمیم
+- `LAW-ANTISPAM-TABCHI-01` (law) — تبچی: شواهد محدود، تایید جدا، اجرای فقط در گروه خواهان
+- `LAW-ANTISPAM-LEARN-01` (law) — یادگیری فقط پیشنهاد، با دروازه نمونه و رضایت سراسری
+- `LAW-ANTISPAM-SYBIL-01` (law) — ضد رید عضویت و بازگشایی زمان‌بندی‌شده
+- `LAW-ANTISPAM-NSFW-01` (law) — NSFW رسانه: مدل واقعی یا هیچ، سیاست گروه حاکم
+- `LAW-ANTISPAM-NSFW-02` (law) — پروفایل اسکم/پورن و بن سراسری
+- `LAW-ANTISPAM-REVIEW-01` (law) — کم‌اطمینان به صف بازبینی، نه اکشن و نه گم‌شدن
+- `LAW-ANTISPAM-DRYRUN-01` (law) — dry-run یعنی بدون اثر واقعی، یا اسمش عوض شود
+- `LAW-ANTISPAM-DSL-01` (law) — قانون پویا محدود، خراب جدا، زنده فقط با چرخه عمر کامل
+- `LAW-ANTISPAM-GROUPINTEL-01` (law) — هوش گروه تحلیلی غیرحیاتی و بدون متن
+- `LAW-ANTISPAM-FEATURES-01` (law) — کلید سراسری قابلیت باید اجرا را هم ببندد
+- `LAW-ANTISPAM-EVIDENCE-01` (law) — مدرک و آرشیو: فقط متخلف، با نگهداری صریح
+- `LAW-ANTISPAM-DELIVERY-01` (law) — تحویل دوباره نباید اقدام را گم یا دوبرابر کند
+- `LAW-ANTISPAM-CONFIG-01` (law) — پیکربندی اعلام‌شده باید همان پیکربندی حاکم باشد
+- `LAW-ANTISPAM-REPLAY-01` (law) — شبیه‌سازی قفل کران پایین است، نه عدد قطعی
+- `LAW-ANTISPAM-CMD-01` (law) — شناسه فرمان یکی است، کلمه فرمان داده است
+- `LAW-ANTISPAM-CMD-02` (law) — ترتیب گیت فرمان ثابت است و رد شدن فرمان بی‌صداست
+- `LAW-ANTISPAM-CMD-03` (law) — capability نام‌دار است و سه دور زدن صریح دارد
+- `LAW-ANTISPAM-SETUP-01` (law) — setup گروه تازه آزاد، اجرای دوباره بی‌اثر، reinstall مخرب و صریح
+- `LAW-ANTISPAM-PANEL-01` (law) — هر کلیک پنل دوباره مجاز می‌شود و toggle مالکی از پنل گروه بسته است
+- `LAW-ANTISPAM-PANEL-02` (law) — پنل ویرایش همان پیام است و دکمه کهنه روی وضعیت تازه عمل نمی‌کند
+- `LAW-ANTISPAM-PANEL-03` (law) — پنل پی‌وی گروه را از callback باور نمی‌کند
+- `LAW-ANTISPAM-PANEL-04` (law) — superpanel سطح مالک است و root از superadmin جداست
+- `LAW-ANTISPAM-GATE-01` (law) — تنظیم گیت ورود یک جا دیده می‌شود، اجرا بیرون فرمان است
+- `LAW-ANTISPAM-FED-01` (law) — فدراسیون مجوز دو لایه و فن‌اوت سقف‌دار دارد
+- `LAW-ANTISPAM-NOTES-01` (law) — نوت و فیلتر خواندنشان عمومی و نوشتنشان ادمینی است
+- `LAW-ANTISPAM-SCHED-01` (law) — پست زمان‌بندی مالک گروه خودش است
+- `LAW-ANTISPAM-POINTS-01` (law) — امتیاز و قرعه سرگرمی جدا از مدیریت و بدون پول است
+- `LAW-ANTISPAM-TEXT-01` (law) — متن از کاتالوگ می‌آید و fa مرجع fallback است
+- `LAW-ANTISPAM-ENGINE-01` (law) — موتور اعلانی روی همان handler می‌نشیند و نبودنش محصول را نمی‌خواباند
+- `LAW-ANTISPAM-CONFIRM-01` (law) — کار مخرب یا سراسری تایید دوم می‌خواهد
+- `LAW-ANTISPAM-ACTION-01` (law) — صف action یک اجراکننده دارد، اجرای مستقیم بیرون صف استثنای نام‌دار است
+- `LAW-ANTISPAM-ACTION-02` (law) — سرنوشت هر پیام صف دقیقاً یکی است: Ack، Nak با تأخیر، Term با dead-letter
+- `LAW-ANTISPAM-ACTION-03` (law) — idempotency بر اساس معنای خود action است، نه یک کلید عمومی
+- `LAW-ANTISPAM-ACTION-04` (law) — aggregation نباید هیچ قاعده‌ای از مسیر عادی را دور بزند
+- `LAW-ANTISPAM-ACTION-05` (law) — ربات اجراکننده از عضویت، قابلیت واقعی، سلامت و flood انتخاب می‌شود
+- `LAW-ANTISPAM-ACTION-06` (law) — خطای تلگرام یک جا طبقه‌بندی می‌شود و 429 کل گروه را نگه می‌دارد
+- `LAW-ANTISPAM-ACTION-07` (law) — تسک زمان‌دار یا کامل انجام می‌شود یا قابل بازیابی می‌ماند
+- `LAW-ANTISPAM-ACTION-08` (law) — اخطار خودکار دقیقاً یک بار شمرده می‌شود
+- `LAW-ANTISPAM-USERBOT-01` (law) — هر slot یک session رمز‌شده با مالک مشخص دارد
+- `LAW-ANTISPAM-USERBOT-02` (law) — لاگین تعاملی به ادمین، مرحله و سؤال مشخص مقید است
+- `LAW-ANTISPAM-USERBOT-03` (law) — فرمان به حساب واقعی فقط با هویت صدا زننده، مجوز، سقف نرخ و audit است
+- `LAW-ANTISPAM-USERBOT-04` (law) — قابلیت و عضویت یوزربات از واقعیت تلگرام خوانده می‌شود، نه حدس
+- `LAW-ANTISPAM-USERBOT-05` (law) — شبیه‌ساز زنده فقط روی گروه و حساب مجاز با برگرداندن تضمینی اجرا می‌شود
+- `LAW-ANTISPAM-REGISTRY-01` (law) — Postgres حقیقت عضویت است، Redis کش و سلامت است، نامعلوم یعنی نامعلوم
+- `LAW-ANTISPAM-EXTERNAL-01` (law) — هر داده بیرونی منبع، TTL، تازگی و رفتار نبودن دارد
+- `LAW-ANTISPAM-EXTERNAL-02` (law) — فرمان utility پیش از اجرا از تنظیمات گروه رد می‌شود و خطا یعنی بسته
+- `LAW-ANTISPAM-LOCALE-01` (law) — locale-service تنها منتشرکننده کاتالوگ است و زمان انتشار قرارداد دارد
+- `LAW-ANTISPAM-TELEGRAM-01` (law) — نسخه Bot API و فیلدهای مجوز یک منبع مشترک دارند
+- `LAW-ANTISPAM-DATA-01` (law) — یک منبع حقیقت برای هر داده
+- `LAW-ANTISPAM-DATA-02` (law) — جدایی گروه در لایه داده enforce می‌شود
+- `LAW-ANTISPAM-DATA-03` (law) — snapshot کش نسخه و گروه را ثابت می‌کند
+- `LAW-ANTISPAM-DATA-04` (law) — migration فقط جلو می‌رود و قابل اثبات است
+- `LAW-ANTISPAM-DATA-05` (law) — scheduler durable، dedup درست و fencing کامل
+- `LAW-ANTISPAM-DATA-06` (law) — ماشین وضعیت فقط با گذار مجاز و مالک درست
+- `LAW-ANTISPAM-DATA-07` (law) — idempotency و uncertain یعنی reconcile، نه retry کور
+- `LAW-ANTISPAM-DATA-08` (law) — نگهداری داده حساس سقف و دلیل دارد
+- `LAW-ANTISPAM-SEC-01` (law) — ورودی نامطمئن از inputguard و detector secret رد می‌شود
+- `LAW-ANTISPAM-SEC-02` (law) — securitypolicy باید enforcement داشته باشد، نه فقط registry
+- `LAW-ANTISPAM-SEC-03` (law) — لاگ و trace و متریک محتوای خام ندارند
+- `LAW-ANTISPAM-SEC-04` (law) — credential ذخیره‌شده و انتقال رمزنگاری‌شده تعیین تکلیف دارد
+- `LAW-ANTISPAM-SEC-05` (law) — کلید Redis تایپ‌دار، محدود و دارای TTL است
+- `LAW-ANTISPAM-SEC-06` (law) — endpoint بیرونی مقصد و پاسخ محدود دارد
+- `LAW-ANTISPAM-SET-01` (law) — تنظیمات نسخه، default و ارتقای امن دارد
+- `LAW-ANTISPAM-SET-02` (law) — catalog قفل و پروفایل یا اجرایی‌اند یا حذف می‌شوند
+- `LAW-ANTISPAM-SET-03` (law) — backup به گروه هدف بسته و قابل اعتماد است
+- `LAW-ANTISPAM-SET-04` (law) — capability نام‌دار و کمترین مجوز لازم
+- `LAW-ANTISPAM-INFRA-01` (law) — یک باینری، انتخاب سرویس با SERVICE، سیم‌کشی کامل در work.go
+- `LAW-ANTISPAM-INFRA-02` (law) — workspace چندماژولی و تست ماژول‌به‌ماژول با race
+- `LAW-ANTISPAM-INFRA-03` (law) — secret فقط از محیط بیرونی، هرگز در مخزن و image و manifest
+- `LAW-ANTISPAM-INFRA-04` (law) — پورت عمومی فقط edge؛ بقیه loopback یا داخل شبکه
+- `LAW-ANTISPAM-INFRA-05` (law) — سقف منابع و restart برای هر کانتینر؛ یک کانتینر فراری میزبان را نمی‌خواباند
+- `LAW-ANTISPAM-INFRA-06` (law) — image یکسان و حداقلی؛ داده لازم کنار باینری
+- `LAW-ANTISPAM-INFRA-07` (law) — observability هر سرویس: متریک، سلامت، هشدار، داشبورد
+- `LAW-ANTISPAM-INFRA-08` (law) — تست واحد بدون سرویس، تست یکپارچه با skip صریح، و سبزی CI به معنای اجرای یکپارچه نیست
+- `LAW-ANTISPAM-INFRA-09` (law) — منبع واحد متن و فرمان در config و mirror مکانیکی با نگهبان تست
+- `LAW-ANTISPAM-INFRA-10` (law) — تحویل به سرور فقط از مسیر امن و با پشتیبان env
+- `registry` (registry) — laws
+- `pack-board` (skill) — pack-board
+- `pack-court` (skill) — pack-court
+- `pack-graph` (skill) — pack-graph
+- `pack-inspector` (skill) — pack-inspector
+- `pack-models` (skill) — pack-models
+- `pack-project-onboarding` (skill) — pack-project-onboarding
+- `pack-rules` (skill) — pack-rules
+- `pack-secretaries` (skill) — pack-secretaries
+- `pack-specialists` (skill) — pack-specialists

@@ -1,0 +1,1184 @@
+{
+  "nodes": [
+    {
+      "id": "LAW-ANTISPAM-INGRESS-01",
+      "kind": "law",
+      "title": "gateway فقط درِ ورودی است، قاضی نیست",
+      "keywords": "ورودی گیت‌وی وب‌هوک | ingress gateway webhook polling | gateway فقط درِ ورودی است، قاضی نیست"
+    },
+    {
+      "id": "LAW-ANTISPAM-INGRESS-02",
+      "kind": "law",
+      "title": "پذیرش webhook: اول انتشار بادوام، بعد 200",
+      "keywords": "ورودی گیت‌وی وب‌هوک | ingress gateway webhook polling | پذیرش webhook: اول انتشار بادوام، بعد 200"
+    },
+    {
+      "id": "LAW-ANTISPAM-INGRESS-03",
+      "kind": "law",
+      "title": "polling: offset فقط بعد از انتشار جلو می‌رود",
+      "keywords": "ورودی گیت‌وی وب‌هوک | ingress gateway webhook polling | polling: offset فقط بعد از انتشار جلو می‌رود"
+    },
+    {
+      "id": "LAW-ANTISPAM-INGRESS-04",
+      "kind": "law",
+      "title": "یک گروه، یک ربات ورودی؛ bypass فقط فهرست صریح",
+      "keywords": "ورودی گیت‌وی وب‌هوک | ingress gateway webhook polling | یک گروه، یک ربات ورودی؛ bypass فقط فهرست صریح"
+    },
+    {
+      "id": "LAW-ANTISPAM-BUS-01",
+      "kind": "law",
+      "title": "یک استریم، انتشار با ack، تحویل at-least-once",
+      "keywords": "استریم ناتس رویداد | nats jetstream bus events | یک استریم، انتشار با ack، تحویل at-least-once"
+    },
+    {
+      "id": "LAW-ANTISPAM-DISPATCH-01",
+      "kind": "law",
+      "title": "dedup قبل از کار، Ack/Nak/Term با معنای ثابت",
+      "keywords": "دیسپچر مسیریابی تکرار | dispatcher routing dedup | dedup قبل از کار، Ack/Nak/Term با معنای ثابت"
+    },
+    {
+      "id": "LAW-ANTISPAM-DISPATCH-02",
+      "kind": "law",
+      "title": "ترجمه آپدیت به رویداد تایپ‌دار، یک جدول مسیریابی",
+      "keywords": "دیسپچر مسیریابی تکرار | dispatcher routing dedup | ترجمه آپدیت به رویداد تایپ‌دار، یک جدول مسیریابی"
+    },
+    {
+      "id": "LAW-ANTISPAM-DISPATCH-03",
+      "kind": "law",
+      "title": "قفل ساختاری در dispatcher، اجرا هرگز در dispatcher",
+      "keywords": "دیسپچر مسیریابی تکرار | dispatcher routing dedup | قفل ساختاری در dispatcher، اجرا هرگز در dispatcher"
+    },
+    {
+      "id": "LAW-ANTISPAM-DISPATCH-04",
+      "kind": "law",
+      "title": "callback داده قرارداد است و شکلش سخت چک می‌شود",
+      "keywords": "دیسپچر مسیریابی تکرار | dispatcher routing dedup | callback داده قرارداد است و شکلش سخت چک می‌شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-EVENTS-01",
+      "kind": "law",
+      "title": "chat action یک بار پردازش می‌شود و خطای انتشار retry دارد",
+      "keywords": "رویداد عضویت گیت ورود | events membership join gate | chat action یک بار پردازش می‌شود و خطای انتشار retry دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-EVENTS-02",
+      "kind": "law",
+      "title": "گیت ورود: mute اول، unmute فقط وقتی همه گیت‌ها تمام شدند",
+      "keywords": "رویداد عضویت گیت ورود | events membership join gate | گیت ورود: mute اول، unmute فقط وقتی همه گیت‌ها تمام شدند"
+    },
+    {
+      "id": "LAW-ANTISPAM-EVENTS-03",
+      "kind": "law",
+      "title": "درخواست عضویت: approve پیش‌فرض، gate فقط با تنظیم گروه",
+      "keywords": "رویداد عضویت گیت ورود | events membership join gate | درخواست عضویت: approve پیش‌فرض، gate فقط با تنظیم گروه"
+    },
+    {
+      "id": "LAW-ANTISPAM-EVENTS-04",
+      "kind": "law",
+      "title": "رجیستری ربات و ادمین از رویداد عضویت حقیقت می‌گیرد",
+      "keywords": "رویداد عضویت گیت ورود | events membership join gate | رجیستری ربات و ادمین از رویداد عضویت حقیقت می‌گیرد"
+    },
+    {
+      "id": "LAW-ANTISPAM-ORCH-01",
+      "kind": "law",
+      "title": "سوکت Docker فقط این‌جا و فقط 3 عملیات",
+      "keywords": "ارکستریتور داکر | orchestrator docker socket | سوکت Docker فقط این‌جا و فقط 3 عملیات"
+    },
+    {
+      "id": "LAW-ANTISPAM-SHARED-01",
+      "kind": "law",
+      "title": "مدل و subject یک جا، envelope برای همه یا هیچ‌کدام",
+      "keywords": "مشترک قرارداد مدل | shared contract models bootstrap | مدل و subject یک جا، envelope برای همه یا هیچ‌کدام"
+    },
+    {
+      "id": "LAW-ANTISPAM-SHARED-02",
+      "kind": "law",
+      "title": "bootstrap یکسان، config صریح، dead-letter قبل از Term",
+      "keywords": "مشترک قرارداد مدل | shared contract models bootstrap | bootstrap یکسان، config صریح، dead-letter قبل از Term"
+    },
+    {
+      "id": "LAW-ANTISPAM-DETECT-01",
+      "kind": "law",
+      "title": "دروازه آنتی‌اسپم و مصونیت قبل از هر اقدام خودکار",
+      "keywords": "تشخیص اسپم مصونیت | spam detection immunity | دروازه آنتی‌اسپم و مصونیت قبل از هر اقدام خودکار"
+    },
+    {
+      "id": "LAW-ANTISPAM-RULE-01",
+      "kind": "law",
+      "title": "قانون خالص، تخلف با سیاست و severity",
+      "keywords": "قانون قفل شدت | rule lock severity | قانون خالص، تخلف با سیاست و severity"
+    },
+    {
+      "id": "LAW-ANTISPAM-RULE-02",
+      "kind": "law",
+      "title": "قفل‌ها، آستانه پیش‌فرض و استثنای داخل قانون",
+      "keywords": "قانون قفل شدت | rule lock severity | قفل‌ها، آستانه پیش‌فرض و استثنای داخل قانون"
+    },
+    {
+      "id": "LAW-ANTISPAM-FINGERPRINT-01",
+      "kind": "law",
+      "title": "fingerprint دقیق و دامنه، تشخیص بین‌گروهی بدون بن",
+      "keywords": "اثر انگشت بین گروهی | fingerprint cross group | fingerprint دقیق و دامنه، تشخیص بین‌گروهی بدون بن"
+    },
+    {
+      "id": "LAW-ANTISPAM-BEHAVIOR-01",
+      "kind": "law",
+      "title": "سیگنال رفتار بدون متن خام و بدون تصمیم",
+      "keywords": "رفتار امتیاز ریسک | behavior risk score | سیگنال رفتار بدون متن خام و بدون تصمیم"
+    },
+    {
+      "id": "LAW-ANTISPAM-TABCHI-01",
+      "kind": "law",
+      "title": "تبچی: شواهد محدود، تایید جدا، اجرای فقط در گروه خواهان",
+      "keywords": "تبچی بن | tabchi ban evidence | تبچی: شواهد محدود، تایید جدا، اجرای فقط در گروه خواهان"
+    },
+    {
+      "id": "LAW-ANTISPAM-LEARN-01",
+      "kind": "law",
+      "title": "یادگیری فقط پیشنهاد، با دروازه نمونه و رضایت سراسری",
+      "keywords": "یادگیری پیشنهاد | learning suggestion | یادگیری فقط پیشنهاد، با دروازه نمونه و رضایت سراسری"
+    },
+    {
+      "id": "LAW-ANTISPAM-SYBIL-01",
+      "kind": "law",
+      "title": "ضد رید عضویت و بازگشایی زمان‌بندی‌شده",
+      "keywords": "ضد رید عضویت | anti raid sybil join burst | ضد رید عضویت و بازگشایی زمان‌بندی‌شده"
+    },
+    {
+      "id": "LAW-ANTISPAM-NSFW-01",
+      "kind": "law",
+      "title": "NSFW رسانه: مدل واقعی یا هیچ، سیاست گروه حاکم",
+      "keywords": "محتوای نامناسب مدل | nsfw model profile | NSFW رسانه: مدل واقعی یا هیچ، سیاست گروه حاکم"
+    },
+    {
+      "id": "LAW-ANTISPAM-NSFW-02",
+      "kind": "law",
+      "title": "پروفایل اسکم/پورن و بن سراسری",
+      "keywords": "محتوای نامناسب مدل | nsfw model profile | پروفایل اسکم/پورن و بن سراسری"
+    },
+    {
+      "id": "LAW-ANTISPAM-REVIEW-01",
+      "kind": "law",
+      "title": "کم‌اطمینان به صف بازبینی، نه اکشن و نه گم‌شدن",
+      "keywords": "صف بازبینی | review queue confidence | کم‌اطمینان به صف بازبینی، نه اکشن و نه گم‌شدن"
+    },
+    {
+      "id": "LAW-ANTISPAM-DRYRUN-01",
+      "kind": "law",
+      "title": "dry-run یعنی بدون اثر واقعی، یا اسمش عوض شود",
+      "keywords": "حالت آزمایشی | dry run simulation | dry-run یعنی بدون اثر واقعی، یا اسمش عوض شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-DSL-01",
+      "kind": "law",
+      "title": "قانون پویا محدود، خراب جدا، زنده فقط با چرخه عمر کامل",
+      "keywords": "قانون پویا | dynamic rule dsl | قانون پویا محدود، خراب جدا، زنده فقط با چرخه عمر کامل"
+    },
+    {
+      "id": "LAW-ANTISPAM-GROUPINTEL-01",
+      "kind": "law",
+      "title": "هوش گروه تحلیلی غیرحیاتی و بدون متن",
+      "keywords": "هوش گروه | group intelligence profile | هوش گروه تحلیلی غیرحیاتی و بدون متن"
+    },
+    {
+      "id": "LAW-ANTISPAM-FEATURES-01",
+      "kind": "law",
+      "title": "کلید سراسری قابلیت باید اجرا را هم ببندد",
+      "keywords": "کلید قابلیت | feature flag toggle | کلید سراسری قابلیت باید اجرا را هم ببندد"
+    },
+    {
+      "id": "LAW-ANTISPAM-EVIDENCE-01",
+      "kind": "law",
+      "title": "مدرک و آرشیو: فقط متخلف، با نگهداری صریح",
+      "keywords": "مدرک آرشیو | evidence archive retention | مدرک و آرشیو: فقط متخلف، با نگهداری صریح"
+    },
+    {
+      "id": "LAW-ANTISPAM-DELIVERY-01",
+      "kind": "law",
+      "title": "تحویل دوباره نباید اقدام را گم یا دوبرابر کند",
+      "keywords": "تحویل دوباره | redelivery retry ack | تحویل دوباره نباید اقدام را گم یا دوبرابر کند"
+    },
+    {
+      "id": "LAW-ANTISPAM-CONFIG-01",
+      "kind": "law",
+      "title": "پیکربندی اعلام‌شده باید همان پیکربندی حاکم باشد",
+      "keywords": "پیکربندی محیط | config env knob | پیکربندی اعلام‌شده باید همان پیکربندی حاکم باشد"
+    },
+    {
+      "id": "LAW-ANTISPAM-REPLAY-01",
+      "kind": "law",
+      "title": "شبیه‌سازی قفل کران پایین است، نه عدد قطعی",
+      "keywords": "شبیه سازی بازپخش | replay simulation | شبیه‌سازی قفل کران پایین است، نه عدد قطعی"
+    },
+    {
+      "id": "LAW-ANTISPAM-CMD-01",
+      "kind": "law",
+      "title": "شناسه فرمان یکی است، کلمه فرمان داده است",
+      "keywords": "فرمان دستور | command capability trigger | شناسه فرمان یکی است، کلمه فرمان داده است"
+    },
+    {
+      "id": "LAW-ANTISPAM-CMD-02",
+      "kind": "law",
+      "title": "ترتیب گیت فرمان ثابت است و رد شدن فرمان بی‌صداست",
+      "keywords": "فرمان دستور | command capability trigger | ترتیب گیت فرمان ثابت است و رد شدن فرمان بی‌صداست"
+    },
+    {
+      "id": "LAW-ANTISPAM-CMD-03",
+      "kind": "law",
+      "title": "capability نام‌دار است و سه دور زدن صریح دارد",
+      "keywords": "فرمان دستور | command capability trigger | capability نام‌دار است و سه دور زدن صریح دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-SETUP-01",
+      "kind": "law",
+      "title": "setup گروه تازه آزاد، اجرای دوباره بی‌اثر، reinstall مخرب و صریح",
+      "keywords": "راه اندازی گروه | setup install group | setup گروه تازه آزاد، اجرای دوباره بی‌اثر، reinstall مخرب و صریح"
+    },
+    {
+      "id": "LAW-ANTISPAM-PANEL-01",
+      "kind": "law",
+      "title": "هر کلیک پنل دوباره مجاز می‌شود و toggle مالکی از پنل گروه بسته است",
+      "keywords": "پنل تنظیمات دکمه | panel settings button callback | هر کلیک پنل دوباره مجاز می‌شود و toggle مالکی از پنل گروه بسته است"
+    },
+    {
+      "id": "LAW-ANTISPAM-PANEL-02",
+      "kind": "law",
+      "title": "پنل ویرایش همان پیام است و دکمه کهنه روی وضعیت تازه عمل نمی‌کند",
+      "keywords": "پنل تنظیمات دکمه | panel settings button callback | پنل ویرایش همان پیام است و دکمه کهنه روی وضعیت تازه عمل نمی‌کند"
+    },
+    {
+      "id": "LAW-ANTISPAM-PANEL-03",
+      "kind": "law",
+      "title": "پنل پی‌وی گروه را از callback باور نمی‌کند",
+      "keywords": "پنل تنظیمات دکمه | panel settings button callback | پنل پی‌وی گروه را از callback باور نمی‌کند"
+    },
+    {
+      "id": "LAW-ANTISPAM-PANEL-04",
+      "kind": "law",
+      "title": "superpanel سطح مالک است و root از superadmin جداست",
+      "keywords": "پنل تنظیمات دکمه | panel settings button callback | superpanel سطح مالک است و root از superadmin جداست"
+    },
+    {
+      "id": "LAW-ANTISPAM-GATE-01",
+      "kind": "law",
+      "title": "تنظیم گیت ورود یک جا دیده می‌شود، اجرا بیرون فرمان است",
+      "keywords": "گیت ورود کپچا | join gate captcha | تنظیم گیت ورود یک جا دیده می‌شود، اجرا بیرون فرمان است"
+    },
+    {
+      "id": "LAW-ANTISPAM-FED-01",
+      "kind": "law",
+      "title": "فدراسیون مجوز دو لایه و فن‌اوت سقف‌دار دارد",
+      "keywords": "فدراسیون بن سراسری | federation fban | فدراسیون مجوز دو لایه و فن‌اوت سقف‌دار دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-NOTES-01",
+      "kind": "law",
+      "title": "نوت و فیلتر خواندنشان عمومی و نوشتنشان ادمینی است",
+      "keywords": "نوت فیلتر | notes filters | نوت و فیلتر خواندنشان عمومی و نوشتنشان ادمینی است"
+    },
+    {
+      "id": "LAW-ANTISPAM-SCHED-01",
+      "kind": "law",
+      "title": "پست زمان‌بندی مالک گروه خودش است",
+      "keywords": "پست زمان بندی | scheduled post | پست زمان‌بندی مالک گروه خودش است"
+    },
+    {
+      "id": "LAW-ANTISPAM-POINTS-01",
+      "kind": "law",
+      "title": "امتیاز و قرعه سرگرمی جدا از مدیریت و بدون پول است",
+      "keywords": "امتیاز قرعه کشی | points lottery | امتیاز و قرعه سرگرمی جدا از مدیریت و بدون پول است"
+    },
+    {
+      "id": "LAW-ANTISPAM-TEXT-01",
+      "kind": "law",
+      "title": "متن از کاتالوگ می‌آید و fa مرجع fallback است",
+      "keywords": "متن زبان رقم | text locale digits | متن از کاتالوگ می‌آید و fa مرجع fallback است"
+    },
+    {
+      "id": "LAW-ANTISPAM-ENGINE-01",
+      "kind": "law",
+      "title": "موتور اعلانی روی همان handler می‌نشیند و نبودنش محصول را نمی‌خواباند",
+      "keywords": "موتور فرمان اعلانی | declarative command engine | موتور اعلانی روی همان handler می‌نشیند و نبودنش محصول را نمی‌خواباند"
+    },
+    {
+      "id": "LAW-ANTISPAM-CONFIRM-01",
+      "kind": "law",
+      "title": "کار مخرب یا سراسری تایید دوم می‌خواهد",
+      "keywords": "تایید دوم مخرب | confirmation destructive | کار مخرب یا سراسری تایید دوم می‌خواهد"
+    },
+    {
+      "id": "LAW-ANTISPAM-ACTION-01",
+      "kind": "law",
+      "title": "صف action یک اجراکننده دارد، اجرای مستقیم بیرون صف استثنای نام‌دار است",
+      "keywords": "اکشن اجرا صف | action worker queue telegram | صف action یک اجراکننده دارد، اجرای مستقیم بیرون صف استثنای نام‌دار است"
+    },
+    {
+      "id": "LAW-ANTISPAM-ACTION-02",
+      "kind": "law",
+      "title": "سرنوشت هر پیام صف دقیقاً یکی است: Ack، Nak با تأخیر، Term با dead-letter",
+      "keywords": "اکشن اجرا صف | action worker queue telegram | سرنوشت هر پیام صف دقیقاً یکی است: Ack، Nak با تأخیر، Term با dead-letter"
+    },
+    {
+      "id": "LAW-ANTISPAM-ACTION-03",
+      "kind": "law",
+      "title": "idempotency بر اساس معنای خود action است، نه یک کلید عمومی",
+      "keywords": "اکشن اجرا صف | action worker queue telegram | idempotency بر اساس معنای خود action است، نه یک کلید عمومی"
+    },
+    {
+      "id": "LAW-ANTISPAM-ACTION-04",
+      "kind": "law",
+      "title": "aggregation نباید هیچ قاعده‌ای از مسیر عادی را دور بزند",
+      "keywords": "اکشن اجرا صف | action worker queue telegram | aggregation نباید هیچ قاعده‌ای از مسیر عادی را دور بزند"
+    },
+    {
+      "id": "LAW-ANTISPAM-ACTION-05",
+      "kind": "law",
+      "title": "ربات اجراکننده از عضویت، قابلیت واقعی، سلامت و flood انتخاب می‌شود",
+      "keywords": "اکشن اجرا صف | action worker queue telegram | ربات اجراکننده از عضویت، قابلیت واقعی، سلامت و flood انتخاب می‌شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-ACTION-06",
+      "kind": "law",
+      "title": "خطای تلگرام یک جا طبقه‌بندی می‌شود و 429 کل گروه را نگه می‌دارد",
+      "keywords": "اکشن اجرا صف | action worker queue telegram | خطای تلگرام یک جا طبقه‌بندی می‌شود و 429 کل گروه را نگه می‌دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-ACTION-07",
+      "kind": "law",
+      "title": "تسک زمان‌دار یا کامل انجام می‌شود یا قابل بازیابی می‌ماند",
+      "keywords": "اکشن اجرا صف | action worker queue telegram | تسک زمان‌دار یا کامل انجام می‌شود یا قابل بازیابی می‌ماند"
+    },
+    {
+      "id": "LAW-ANTISPAM-ACTION-08",
+      "kind": "law",
+      "title": "اخطار خودکار دقیقاً یک بار شمرده می‌شود",
+      "keywords": "اکشن اجرا صف | action worker queue telegram | اخطار خودکار دقیقاً یک بار شمرده می‌شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-USERBOT-01",
+      "kind": "law",
+      "title": "هر slot یک session رمز‌شده با مالک مشخص دارد",
+      "keywords": "یوزربات سشن لاگین | userbot session login | هر slot یک session رمز‌شده با مالک مشخص دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-USERBOT-02",
+      "kind": "law",
+      "title": "لاگین تعاملی به ادمین، مرحله و سؤال مشخص مقید است",
+      "keywords": "یوزربات سشن لاگین | userbot session login | لاگین تعاملی به ادمین، مرحله و سؤال مشخص مقید است"
+    },
+    {
+      "id": "LAW-ANTISPAM-USERBOT-03",
+      "kind": "law",
+      "title": "فرمان به حساب واقعی فقط با هویت صدا زننده، مجوز، سقف نرخ و audit است",
+      "keywords": "یوزربات سشن لاگین | userbot session login | فرمان به حساب واقعی فقط با هویت صدا زننده، مجوز، سقف نرخ و audit است"
+    },
+    {
+      "id": "LAW-ANTISPAM-USERBOT-04",
+      "kind": "law",
+      "title": "قابلیت و عضویت یوزربات از واقعیت تلگرام خوانده می‌شود، نه حدس",
+      "keywords": "یوزربات سشن لاگین | userbot session login | قابلیت و عضویت یوزربات از واقعیت تلگرام خوانده می‌شود، نه حدس"
+    },
+    {
+      "id": "LAW-ANTISPAM-USERBOT-05",
+      "kind": "law",
+      "title": "شبیه‌ساز زنده فقط روی گروه و حساب مجاز با برگرداندن تضمینی اجرا می‌شود",
+      "keywords": "یوزربات سشن لاگین | userbot session login | شبیه‌ساز زنده فقط روی گروه و حساب مجاز با برگرداندن تضمینی اجرا می‌شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-REGISTRY-01",
+      "kind": "law",
+      "title": "Postgres حقیقت عضویت است، Redis کش و سلامت است، نامعلوم یعنی نامعلوم",
+      "keywords": "رجیستری ربات عضویت | bot registry membership | Postgres حقیقت عضویت است، Redis کش و سلامت است، نامعلوم یعنی نامعلوم"
+    },
+    {
+      "id": "LAW-ANTISPAM-EXTERNAL-01",
+      "kind": "law",
+      "title": "هر داده بیرونی منبع، TTL، تازگی و رفتار نبودن دارد",
+      "keywords": "داده بیرونی قیمت هوا | external data price weather | هر داده بیرونی منبع، TTL، تازگی و رفتار نبودن دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-EXTERNAL-02",
+      "kind": "law",
+      "title": "فرمان utility پیش از اجرا از تنظیمات گروه رد می‌شود و خطا یعنی بسته",
+      "keywords": "داده بیرونی قیمت هوا | external data price weather | فرمان utility پیش از اجرا از تنظیمات گروه رد می‌شود و خطا یعنی بسته"
+    },
+    {
+      "id": "LAW-ANTISPAM-LOCALE-01",
+      "kind": "law",
+      "title": "locale-service تنها منتشرکننده کاتالوگ است و زمان انتشار قرارداد دارد",
+      "keywords": "کاتالوگ زبان انتشار | locale catalog publish | locale-service تنها منتشرکننده کاتالوگ است و زمان انتشار قرارداد دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-TELEGRAM-01",
+      "kind": "law",
+      "title": "نسخه Bot API و فیلدهای مجوز یک منبع مشترک دارند",
+      "keywords": "نسخه بات ای پی آی | telegram bot api version | نسخه Bot API و فیلدهای مجوز یک منبع مشترک دارند"
+    },
+    {
+      "id": "LAW-ANTISPAM-DATA-01",
+      "kind": "law",
+      "title": "یک منبع حقیقت برای هر داده",
+      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | یک منبع حقیقت برای هر داده"
+    },
+    {
+      "id": "LAW-ANTISPAM-DATA-02",
+      "kind": "law",
+      "title": "جدایی گروه در لایه داده enforce می‌شود",
+      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | جدایی گروه در لایه داده enforce می‌شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-DATA-03",
+      "kind": "law",
+      "title": "snapshot کش نسخه و گروه را ثابت می‌کند",
+      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | snapshot کش نسخه و گروه را ثابت می‌کند"
+    },
+    {
+      "id": "LAW-ANTISPAM-DATA-04",
+      "kind": "law",
+      "title": "migration فقط جلو می‌رود و قابل اثبات است",
+      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | migration فقط جلو می‌رود و قابل اثبات است"
+    },
+    {
+      "id": "LAW-ANTISPAM-DATA-05",
+      "kind": "law",
+      "title": "scheduler durable، dedup درست و fencing کامل",
+      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | scheduler durable، dedup درست و fencing کامل"
+    },
+    {
+      "id": "LAW-ANTISPAM-DATA-06",
+      "kind": "law",
+      "title": "ماشین وضعیت فقط با گذار مجاز و مالک درست",
+      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | ماشین وضعیت فقط با گذار مجاز و مالک درست"
+    },
+    {
+      "id": "LAW-ANTISPAM-DATA-07",
+      "kind": "law",
+      "title": "idempotency و uncertain یعنی reconcile، نه retry کور",
+      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | idempotency و uncertain یعنی reconcile، نه retry کور"
+    },
+    {
+      "id": "LAW-ANTISPAM-DATA-08",
+      "kind": "law",
+      "title": "نگهداری داده حساس سقف و دلیل دارد",
+      "keywords": "داده منبع حقیقت دیتابیس | data source of truth database | نگهداری داده حساس سقف و دلیل دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-SEC-01",
+      "kind": "law",
+      "title": "ورودی نامطمئن از inputguard و detector secret رد می‌شود",
+      "keywords": "امنیت ورودی لاگ اعتبار | security input log credential | ورودی نامطمئن از inputguard و detector secret رد می‌شود"
+    },
+    {
+      "id": "LAW-ANTISPAM-SEC-02",
+      "kind": "law",
+      "title": "securitypolicy باید enforcement داشته باشد، نه فقط registry",
+      "keywords": "امنیت ورودی لاگ اعتبار | security input log credential | securitypolicy باید enforcement داشته باشد، نه فقط registry"
+    },
+    {
+      "id": "LAW-ANTISPAM-SEC-03",
+      "kind": "law",
+      "title": "لاگ و trace و متریک محتوای خام ندارند",
+      "keywords": "امنیت ورودی لاگ اعتبار | security input log credential | لاگ و trace و متریک محتوای خام ندارند"
+    },
+    {
+      "id": "LAW-ANTISPAM-SEC-04",
+      "kind": "law",
+      "title": "credential ذخیره‌شده و انتقال رمزنگاری‌شده تعیین تکلیف دارد",
+      "keywords": "امنیت ورودی لاگ اعتبار | security input log credential | credential ذخیره‌شده و انتقال رمزنگاری‌شده تعیین تکلیف دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-SEC-05",
+      "kind": "law",
+      "title": "کلید Redis تایپ‌دار، محدود و دارای TTL است",
+      "keywords": "امنیت ورودی لاگ اعتبار | security input log credential | کلید Redis تایپ‌دار، محدود و دارای TTL است"
+    },
+    {
+      "id": "LAW-ANTISPAM-SEC-06",
+      "kind": "law",
+      "title": "endpoint بیرونی مقصد و پاسخ محدود دارد",
+      "keywords": "امنیت ورودی لاگ اعتبار | security input log credential | endpoint بیرونی مقصد و پاسخ محدود دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-SET-01",
+      "kind": "law",
+      "title": "تنظیمات نسخه، default و ارتقای امن دارد",
+      "keywords": "تنظیمات نسخه بکاپ | settings version backup capability | تنظیمات نسخه، default و ارتقای امن دارد"
+    },
+    {
+      "id": "LAW-ANTISPAM-SET-02",
+      "kind": "law",
+      "title": "catalog قفل و پروفایل یا اجرایی‌اند یا حذف می‌شوند",
+      "keywords": "تنظیمات نسخه بکاپ | settings version backup capability | catalog قفل و پروفایل یا اجرایی‌اند یا حذف می‌شوند"
+    },
+    {
+      "id": "LAW-ANTISPAM-SET-03",
+      "kind": "law",
+      "title": "backup به گروه هدف بسته و قابل اعتماد است",
+      "keywords": "تنظیمات نسخه بکاپ | settings version backup capability | backup به گروه هدف بسته و قابل اعتماد است"
+    },
+    {
+      "id": "LAW-ANTISPAM-SET-04",
+      "kind": "law",
+      "title": "capability نام‌دار و کمترین مجوز لازم",
+      "keywords": "تنظیمات نسخه بکاپ | settings version backup capability | capability نام‌دار و کمترین مجوز لازم"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-01",
+      "kind": "law",
+      "title": "یک باینری، انتخاب سرویس با SERVICE، سیم‌کشی کامل در work.go",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | یک باینری، انتخاب سرویس با SERVICE، سیم‌کشی کامل در work.go"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-02",
+      "kind": "law",
+      "title": "workspace چندماژولی و تست ماژول‌به‌ماژول با race",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | workspace چندماژولی و تست ماژول‌به‌ماژول با race"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-03",
+      "kind": "law",
+      "title": "secret فقط از محیط بیرونی، هرگز در مخزن و image و manifest",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | secret فقط از محیط بیرونی، هرگز در مخزن و image و manifest"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-04",
+      "kind": "law",
+      "title": "پورت عمومی فقط edge؛ بقیه loopback یا داخل شبکه",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | پورت عمومی فقط edge؛ بقیه loopback یا داخل شبکه"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-05",
+      "kind": "law",
+      "title": "سقف منابع و restart برای هر کانتینر؛ یک کانتینر فراری میزبان را نمی‌خواباند",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | سقف منابع و restart برای هر کانتینر؛ یک کانتینر فراری میزبان را نمی‌خواباند"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-06",
+      "kind": "law",
+      "title": "image یکسان و حداقلی؛ داده لازم کنار باینری",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | image یکسان و حداقلی؛ داده لازم کنار باینری"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-07",
+      "kind": "law",
+      "title": "observability هر سرویس: متریک، سلامت، هشدار، داشبورد",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | observability هر سرویس: متریک، سلامت، هشدار، داشبورد"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-08",
+      "kind": "law",
+      "title": "تست واحد بدون سرویس، تست یکپارچه با skip صریح، و سبزی CI به معنای اجرای یکپارچه نیست",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | تست واحد بدون سرویس، تست یکپارچه با skip صریح، و سبزی CI به معنای اجرای یکپارچه نیست"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-09",
+      "kind": "law",
+      "title": "منبع واحد متن و فرمان در config و mirror مکانیکی با نگهبان تست",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | منبع واحد متن و فرمان در config و mirror مکانیکی با نگهبان تست"
+    },
+    {
+      "id": "LAW-ANTISPAM-INFRA-10",
+      "kind": "law",
+      "title": "تحویل به سرور فقط از مسیر امن و با پشتیبان env",
+      "keywords": "زیرساخت بیلد تحویل تست | infrastructure build deploy test ci | تحویل به سرور فقط از مسیر امن و با پشتیبان env"
+    },
+    {
+      "id": "registry",
+      "kind": "registry",
+      "title": "laws",
+      "keywords": "رجیستری قوانین | laws registry"
+    },
+    {
+      "id": "pack-board",
+      "kind": "skill",
+      "title": "pack-board",
+      "keywords": ""
+    },
+    {
+      "id": "pack-court",
+      "kind": "skill",
+      "title": "pack-court",
+      "keywords": ""
+    },
+    {
+      "id": "pack-graph",
+      "kind": "skill",
+      "title": "pack-graph",
+      "keywords": ""
+    },
+    {
+      "id": "pack-inspector",
+      "kind": "skill",
+      "title": "pack-inspector",
+      "keywords": ""
+    },
+    {
+      "id": "pack-models",
+      "kind": "skill",
+      "title": "pack-models",
+      "keywords": ""
+    },
+    {
+      "id": "pack-project-onboarding",
+      "kind": "skill",
+      "title": "pack-project-onboarding",
+      "keywords": ""
+    },
+    {
+      "id": "pack-rules",
+      "kind": "skill",
+      "title": "pack-rules",
+      "keywords": ""
+    },
+    {
+      "id": "pack-secretaries",
+      "kind": "skill",
+      "title": "pack-secretaries",
+      "keywords": ""
+    },
+    {
+      "id": "pack-specialists",
+      "kind": "skill",
+      "title": "pack-specialists",
+      "keywords": ""
+    }
+  ],
+  "edges": [
+    {
+      "from": "LAW-ANTISPAM-INGRESS-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INGRESS-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INGRESS-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INGRESS-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-BUS-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DISPATCH-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DISPATCH-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DISPATCH-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DISPATCH-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-EVENTS-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-EVENTS-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-EVENTS-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-EVENTS-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ORCH-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SHARED-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SHARED-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DETECT-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-RULE-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-RULE-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-FINGERPRINT-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-BEHAVIOR-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-TABCHI-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-LEARN-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SYBIL-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-NSFW-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-NSFW-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-REVIEW-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DRYRUN-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DSL-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-GROUPINTEL-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-FEATURES-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-EVIDENCE-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DELIVERY-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-CONFIG-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-REPLAY-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-CMD-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-CMD-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-CMD-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SETUP-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-PANEL-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-PANEL-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-PANEL-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-PANEL-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-GATE-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-FED-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-NOTES-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SCHED-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-POINTS-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-TEXT-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ENGINE-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-CONFIRM-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ACTION-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ACTION-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ACTION-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ACTION-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ACTION-05",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ACTION-06",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ACTION-07",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-ACTION-08",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-USERBOT-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-USERBOT-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-USERBOT-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-USERBOT-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-USERBOT-05",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-REGISTRY-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-EXTERNAL-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-EXTERNAL-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-LOCALE-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-TELEGRAM-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DATA-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DATA-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DATA-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DATA-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DATA-05",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DATA-06",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DATA-07",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-DATA-08",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SEC-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SEC-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SEC-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SEC-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SEC-05",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SEC-06",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SET-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SET-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SET-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-SET-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-01",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-02",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-03",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-04",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-05",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-06",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-07",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-08",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-09",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "LAW-ANTISPAM-INFRA-10",
+      "to": "registry",
+      "kind": "registered_in"
+    },
+    {
+      "from": "pack-board",
+      "to": "registry",
+      "kind": "reads"
+    },
+    {
+      "from": "pack-court",
+      "to": "registry",
+      "kind": "reads"
+    },
+    {
+      "from": "pack-graph",
+      "to": "registry",
+      "kind": "reads"
+    },
+    {
+      "from": "pack-inspector",
+      "to": "registry",
+      "kind": "reads"
+    },
+    {
+      "from": "pack-models",
+      "to": "registry",
+      "kind": "reads"
+    },
+    {
+      "from": "pack-project-onboarding",
+      "to": "registry",
+      "kind": "reads"
+    },
+    {
+      "from": "pack-rules",
+      "to": "registry",
+      "kind": "reads"
+    },
+    {
+      "from": "pack-secretaries",
+      "to": "registry",
+      "kind": "reads"
+    },
+    {
+      "from": "pack-specialists",
+      "to": "registry",
+      "kind": "reads"
+    }
+  ],
+  "counts": {
+    "nodes": 107,
+    "edges": 106,
+    "laws": 97,
+    "skills": 9
+  }
+}
